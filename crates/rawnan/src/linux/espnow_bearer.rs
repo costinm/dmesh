@@ -5,7 +5,10 @@
 //! the link framing, so no UART marker is added.
 
 use std::string::String;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use mesh_api::link::{
     LinkInfo, LinkIngress, LinkMeta, LinkName, LinkTxOutcome, PacketLink, PeerL2Address,
@@ -32,6 +35,7 @@ struct Attached<P: PacketPool> {
 
 struct Shared<P: PacketPool + 'static> {
     attached: Mutex<Option<Attached<P>>>,
+    target_peer: Arc<AtomicU64>,
 }
 
 impl<P> EspNowIngress for Shared<P>
@@ -52,6 +56,10 @@ where
         if !admit(peer, &buf[..len]) {
             return;
         }
+        let l2_peer = peer_address(peer);
+        if peer != [0; 6] {
+            self.target_peer.store(l2_peer.get(), Ordering::Relaxed);
+        }
         let guard = self
             .attached
             .lock()
@@ -67,7 +75,7 @@ where
         }
         attached.ingress.on_packet(
             LinkMeta {
-                peer: peer_address(peer),
+                peer: l2_peer,
                 received_at_us,
                 rssi_dbm: None,
             },
@@ -92,6 +100,7 @@ impl<P: PacketPool + 'static> EspNowBearer<P> {
     {
         let shared = Arc::new(Shared {
             attached: Mutex::new(None),
+            target_peer: Arc::new(AtomicU64::new(1)),
         });
         (
             Self {
@@ -120,6 +129,22 @@ impl<P: PacketPool + 'static> EspNowBearer<P> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Attached { pool, ingress });
     }
+
+    /// Shared peer MAC slot used when `PacketLink::send_packet` receives the
+    /// placeholder `PeerL2Address(1)` from a single-link initiator session.
+    pub fn target_peer(&self) -> Arc<AtomicU64> {
+        self.shared.target_peer.clone()
+    }
+
+    fn effective_peer(&self, peer: PeerL2Address) -> [u8; 6] {
+        let resolved = if peer.get() > 1 {
+            peer
+        } else {
+            let target = self.shared.target_peer.load(Ordering::Relaxed);
+            PeerL2Address::new(target).unwrap_or(peer)
+        };
+        address_peer(resolved)
+    }
 }
 
 impl<P> PacketLink<P::Packet> for EspNowBearer<P>
@@ -135,14 +160,12 @@ where
         peer: PeerL2Address,
         packet: P::Packet,
     ) -> Result<LinkTxOutcome, P::Packet> {
-        match self
-            .transmitter
-            .send(address_peer(peer), packet.bytes(), 6)
-        {
+        let dest = self.effective_peer(peer);
+        match self.transmitter.send(dest, packet.bytes(), 6) {
             Ok(()) => Ok(LinkTxOutcome::Sent),
             Err(super::frames::RawActionSubmitError::WouldBlock) => Err(packet),
             Err(super::frames::RawActionSubmitError::Failed(error)) => {
-                tracing::warn!(peer = ?address_peer(peer), %error, "lmesh_espnow_submit_failed");
+                tracing::warn!(peer = ?dest, %error, "lmesh_espnow_submit_failed");
                 Ok(LinkTxOutcome::Failed)
             }
         }
@@ -228,5 +251,9 @@ mod tests {
         // non-QUIC control above was handled in place and did not allocate.
         assert_eq!((&POOL).available(), available_before_quic - 1);
         assert_eq!(hold.0.lock().unwrap().len(), 1);
+        assert_eq!(
+            bearer.effective_peer(mesh_api::link::PeerL2Address::new(1).unwrap()),
+            source
+        );
     }
 }

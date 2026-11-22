@@ -708,8 +708,8 @@ pub(crate) fn android_discovery_active_response(request: &[u8]) -> Option<Vec<u8
     {
         return None;
     }
-    // One pass on every bearer: the UDP multicast announce and request here,
-    // and the framework NAN/BLE scans through the Java owner.
+    // One pass across UDP multicast announce/request and framework NAN
+    // discovery; BLE stays separate for device pairing.
     let multicast = crate::mesh_common::solicit_discovery();
     let framework = schedule_android_discovery_active().is_some();
     if !multicast && !framework {

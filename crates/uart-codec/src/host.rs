@@ -282,24 +282,36 @@ impl UartPort {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsupported negotiation baud"))?;
         let wire = crate::codec::encode_payload(&request, request.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "baud framing"))?;
+        // Flush stale kernel RX bytes and prepend two flag delimiters so a waking
+        // UART bridge or partial prior frame resynchronizes cleanly before 0xf9.
+        let _ = unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) };
+        self.decoder.reset();
+        self.sideband.reset();
+        let mut framed = Vec::with_capacity(wire.len() + 2);
+        framed.extend_from_slice(&[crate::codec::UART_FLAG, crate::codec::UART_FLAG]);
+        framed.extend_from_slice(&wire);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        let mut offset = 0;
-        while offset < wire.len() {
-            if std::time::Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "baud request write timeout"));
-            }
-            match self.file.write(&wire[offset..]) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed")),
-                Ok(n) => offset += n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait_fd(&self.file, libc::POLLOUT, Duration::from_millis(20))?;
-                }
-                Err(e) => return Err(e),
-            }
-        }
         let expected = crate::BaudHandshake { acknowledged: true, baud };
+        let mut next_tx = std::time::Instant::now();
         let mut bytes = [0u8; 1024];
         while std::time::Instant::now() < deadline {
+            if std::time::Instant::now() >= next_tx {
+                let mut offset = 0;
+                while offset < framed.len() {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "baud request write timeout"));
+                    }
+                    match self.file.write(&framed[offset..]) {
+                        Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed")),
+                        Ok(n) => offset += n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            wait_fd(&self.file, libc::POLLOUT, Duration::from_millis(20))?;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                next_tx = std::time::Instant::now() + Duration::from_millis(150);
+            }
             wait_fd(&self.file, libc::POLLIN, Duration::from_millis(20))?;
             match self.file.read(&mut bytes) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "UART closed")),
@@ -999,6 +1011,14 @@ fn configure(file: &File, baud: Option<u32>) -> io::Result<()> {
             230_400 => libc::B230400,
             460_800 => libc::B460800,
             921_600 => libc::B921600,
+            1_000_000 => libc::B1000000,
+            1_152_000 => libc::B1152000,
+            1_500_000 => libc::B1500000,
+            2_000_000 => libc::B2000000,
+            2_500_000 => libc::B2500000,
+            3_000_000 => libc::B3000000,
+            3_500_000 => libc::B3500000,
+            4_000_000 => libc::B4000000,
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -1177,6 +1197,39 @@ mod tests {
         let mut termios: libc::termios = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { libc::tcgetattr(port.file.as_raw_fd(), &mut termios) }, 0);
         assert_eq!(unsafe { libc::cfgetispeed(&termios) }, libc::B921600);
+    }
+
+    #[test]
+    fn baud_negotiation_supports_two_megabaud_over_pty() {
+        let mut master = 0;
+        let mut slave = 0;
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave,
+            std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+        let mut master = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        let path = fs::read_link(format!("/proc/self/fd/{}", slave.as_raw_fd())).unwrap();
+        let mut port = UartPort::open(path, None).unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut decoder = Decoder::with_max(64);
+            let mut bytes = [0u8; 64];
+            loop {
+                let n = master.read(&mut bytes).unwrap();
+                for record in decoder.push(&bytes[..n]).unwrap() {
+                    let mut request = crate::BaudHandshake::decode(&record).unwrap();
+                    assert_eq!(request.baud, 2_000_000);
+                    assert!(!request.acknowledged);
+                    request.acknowledged = true;
+                    let ack = request.record().unwrap();
+                    master.write_all(&crate::codec::encode_payload(&ack, 6).unwrap()).unwrap();
+                    return (master, slave);
+                }
+            }
+        });
+        port.negotiate_baud_blocking(2_000_000).unwrap();
+        let (_m, _s) = peer.join().unwrap();
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(port.file.as_raw_fd(), &mut termios) }, 0);
+        assert_eq!(unsafe { libc::cfgetispeed(&termios) }, libc::B2000000);
     }
 
     #[test]

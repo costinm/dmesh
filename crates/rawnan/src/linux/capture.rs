@@ -844,6 +844,7 @@ pub fn monitor_receive_loop(
                                     return false;
                                 }
                                 let local_source = iface_mac(iface).ok();
+                                let now_class = classify_now_payload(packet);
                                 push_radio_event(
                                     &*history,
                                     RadioEvent {
@@ -854,11 +855,12 @@ pub fn monitor_receive_loop(
                                             "peer": colon_mac(&peer),
                                             "local": local_source.map(|mac| colon_mac(&mac)),
                                             "payload_len": packet.len(),
+                                            "quic": matches!(now_class, NowClass::Quic),
                                         }),
                                         message: None,
                                     },
                                 );
-                                match classify_now_payload(packet) {
+                                match now_class {
                                     NowClass::Sync => {
                                         let Some(sync) = crate::parse_now_sync_body(packet) else {
                                             return false;

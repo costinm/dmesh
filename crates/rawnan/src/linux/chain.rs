@@ -14,8 +14,22 @@
 
 use super::*;
 
-/// The shared DMesh channel: NOW, NAN and the AP all live here.
+/// The shared 2.4 GHz DMesh channel: NOW, NAN and the open AP default live here.
 pub const SHARED_CHANNEL: u8 = 6;
+
+/// 5 GHz NAN social channel in regions without channel 149.
+pub const NAN_SOCIAL_5G_LOW_CHANNEL: u8 = 44;
+
+/// Primary 5 GHz NAN social channel (IEEE 802.11 NAN).
+pub const NAN_SOCIAL_5G_HIGH_CHANNEL: u8 = 149;
+
+/// Channels where DMesh participates in NAN cluster synchronization alongside NOW.
+pub const fn is_nan_social_channel(channel: u8) -> bool {
+    matches!(
+        channel,
+        SHARED_CHANNEL | NAN_SOCIAL_5G_LOW_CHANNEL | NAN_SOCIAL_5G_HIGH_CHANNEL
+    )
+}
 
 /// Interface types the chain distinguishes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

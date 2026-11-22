@@ -48,7 +48,7 @@ as the one-way `log.record` message in the [root API](../../API.md).
 
 Before moving an owned `UartPort` into its asynchronous bearer, lmesh or another
 client can call `port.negotiate_baud_blocking(baud)` from a blocking thread.
-Supported rates are 115200, 230400, 460800 and 921600. The library waits for the device acknowledgement at the current rate before
+Supported rates are 115200, 230400, 460800, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, and 4000000. The library waits for the device acknowledgement at the current rate before
 changing local line coding. No QUIC session is required, and
 neither side persists this volatile exchange. Configure `uart.baud` separately
 through the console's NV method for a reboot default.

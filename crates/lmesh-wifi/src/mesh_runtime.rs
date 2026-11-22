@@ -90,13 +90,15 @@ pub enum RadioOwner {
 pub async fn run_mesh_service(
     defaults: RuntimeDefaults,
     now_mux: Option<quic_mux::TokioMux>,
+    now_peer: Option<Arc<std::sync::atomic::AtomicU64>>,
     mux_acceptors: Vec<quic_mux::TokioMuxAcceptor>,
     radio: RadioOwner,
     extend: RegistryExtension,
 ) -> Result<()> {
     let (trace_buffer, _trace_guard) = mesh::local_trace::init("lmesh");
     mesh::local_trace::serve("lmesh", trace_buffer.clone());
-    if let Err(error) = run_server(defaults, now_mux, mux_acceptors, radio, extend).await {
+    if let Err(error) = run_server(defaults, now_mux, now_peer, mux_acceptors, radio, extend).await
+    {
         // mesh-init intentionally discards child stderr in the production
         // service unit. Persist the startup failure in the service log so a
         // stale control socket is diagnosable without changing radio state or
@@ -110,6 +112,7 @@ pub async fn run_mesh_service(
 async fn run_server(
     defaults: RuntimeDefaults,
     now_mux: Option<quic_mux::TokioMux>,
+    now_peer: Option<Arc<std::sync::atomic::AtomicU64>>,
     mux_acceptors: Vec<quic_mux::TokioMuxAcceptor>,
     radio: RadioOwner,
     extend: RegistryExtension,
@@ -128,6 +131,9 @@ async fn run_server(
     let service = Arc::new(LmeshService::new(discovery.clone()));
     if let Some(mux) = now_mux {
         service.set_now_mux(mux);
+    }
+    if let Some(peer) = now_peer {
+        service.set_now_peer(peer);
     }
     if let RadioOwner::Internal(ingress) = radio {
         service.set_espnow_ingress(ingress);
@@ -194,6 +200,7 @@ async fn run_server(
             .with_header_rewrite(number_common_names_in_header),
     );
     let mux_net_fallback = udp_fallback.clone();
+    let udp_net_fallback = udp_fallback.clone();
     let mux_local_fallback = Arc::new(
         RegistryStreamHandler::new(cbor_handler.registry.clone())
             .local()
@@ -212,6 +219,18 @@ async fn run_server(
                 }
             }
         });
+    }
+    if defaults.udp_port != 0 {
+        let udp_link = bind_udp_quic_listener(defaults.udp_port).await?;
+        let local_addr = udp_link
+            .local_addr()
+            .unwrap_or_else(|_| std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, defaults.udp_port)));
+        tokio::spawn(serve_udp_quic_listener(
+            udp_link,
+            cbor_handler.components.clone(),
+            udp_net_fallback,
+        ));
+        debug!(addr = %local_addr, "lmesh_quic_udp_started");
     }
     debug!(port = defaults.udp_port, "lmesh_quic_node_started");
     if let Some(mux_tcp_addr) = resolve_mux_tcp_bind(defaults)? {
@@ -318,19 +337,13 @@ async fn run_server(
     // and sends the matching UDP6 multicast announce.
     // Run it outside the accept loop so a slow or unavailable optional radio
     // never delays control-socket readiness.
-    let boot_discovery_service = service.clone();
+    let boot_registry = cbor_handler.registry.clone();
     tokio::spawn(async move {
         sleep(Duration::from_secs(1)).await;
-        let response = boot_discovery_service
-            .handle_request(crate::mesh_core::Request::DiscoveryActive {
-                medium: None,
-                to: None,
-            })
-            .await;
-        if response.success {
+        if dispatch_local_discovery_active(&boot_registry).await {
             debug!("lmesh_boot_discovery_submitted");
         } else {
-            warn!(error = ?response.error, "lmesh_boot_discovery_failed");
+            warn!("lmesh_boot_discovery_failed");
         }
     });
     loop {
@@ -408,6 +421,335 @@ fn resolve_mux_uds_path(defaults: RuntimeDefaults) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     Ok(Some(resolve_relative_path(PathBuf::from(trimmed))?))
+}
+
+/// Bind a UDP listener for QUIC datagram links, falling back to `0.0.0.0` if `[::]` is unavailable.
+pub async fn bind_udp_quic_listener(port: u16) -> Result<quic_link::TokioUdpLink> {
+    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
+    match quic_link::TokioUdpLink::bind(v6).await {
+        Ok(link) => Ok(link),
+        Err(err) => {
+            let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port));
+            quic_link::TokioUdpLink::bind(v4)
+                .await
+                .with_context(|| format!("bind lmesh UDP QUIC listener on {v6} ({err}) and {v4}"))
+        }
+    }
+}
+
+const MAX_UDP_PEER_SESSIONS: usize = 64;
+const UDP_PEER_CHANNEL_CAPACITY: usize = 64;
+const UDP_REINJECT_MIN_QUIET_MS: u64 = 20;
+
+struct UdpPeerSession {
+    inbound_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    active_streams: Arc<std::sync::atomic::AtomicUsize>,
+    handled_streams: Arc<std::sync::atomic::AtomicU64>,
+    last_finished_ms: Arc<std::sync::atomic::AtomicU64>,
+    last_activity_ms: u64,
+    first_pkt: Vec<u8>,
+    started: Instant,
+    mux: quic_mux::TokioMux,
+    driver_task: tokio::task::JoinHandle<()>,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl UdpPeerSession {
+    fn shutdown(self) {
+        self.mux.close();
+        self.driver_task.abort();
+        self.accept_task.abort();
+    }
+
+    fn should_reset_on_packet(&self, data: &[u8]) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.driver_task.is_finished() || self.accept_task.is_finished() {
+            return true;
+        }
+        if self.active_streams.load(Ordering::Acquire) > 0
+            || self.handled_streams.load(Ordering::Acquire) == 0
+        {
+            return false;
+        }
+        let Ok((hdr, hdr_len)) = quic_link::ShortHeader::decode_with_expected(data, 1) else {
+            return false;
+        };
+        if hdr.packet_number != 1 || hdr_len >= data.len() {
+            return false;
+        }
+        if self.first_pkt.as_slice() != data {
+            return true;
+        }
+        let last_done = self.last_finished_ms.load(Ordering::Acquire);
+        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        now_ms.saturating_sub(last_done) >= UDP_REINJECT_MIN_QUIET_MS
+    }
+}
+
+fn spawn_udp_peer_session(
+    udp_link: quic_link::TokioUdpLink,
+    peer: std::net::SocketAddr,
+    first_pkt: Vec<u8>,
+    components: Arc<mesh::ComponentDirectory>,
+    fallback: Arc<RegistryStreamHandler>,
+    created_at_ms: u64,
+) -> UdpPeerSession {
+    use quic_base::{
+        AssociationEgress, DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket,
+        StreamPriority, TxPacketMeta, XipLazyPacket, XipLazyPool,
+    };
+    use quic_link::{
+        AssocConfig, CongestionMode, ConnectionId, LinkId, LinkProfile, LinkTxOutcome,
+        PacingConfig, QuicLinkAssoc,
+    };
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    let (mux, mut acceptor) = quic_mux::TokioMux::spawn(false, quic_mux::TokioMuxConfig::default());
+    let (mux_to_link_tx, mut mux_to_link_rx) =
+        tokio::sync::mpsc::channel::<Vec<u8>>(UDP_PEER_CHANNEL_CAPACITY);
+    let (link_to_mux_tx, link_to_mux_rx) =
+        tokio::sync::mpsc::channel::<Vec<u8>>(UDP_PEER_CHANNEL_CAPACITY);
+    let (inbound_tx, mut inbound_rx) =
+        tokio::sync::mpsc::channel::<Vec<u8>>(UDP_PEER_CHANNEL_CAPACITY);
+
+    let mux_mtu = DEFAULT_MAX_PAYLOAD.saturating_sub(QuicLinkAssoc::<XipLazyPacket>::MAX_OUTER_HEADER_OVERHEAD);
+    mux.add_packet_link(mux_to_link_tx, link_to_mux_rx, mux_mtu, 10);
+
+    let active_streams = Arc::new(AtomicUsize::new(0));
+    let handled_streams = Arc::new(AtomicU64::new(0));
+    let last_finished_ms = Arc::new(AtomicU64::new(0));
+    let session_started = Instant::now();
+
+    let driver_task = tokio::spawn(async move {
+        let pool = XipLazyPool::with_default_geometry(256);
+        let cid = ConnectionId::new(1).expect("non-zero CID");
+        let assoc_config = AssocConfig {
+            local_cid: None,
+            default_peer_cid: cid,
+            ..AssocConfig::default()
+        };
+        let mut assoc = QuicLinkAssoc::<XipLazyPacket>::new(assoc_config);
+        let link_id = LinkId(1);
+        let mut profile = LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, cid);
+        if let CongestionMode::NewRenoPaced {
+            initial_window_bytes,
+            ..
+        } = profile.congestion_mode
+        {
+            profile.congestion_mode = CongestionMode::NewRenoPaced {
+                initial_window_bytes: initial_window_bytes.max(64 * 1024),
+                pacing: PacingConfig::disabled(profile.mtu),
+            };
+        }
+        assoc.upsert_link(link_id, profile);
+        let mut pending_mux_frames: VecDeque<Vec<u8>> = VecDeque::new();
+
+        loop {
+            let now_us = u64::try_from(session_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            assoc.set_now_us(now_us);
+
+            while let Some(raw) = pending_mux_frames.pop_front() {
+                let Ok(mut pkt) = pool.alloc() else {
+                    pending_mux_frames.push_front(raw);
+                    break;
+                };
+                if pkt.append(&raw).is_err() {
+                    continue;
+                }
+                let meta = TxPacketMeta {
+                    association: assoc.config().assoc_id,
+                    stream_id: None,
+                    priority: StreamPriority::NORMAL,
+                    retransmittable: true,
+                };
+                if assoc.send_packet(meta, pkt).is_err() {
+                    pending_mux_frames.push_front(raw);
+                    break;
+                }
+            }
+
+            let mut pool_clone = pool.clone();
+            assoc.poll_timers(&mut pool_clone, now_us);
+
+            while let Some(out) = assoc.pop_outbound_packet() {
+                let outcome = loop {
+                    match udp_link.try_send_packet(&out.packet, peer) {
+                        Ok(o) => break o,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if udp_link.socket().writable().await.is_err() {
+                                break LinkTxOutcome::Failed;
+                            }
+                        }
+                        Err(_) => break LinkTxOutcome::Failed,
+                    }
+                };
+                let done_us =
+                    u64::try_from(session_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                assoc.on_driver_complete(out.link_id, out.packet_number, outcome, done_us);
+            }
+
+            let now_us = u64::try_from(session_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let sleep_dur = match assoc.next_deadline_us() {
+                Some(dl) => Duration::from_micros(dl.saturating_sub(now_us).max(500)),
+                None if !pending_mux_frames.is_empty() => Duration::from_millis(2),
+                None => Duration::from_millis(25),
+            };
+
+            tokio::select! {
+                biased;
+                maybe_in = inbound_rx.recv() => {
+                    let Some(raw_in) = maybe_in else {
+                        break;
+                    };
+                    if let Ok(mut pkt) = pool.alloc_with_headroom(DEFAULT_HEADROOM) {
+                        if pkt.append(&raw_in).is_ok() {
+                            let rx_us = u64::try_from(session_started.elapsed().as_micros())
+                                .unwrap_or(u64::MAX);
+                            if let Ok(outcome) = assoc.receive_packet(link_id, pkt, rx_us)
+                                && let Some(mux_pkt) = outcome.mux_packet
+                            {
+                                let bytes = mux_pkt.bytes().to_vec();
+                                drop(mux_pkt);
+                                if link_to_mux_tx.send(bytes).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                maybe_raw = mux_to_link_rx.recv(),
+                    if pending_mux_frames.len() < UDP_PEER_CHANNEL_CAPACITY =>
+                {
+                    match maybe_raw {
+                        Some(raw) => {
+                            pending_mux_frames.push_back(raw);
+                            while pending_mux_frames.len() < UDP_PEER_CHANNEL_CAPACITY {
+                                match mux_to_link_rx.try_recv() {
+                                    Ok(next) => pending_mux_frames.push_back(next),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        None => {
+                            if pending_mux_frames.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ = sleep(sleep_dur) => {}
+            }
+        }
+    });
+
+    let active_clone = active_streams.clone();
+    let handled_clone = handled_streams.clone();
+    let finished_clone = last_finished_ms.clone();
+    let accept_task = tokio::spawn(async move {
+        while let Some(mux_stream) = acceptor.accept().await {
+            let c = components.clone();
+            let f = fallback.clone();
+            let active = active_clone.clone();
+            let handled = handled_clone.clone();
+            let finished = finished_clone.clone();
+            active.fetch_add(1, Ordering::AcqRel);
+            tokio::spawn(async move {
+                if let Err(error) = serve_component_mux_stream(mux_stream, &c, &f).await {
+                    warn!(%error, %peer, "lmesh_udp_stream_failed");
+                }
+                finished.store(
+                    u64::try_from(session_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX)
+                        .max(1),
+                    Ordering::Release,
+                );
+                handled.fetch_add(1, Ordering::AcqRel);
+                active.fetch_sub(1, Ordering::AcqRel);
+            });
+        }
+    });
+
+    UdpPeerSession {
+        inbound_tx,
+        active_streams,
+        handled_streams,
+        last_finished_ms,
+        last_activity_ms: created_at_ms,
+        first_pkt,
+        started: session_started,
+        mux,
+        driver_task,
+        accept_task,
+    }
+}
+
+/// Serve incoming UDP QUIC datagrams by demultiplexing each peer address onto a session.
+pub async fn serve_udp_quic_listener(
+    udp_link: quic_link::TokioUdpLink,
+    components: Arc<mesh::ComponentDirectory>,
+    fallback: Arc<RegistryStreamHandler>,
+) {
+    let mut buf = vec![0u8; quic_base::DEFAULT_MAX_PAYLOAD + 64];
+    let mut peers: std::collections::HashMap<std::net::SocketAddr, UdpPeerSession> =
+        std::collections::HashMap::new();
+    let started = Instant::now();
+
+    loop {
+        let (len, from) = match udp_link.socket().recv_from(&mut buf).await {
+            Ok(pair) => pair,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(err) => {
+                warn!(error = %err, "lmesh_udp_recv_failed");
+                sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+        };
+        if len == 0 {
+            continue;
+        }
+        let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let data = &buf[..len];
+
+        let need_new = peers
+            .get(&from)
+            .is_some_and(|session| session.should_reset_on_packet(data));
+        if need_new && let Some(old) = peers.remove(&from) {
+            old.shutdown();
+        }
+        if !peers.contains_key(&from) {
+            if peers.len() >= MAX_UDP_PEER_SESSIONS {
+                let expired = peers
+                    .iter()
+                    .find(|(_, s)| s.driver_task.is_finished() || s.accept_task.is_finished())
+                    .map(|(&addr, _)| addr)
+                    .or_else(|| {
+                        peers
+                            .iter()
+                            .min_by_key(|(_, s)| s.last_activity_ms)
+                            .map(|(&addr, _)| addr)
+                    });
+                if let Some(evict_addr) = expired
+                    && let Some(old) = peers.remove(&evict_addr)
+                {
+                    old.shutdown();
+                }
+            }
+            let session = spawn_udp_peer_session(
+                udp_link.clone(),
+                from,
+                data.to_vec(),
+                components.clone(),
+                fallback.clone(),
+                now_ms,
+            );
+            peers.insert(from, session);
+        }
+        if let Some(session) = peers.get_mut(&from) {
+            session.last_activity_ms = now_ms;
+            let _ = session.inbound_tx.try_send(data.to_vec());
+        }
+    }
 }
 
 /// Bind a TCP listener for `quic-mux`, falling back to `0.0.0.0` if `[::]` is unavailable.
@@ -952,7 +1294,13 @@ fn linux_registry(
             "services registered twice"
         );
         assert!(
-            registry.register_stream(methods::DISCOVERY_NODES, DiscoveryNodesHandler(service.clone())),
+            registry.register_stream(
+                methods::DISCOVERY_NODES,
+                DiscoveryNodesHandler {
+                    service: service.clone(),
+                    registry: this.clone(),
+                },
+            ),
             "discovery.nodes registered twice"
         );
         register_common_methods(&registry);
@@ -1115,10 +1463,60 @@ const LMESH_COMPONENTS: &[mesh::StaticComponent<Arc<LmeshService>>] = &[mesh::St
     create: create_probe_component,
 }];
 
+/// Dispatch `discovery.active` through `registry` so either an internal or
+/// external radio owner handles the solicitation.
+async fn dispatch_local_discovery_active(registry: &Registry) -> bool {
+    let req = mesh::tagged::TaggedRecord {
+        component: mesh::tagged::NameOrTag::Tag(methods::DISCOVERY_ACTIVE.component as u32),
+        method: mesh::tagged::NameOrTag::Tag(methods::DISCOVERY_ACTIVE.method as u32),
+        id: Some(serde_json::json!(1)),
+        ..Default::default()
+    };
+    let Ok(wire) = mesh::cbor::encode_record(&req) else {
+        return false;
+    };
+    registry
+        .dispatch(&wire, true, CallContext::local())
+        .await
+        .and_then(|raw| mesh::cbor::decode_record(&raw).ok())
+        .is_some_and(|reply| reply.error.is_none())
+}
+
+fn is_discovery_nodes_record(record: &mesh::tagged::TaggedRecord) -> bool {
+    use mesh::tagged::NameOrTag;
+    match (&record.component, &record.method) {
+        (NameOrTag::Tag(6), NameOrTag::Tag(9)) => true,
+        (NameOrTag::Name(c), NameOrTag::Name(m)) => {
+            (c == "discovery" && m == "nodes") || (c.is_empty() && m == "discovery.nodes")
+        }
+        _ => false,
+    }
+}
+
+fn unary_discovery_nodes_wants_active(record: &mesh::tagged::TaggedRecord) -> bool {
+    use mesh::tagged::NameOrTag;
+    let duration_zero = record.env.iter().any(|(k, v)| {
+        (matches!(k, NameOrTag::Tag(1))
+            || matches!(k, NameOrTag::Name(n) if n == "duration_ms"))
+            && v.as_u64() == Some(0)
+    });
+    if duration_zero {
+        return false;
+    }
+    record.env.iter().any(|(k, v)| {
+        (matches!(k, NameOrTag::Tag(3))
+            || matches!(k, NameOrTag::Name(n) if n == "active"))
+            && v.as_bool() == Some(true)
+    })
+}
+
 /// Original announcement records and receiver metadata, using the same
 /// retained/live response source as Android and the same wire as ESP.
 #[derive(Clone)]
-struct DiscoveryNodesHandler(Arc<LmeshService>);
+struct DiscoveryNodesHandler {
+    service: Arc<LmeshService>,
+    registry: std::sync::Weak<Registry>,
+}
 
 impl MethodStreamHandler for DiscoveryNodesHandler {
     fn open<'a>(&'a self, call: Call<'a>) -> OpenStreamFuture<'a> {
@@ -1129,19 +1527,23 @@ impl MethodStreamHandler for DiscoveryNodesHandler {
             }
             // Snapshot/subscription creation precedes solicitation.
             let (header, source) = dmesh_discovery::nodes::open_stream(
-                self.0.discovery_engine().clone(),
+                self.service.discovery_engine().clone(),
                 call.record.id?,
                 options,
                 true,
             )?;
             if options.active && options.duration_ms != 0 {
-                let _ = self
-                    .0
-                    .handle_request(crate::mesh_core::Request::DiscoveryActive {
-                        medium: None,
-                        to: None,
-                    })
-                    .await;
+                if let Some(registry) = self.registry.upgrade() {
+                    let _ = dispatch_local_discovery_active(&registry).await;
+                } else {
+                    let _ = self
+                        .service
+                        .handle_request(crate::mesh_core::Request::DiscoveryActive {
+                            medium: None,
+                            to: None,
+                        })
+                        .await;
+                }
             }
             Some(StreamOutcome::Nodes { header, source })
         })
@@ -1204,7 +1606,20 @@ impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
         &self,
         record: mesh::tagged::TaggedRecord,
     ) -> Result<Option<mesh::tagged::TaggedRecord>> {
-        anyhow::ensure!(record.id.is_some(), "tagged-CBOR request missing id");
+        let id = record
+            .id
+            .clone()
+            .context("tagged-CBOR request missing id")?;
+        if is_discovery_nodes_record(&record) {
+            if unary_discovery_nodes_wants_active(&record) {
+                let _ = dispatch_local_discovery_active(&self.registry).await;
+            }
+            let view = self.service.discovery_engine().discovered_view();
+            return Ok(Some(mesh::wire::response_ok(
+                id,
+                dmesh_discovery::discovery::inventory_json(&view),
+            )));
+        }
         let comp_name = match &record.component {
             mesh::tagged::NameOrTag::Name(s) => mesh::mesh_api::envelope::Name::Text(s.as_bytes()),
             mesh::tagged::NameOrTag::Tag(t) => mesh::mesh_api::envelope::Name::Tag(u64::from(*t)),
@@ -2323,5 +2738,100 @@ mod tests {
 
         mux.close();
         tcp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn cbor_handler_answers_unary_discovery_nodes_on_control_socket() {
+        use mesh::wire::TaggedRecordHandler as _;
+        let discovery = Arc::new(LocalDiscovery::new(None).await.unwrap());
+        let service = Arc::new(LmeshService::new(discovery));
+        let handler = LmeshCborHandler::new(service, true, |_| {});
+
+        for (component, method) in [
+            (
+                mesh::tagged::NameOrTag::Tag(6),
+                mesh::tagged::NameOrTag::Tag(9),
+            ),
+            (
+                mesh::tagged::NameOrTag::Name("discovery".to_owned()),
+                mesh::tagged::NameOrTag::Name("nodes".to_owned()),
+            ),
+        ] {
+            let reply = handler
+                .handle_record(mesh::tagged::TaggedRecord {
+                    component,
+                    method,
+                    id: Some(serde_json::json!(77)),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .expect("unary discovery.nodes reply");
+            assert!(reply.error.is_none(), "unexpected error: {reply:?}");
+            let devices = reply
+                .result
+                .as_ref()
+                .and_then(|v| v.get("devices"))
+                .and_then(serde_json::Value::as_array);
+            assert!(devices.is_some(), "expected devices array in {reply:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_quic_listener_resets_same_source_port_across_cli_sessions() {
+        let components = Arc::new(mesh::ComponentDirectory::from_static(&[], ()));
+        let registry = Arc::new(Registry::new());
+        register_common_methods(&registry);
+        let fallback = Arc::new(
+            RegistryStreamHandler::new(registry).with_header_rewrite(number_common_names_in_header),
+        );
+
+        let server_link = bind_udp_quic_listener(0).await.unwrap();
+        let server_addr = server_link.local_addr().unwrap();
+        let server_task = tokio::spawn(serve_udp_quic_listener(server_link, components, fallback));
+
+        // Reuse the exact same client source UDP port across two independent sessions,
+        // mirroring `dmesh-cli`'s fixed source port 3338.
+        let probe_bind = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+        let std_sock = std::net::UdpSocket::bind(probe_bind).unwrap();
+        let client_addr = std_sock.local_addr().unwrap();
+        drop(std_sock);
+
+        let peer_target = if server_addr.is_ipv6() {
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, server_addr.port()))
+        } else {
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, server_addr.port()))
+        };
+
+        for attempt in 0..2u64 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let sock = tokio::net::UdpSocket::bind(client_addr).await.unwrap();
+            let udp_link = quic_link::TokioUdpLink::from_std(sock.into_std().unwrap()).unwrap();
+            let cid = quic_link::ConnectionId::new(1).unwrap();
+            let (tx, rx, driver_task) = quic_link::spawn_udp_packet_link(udp_link, peer_target, cid);
+            let (mux, _acc) =
+                quic_mux::TokioMux::spawn(true, quic_mux::TokioMuxConfig::default());
+            mux.add_packet_link(tx, rx, quic_base::DEFAULT_MAX_PAYLOAD, 10);
+
+            let req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Name("mesh".to_owned()),
+                method: mesh::tagged::NameOrTag::Name("initialize".to_owned()),
+                id: Some(serde_json::json!(10 + attempt)),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut s = mux.open_bidi().await.unwrap();
+            let raw = quic_tools::exchange(&mut s, &[&req]).await.unwrap();
+            let reply = mesh::cbor::decode_record(&raw).unwrap();
+            assert_eq!(reply.id, Some(serde_json::json!(10 + attempt)));
+            assert!(reply.result.is_some());
+
+            mux.close();
+            driver_task.abort();
+        }
+
+        server_task.abort();
     }
 }

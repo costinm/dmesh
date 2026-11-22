@@ -15,9 +15,10 @@ mesh-tun = { path = "../tun", default-features = false }
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 dmesh-rawnan = { path = "../rawnan" }
 mesh-api = { git = "https://github.com/costinm/ssh-mesh", package = "mesh-api" }
-quic-base = { git = "https://github.com/costinm/ssh-mesh" }
-quic-link = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
+quic-base = { git = "https://github.com/costinm/ssh-mesh", features = ["rust-crypto"] }
+quic-link = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio", "stateless-reset", "rust-crypto"] }
 quic-mux = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
+quic-relay = { git = "https://github.com/costinm/ssh-mesh" }
 quic-tools = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
 uart-codec = { path = "../uart-codec" }
 mesh = { git = "https://github.com/costinm/ssh-mesh", package = "mesh" }

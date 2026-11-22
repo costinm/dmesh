@@ -986,6 +986,7 @@ pub struct LmeshService {
     radio: lmesh_wifi::RadioService,
     wifi: lmesh_wifi::WifiNetd,
     now_mux: std::sync::Mutex<Option<quic_mux::TokioMux>>,
+    now_peer: std::sync::Mutex<Option<Arc<AtomicU64>>>,
 }
 
 /// Convert the compact DMesh tagged response into the schema-neutral mesh
@@ -1267,6 +1268,7 @@ impl LmeshService {
             radio,
             wifi,
             now_mux: std::sync::Mutex::new(None),
+            now_peer: std::sync::Mutex::new(None),
         }
     }
 
@@ -1276,6 +1278,26 @@ impl LmeshService {
             .now_mux
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mux);
+    }
+
+    /// Attach the shared atomic target-peer MAC slot for outbound ESP-NOW frames.
+    pub fn set_now_peer(&self, peer: Arc<AtomicU64>) {
+        *self
+            .now_peer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(peer);
+    }
+
+    fn set_active_now_peer(&self, peer: [u8; 6]) {
+        let encoded = dmesh_rawnan::linux::espnow_bearer::peer_address(peer).get();
+        if let Some(slot) = self
+            .now_peer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            slot.store(encoded, Ordering::Relaxed);
+        }
     }
 
     /// Run a probe with this node as the client: call the probed node's
@@ -1315,6 +1337,7 @@ impl LmeshService {
         }
         if let Some(peer) = parse_now_destination(destination) {
             self.require_owned_wifi_for_now()?;
+            self.set_active_now_peer(peer);
             let mux = self
                 .now_mux
                 .lock()
@@ -1513,6 +1536,7 @@ impl LmeshService {
         }
         if let Some(peer) = parse_now_destination(destination) {
             self.require_owned_wifi_for_now()?;
+            self.set_active_now_peer(peer);
             let mux = self
                 .now_mux
                 .lock()

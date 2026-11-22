@@ -24,6 +24,41 @@ pub const WAKE_MARKER: u8 = 0xf8;
 /// Record: marker, operation (request=0, acknowledged=1), baud in big endian.
 pub const BAUD_MARKER: u8 = 0xf9;
 
+/// Supported physical UART baud rates across host termios and ESP32 drivers.
+pub const SUPPORTED_BAUDS: &[u32] = &[
+    115_200,
+    230_400,
+    460_800,
+    921_600,
+    1_000_000,
+    1_152_000,
+    1_500_000,
+    2_000_000,
+    2_500_000,
+    3_000_000,
+    3_500_000,
+    4_000_000,
+];
+
+/// Return whether `baud` is supported by the physical UART baud handshake.
+pub const fn is_supported_baud(baud: u32) -> bool {
+    matches!(
+        baud,
+        115_200
+            | 230_400
+            | 460_800
+            | 921_600
+            | 1_000_000
+            | 1_152_000
+            | 1_500_000
+            | 2_000_000
+            | 2_500_000
+            | 3_000_000
+            | 3_500_000
+            | 4_000_000
+    )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BaudHandshake {
     pub acknowledged: bool,
@@ -32,7 +67,7 @@ pub struct BaudHandshake {
 
 impl BaudHandshake {
     pub fn record(self) -> Option<[u8; 6]> {
-        if !matches!(self.baud, 115200 | 230400 | 460800 | 921600) {
+        if !is_supported_baud(self.baud) {
             return None;
         }
         let baud = self.baud.to_be_bytes();
@@ -130,7 +165,7 @@ mod datagram_tests {
 
     #[test]
     fn baud_handshake_is_framed_sideband_not_quic() {
-        for baud in [115200, 230400, 460800, 921600] {
+        for &baud in SUPPORTED_BAUDS {
             for acknowledged in [false, true] {
                 let handshake = BaudHandshake { acknowledged, baud };
                 let record = handshake.record().unwrap();

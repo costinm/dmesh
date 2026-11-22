@@ -89,9 +89,11 @@ pub struct UdpDiscovery {
     engine: Arc<Engine>,
     /// Sockets the receive loops read.
     listeners: Vec<Arc<UdpSocket>>,
-    /// The socket announces, requests and replies leave from. On Linux it is
+    /// The socket IPv6 announces, requests and replies leave from. On Linux it is
     /// the normal service socket, so a reply returns to the fixed service port.
     sender: Arc<UdpSocket>,
+    /// Optional IPv4 socket for best-effort IPv4 multicast announces/solicits.
+    v4_sender: Option<Arc<UdpSocket>>,
     destinations: Destinations,
     waiters: Waiters,
     /// IPv6 interface indices whose multicast group the listeners have joined.
@@ -110,6 +112,7 @@ impl UdpDiscovery {
             engine,
             listeners,
             sender,
+            v4_sender: None,
             destinations,
             waiters: Mutex::new(HashMap::new()),
             joined: Mutex::new(BTreeSet::new()),
@@ -134,21 +137,36 @@ impl UdpDiscovery {
     }
 
     /// Bind the shared multicast listeners (IPv6 on every live link, and IPv4
-    /// for older peers) and send from the IPv6 socket.
+    /// for older peers) and send from the matching family socket.
     pub async fn bind_multicast(engine: Arc<Engine>) -> io::Result<Arc<Self>> {
         let mut listeners = Vec::new();
-        match bind_v4() {
-            Ok(socket) => listeners.push(Arc::new(socket)),
-            Err(error) => tracing::warn!(%error, "mcast_v4_listener_unavailable"),
-        }
+        let v4_sender = match bind_v4() {
+            Ok(socket) => {
+                let socket = Arc::new(socket);
+                listeners.push(socket.clone());
+                Some(socket)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "mcast_v4_listener_unavailable");
+                None
+            }
+        };
         let v6 = Arc::new(bind_v6()?);
         listeners.push(v6.clone());
-        Ok(Self::new(
+        let mut joined = BTreeSet::new();
+        for index in crate::interfaces::multicast_v6_indices() {
+            joined.insert(index);
+        }
+        Ok(Arc::new(Self {
             engine,
             listeners,
-            v6,
-            Destinations::Multicast { ipv4: true },
-        ))
+            sender: v6,
+            v4_sender,
+            destinations: Destinations::Multicast { ipv4: true },
+            waiters: Mutex::new(HashMap::new()),
+            joined: Mutex::new(joined),
+            observer: RwLock::new(None),
+        }))
     }
 
     /// Install a hook that sees every processed UDP datagram (a platform that
@@ -197,8 +215,23 @@ impl UdpDiscovery {
         }
         match received {
             Received::Request { reply, .. } => {
-                if let Err(error) = self.sender.send_to(&reply, sender).await {
-                    tracing::warn!(%error, %sender, "discovery reply failed");
+                let target = if sender.is_ipv4() {
+                    let Some(v4) = self.v4_sender.as_ref() else {
+                        return;
+                    };
+                    v4
+                } else {
+                    &self.sender
+                };
+                if let Err(error) = target.send_to(&reply, sender).await {
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::ENETUNREACH | libc::EADDRNOTAVAIL | libc::ENODEV)
+                    ) {
+                        tracing::debug!(%error, %sender, "discovery reply skipped");
+                    } else {
+                        tracing::warn!(%error, %sender, "discovery reply failed");
+                    }
                 }
             }
             Received::Response { id, device } => {
@@ -222,8 +255,8 @@ impl UdpDiscovery {
     }
 
     /// Join the IPv6 multicast group on every interface that has appeared
-    /// since the last call (a P2P group can come up long after start), on each
-    /// listener. Called before every multicast send; it is cheap when nothing changed.
+    /// since the last call (a P2P group can come up long after start), on the
+    /// IPv6 listener. Called before every multicast send; it is cheap when nothing changed.
     pub fn join_new_interfaces(&self) {
         if !matches!(self.destinations, Destinations::Multicast { .. }) {
             return;
@@ -235,17 +268,17 @@ impl UdpDiscovery {
             if joined.contains(&index) {
                 continue;
             }
-            let mut any = false;
-            for socket in &self.listeners {
-                // An IPv4 listener cannot join an IPv6 group; that is expected.
-                if socket.join_multicast_v6(&MULTICAST_V6, index).is_ok() {
-                    any = true;
+            match self.sender.join_multicast_v6(&MULTICAST_V6, index) {
+                Ok(()) => {
+                    joined.insert(index);
                 }
-            }
-            if any {
-                joined.insert(index);
-            } else {
-                tracing::warn!(index, "discovery multicast join failed");
+                Err(error) if error.raw_os_error() == Some(libc::EADDRINUSE) => {
+                    joined.insert(index);
+                }
+                Err(error) => {
+                    tracing::debug!(index, %error, "discovery multicast join skipped");
+                    joined.insert(index);
+                }
             }
         }
     }
@@ -254,10 +287,27 @@ impl UdpDiscovery {
         self.join_new_interfaces();
         let mut sent = 0;
         for destination in self.destinations() {
+            let sender = match destination {
+                SocketAddr::V4(_) => {
+                    let Some(v4) = self.v4_sender.as_ref() else {
+                        continue;
+                    };
+                    v4
+                }
+                SocketAddr::V6(_) => &self.sender,
+            };
             // An interface can vanish between listing and sending (a transient
-            // P2P group); discovery is soft state, so one stale scope is skipped.
-            match self.sender.send_to(wire, destination).await {
+            // P2P group) or lack a route; discovery is soft state, so skip it quietly.
+            match sender.send_to(wire, destination).await {
                 Ok(_) => sent += 1,
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::ENETUNREACH | libc::EADDRNOTAVAIL | libc::ENODEV)
+                    ) =>
+                {
+                    tracing::debug!(%error, %destination, "discovery send skipped");
+                }
                 Err(error) => tracing::warn!(%error, %destination, "discovery send skipped"),
             }
         }

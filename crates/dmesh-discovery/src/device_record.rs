@@ -186,7 +186,35 @@ impl core::fmt::Debug for DeviceRecord {
     }
 }
 
+/// Default physical UART baud rate (`2_000_000` bps) for RISC-V ESP targets.
+pub const DEFAULT_RISCV_UART_BAUD: u32 = 2_000_000;
+
+/// Return whether `device_type` identifies a RISC-V ESP target.
+pub fn is_riscv_device_type(device_type: Option<&str>) -> bool {
+    device_type.is_some_and(|kind| {
+        matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            "esp32c2" | "esp32c3" | "esp32c5" | "esp32c6" | "esp32c61" | "esp32h2" | "esp32h4"
+                | "esp32p4"
+        )
+    })
+}
+
+/// Resolve the effective physical UART baud rate for a device configuration.
+///
+/// Explicit values always take precedence so slower adapters or ESP32 classic
+/// devices remain configurable; unspecified RISC-V targets default to
+/// [`DEFAULT_RISCV_UART_BAUD`].
+pub fn effective_uart_baud(configured: Option<u32>, device_type: Option<&str>) -> Option<u32> {
+    configured.or_else(|| is_riscv_device_type(device_type).then_some(DEFAULT_RISCV_UART_BAUD))
+}
+
 impl DeviceRecord {
+    /// Effective physical UART baud rate for this device record.
+    pub fn effective_uart_baud(&self) -> Option<u32> {
+        effective_uart_baud(self.uart_baud, self.device_type.as_deref())
+    }
+
     /// The persisted part of what a signed announce says about a node: identity (device id, public
     /// key, VIP6), name and domain, device type and the UDP port it serves. `mac` is the radio MAC
     /// the caller correlated to the announce (an announce does not carry one). Everything dynamic in
@@ -836,5 +864,36 @@ mod tests {
         // The merged record is written to the first directory; the fixture is untouched.
         assert!(writable.path().join("0000000000000004.toml").exists());
         assert!(!std::fs::read_to_string(fixtures.path().join("0000000000000004.toml")).unwrap().contains("esp32"));
+    }
+
+    #[test]
+    fn riscv_devices_default_to_2mbps_while_explicit_and_classic_stay_configurable() {
+        for kind in ["esp32c2", "esp32c3", "esp32c5", "esp32c6", "ESP32C6", "esp32h2", "esp32p4"]
+        {
+            let record = DeviceRecord {
+                device_type: Some(kind.into()),
+                ..Default::default()
+            };
+            assert_eq!(record.effective_uart_baud(), Some(DEFAULT_RISCV_UART_BAUD), "{kind}");
+        }
+        let overridden_riscv = DeviceRecord {
+            device_type: Some("esp32c6".into()),
+            uart_baud: Some(921_600),
+            ..Default::default()
+        };
+        assert_eq!(overridden_riscv.effective_uart_baud(), Some(921_600));
+
+        let classic_default = DeviceRecord {
+            device_type: Some("esp32".into()),
+            ..Default::default()
+        };
+        assert_eq!(classic_default.effective_uart_baud(), None);
+
+        let classic_configured = DeviceRecord {
+            device_type: Some("esp32".into()),
+            uart_baud: Some(460_800),
+            ..Default::default()
+        };
+        assert_eq!(classic_configured.effective_uart_baud(), Some(460_800));
     }
 }

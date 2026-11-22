@@ -15,7 +15,8 @@ use dmesh_discovery::{Carrier, Engine, Received};
 use dmesh_rawnan::linux::{
     DEFAULT_SSID, NL80211_IFTYPE_AP, NL80211_IFTYPE_STATION, NanAnnounce, NanPacketKind,
     Nl80211Socket, NowKind, Observer, Radio, RadioConfig, SHARED_CHANNEL, channel_to_freq,
-    ensure_link_local_address, freq_to_channel, ifindex, link_state_result, link_up_confirmed,
+    ensure_link_local_address, freq_to_channel, iface_mac, ifindex, link_state_result,
+    link_up_confirmed,
 };
 use dmesh_discovery::discovery::DiscoveryPacketKind;
 use dmesh_rawnan::raw_wifi::{
@@ -41,6 +42,15 @@ const MODE_STA: u8 = 1;
 const MODE_NAN: u8 = 6;
 /// Default WPA2 passphrase for DMesh softAP when WPA2 AP mode is selected without an explicit passphrase.
 const DEFAULT_AP_PASSPHRASE: &str = "dmesh-p2p";
+/// Maximum Linux netdev interface name length (`IFNAMSIZ - 1`).
+const MAX_IFACE_LEN: usize = 15;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum StaApMode {
+    None,
+    WpaP2p { go_iface: String, ssid: String },
+    OpenAp { ap_iface: String, ssid: String },
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DesiredTransportMode {
@@ -54,6 +64,7 @@ enum DesiredTransportMode {
         ssid: String,
         channel: u8,
         nan_coexist: bool,
+        ap_mode: StaApMode,
     },
 }
 
@@ -61,6 +72,8 @@ struct TransportRuntime {
     iface: String,
     mode: DesiredTransportMode,
     supplicant: Option<lmesh_wpa::WpaSupplicant>,
+    open_ap_vif: Option<String>,
+    explicit_override: bool,
 }
 
 impl TransportRuntime {
@@ -73,6 +86,191 @@ impl TransportRuntime {
                 DesiredTransportMode::Off
             },
             supplicant: None,
+            open_ap_vif: None,
+            explicit_override: false,
+        }
+    }
+}
+
+fn open_ap_iface_name(iface: &str) -> String {
+    let candidate = format!("{iface}ap");
+    if candidate.len() <= MAX_IFACE_LEN {
+        candidate
+    } else {
+        let keep = (MAX_IFACE_LEN - 2).min(iface.len());
+        format!("{}ap", &iface[..keep])
+    }
+}
+
+fn take_runtime_for_transition(
+    runtime: &Arc<Mutex<TransportRuntime>>,
+) -> (
+    DesiredTransportMode,
+    Option<lmesh_wpa::WpaSupplicant>,
+    Option<String>,
+) {
+    let mut guard = runtime
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mode = std::mem::replace(&mut guard.mode, DesiredTransportMode::Off);
+    let supplicant = guard.supplicant.take();
+    let open_ap_vif = guard.open_ap_vif.take();
+    (mode, supplicant, open_ap_vif)
+}
+
+fn cleanup_sta_ap_resources(
+    mode: DesiredTransportMode,
+    supplicant: Option<lmesh_wpa::WpaSupplicant>,
+    open_ap_vif: Option<String>,
+) {
+    if let DesiredTransportMode::Sta {
+        ap_mode: StaApMode::WpaP2p { ref go_iface, .. },
+        ..
+    } = mode
+        && let Some(ref sup) = supplicant
+        && let Err(error) = sup.p2p_group_remove(go_iface, Duration::from_secs(3))
+    {
+        tracing::warn!(
+            error = %format!("{error:#}"),
+            go_iface = %go_iface,
+            "lmesh_p2p_group_remove_failed"
+        );
+    }
+    if let Some(ap_iface) = open_ap_vif
+        && let Ok(socket) = Nl80211Socket::open()
+        && let Ok(idx) = ifindex(&ap_iface)
+    {
+        let _ = socket.stop_ap(idx);
+        let _ = link_state_result(&ap_iface, false);
+        if let Err(error) = socket.delete_interface(idx) {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                ap_iface = %ap_iface,
+                "lmesh_open_ap_vif_delete_failed"
+            );
+        }
+    }
+    drop(supplicant);
+}
+
+fn start_sta_open_ap_vif(
+    sta_iface: &str,
+    ap_iface: &str,
+    ap_ssid: &str,
+    channel: u8,
+    freq: u32,
+) -> anyhow::Result<()> {
+    let socket = Nl80211Socket::open()?;
+    let sta_idx = ifindex(sta_iface)?;
+    if let Ok(existing_idx) = ifindex(ap_iface) {
+        let _ = socket.stop_ap(existing_idx);
+        let _ = link_state_result(ap_iface, false);
+        let _ = socket.delete_interface(existing_idx);
+    }
+    let wiphy = socket.interface_wiphy(sta_idx)?;
+    socket.new_interface(wiphy, ap_iface, NL80211_IFTYPE_AP)?;
+    let cleanup_on_err = |err: anyhow::Error| -> anyhow::Error {
+        if let Ok(idx) = ifindex(ap_iface) {
+            let _ = socket.stop_ap(idx);
+            let _ = link_state_result(ap_iface, false);
+            let _ = socket.delete_interface(idx);
+        }
+        err
+    };
+    let ap_idx = ifindex(ap_iface).map_err(cleanup_on_err)?;
+    let up = link_up_confirmed(ap_iface, 3);
+    if up.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(cleanup_on_err(anyhow::anyhow!(
+            "failed to bring {ap_iface} up: {up}"
+        )));
+    }
+    let mac = iface_mac(ap_iface).map_err(cleanup_on_err)?;
+    if let Err((err, _)) = socket.start_open_ap(ap_idx, mac, ap_ssid, channel, freq, false, 100) {
+        return Err(cleanup_on_err(err));
+    }
+    let _ = ensure_link_local_address(ap_iface);
+    Ok(())
+}
+
+fn start_sta_concurrent_ap(
+    iface: &str,
+    associated_channel: u8,
+    request: &TransportSetRequest,
+    supplicant: Option<&lmesh_wpa::WpaSupplicant>,
+) -> (StaApMode, Option<String>) {
+    if request.ap == Some(0) || associated_channel == 0 {
+        return (StaApMode::None, None);
+    }
+    let ap_ssid = request
+        .ap_ssid
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SSID)
+        .to_owned();
+    let ap_passphrase = request
+        .ap_passphrase
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_AP_PASSPHRASE);
+    let freq = channel_to_freq(associated_channel);
+    let wants_open_ap = request.open == Some(true) && request.ap_passphrase.is_none();
+    if wants_open_ap {
+        let ap_iface = open_ap_iface_name(iface);
+        match start_sta_open_ap_vif(iface, &ap_iface, &ap_ssid, associated_channel, freq) {
+            Ok(()) => {
+                tracing::info!(
+                    ap_iface = %ap_iface,
+                    ssid = %ap_ssid,
+                    channel = associated_channel,
+                    "lmesh_sta_concurrent_open_ap_started"
+                );
+                return (
+                    StaApMode::OpenAp {
+                        ap_iface: ap_iface.clone(),
+                        ssid: ap_ssid,
+                    },
+                    Some(ap_iface),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    ap_iface = %ap_iface,
+                    channel = associated_channel,
+                    "lmesh_sta_concurrent_open_ap_unavailable"
+                );
+                return (StaApMode::None, None);
+            }
+        }
+    }
+    let Some(sup) = supplicant else {
+        return (StaApMode::None, None);
+    };
+    match sup.p2p_start_fixed_go(ap_ssid.as_bytes(), ap_passphrase, freq, Duration::from_secs(10)) {
+        Ok(group) => {
+            let _ = link_up_confirmed(&group.iface, 3);
+            let _ = ensure_link_local_address(&group.iface);
+            tracing::info!(
+                go_iface = %group.iface,
+                ssid = %ap_ssid,
+                channel = associated_channel,
+                "lmesh_sta_concurrent_p2p_go_started"
+            );
+            (
+                StaApMode::WpaP2p {
+                    go_iface: group.iface,
+                    ssid: ap_ssid,
+                },
+                None,
+            )
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                channel = associated_channel,
+                "lmesh_sta_concurrent_p2p_go_unavailable"
+            );
+            (StaApMode::None, None)
         }
     }
 }
@@ -109,6 +307,9 @@ impl EngineObserver {
         let Some(engine) = self.engine.get() else {
             return Received::Ignored;
         };
+        if payload.is_empty() {
+            return Received::Ignored;
+        }
         let peer_text = mac_text(&peer);
         let carrier = Carrier {
             bearer,
@@ -119,10 +320,6 @@ impl EngineObserver {
             channel: None,
             kind,
         };
-        if payload.is_empty() {
-            engine.observe_provisional(&carrier, &peer_text, payload);
-            return Received::Ignored;
-        }
         engine.on_datagram(&carrier, payload)
     }
 }
@@ -138,7 +335,6 @@ impl Observer for EngineObserver {
     fn nan(&self, peer: [u8; 6], bssid: Option<[u8; 6]>, payloads: &[&[u8]]) -> NanAnnounce {
         let mut seen = NanAnnounce::default();
         if payloads.is_empty() {
-            let _ = self.observe("nan", peer, bssid, DiscoveryPacketKind::ActivePublish, &[]);
             return seen;
         }
         for payload in payloads {
@@ -220,7 +416,7 @@ pub fn register(
 ) {
     let _ = observer.engine.set(discovery.engine().clone());
     let iface = interface().0;
-    let runtime = Arc::new(Mutex::new(TransportRuntime::new(iface.clone(), configured)));
+    let runtime = Arc::new(Mutex::new(TransportRuntime::new(iface.clone(), false)));
     if configured {
         maintain(radio.clone(), discovery.clone(), runtime.clone());
     }
@@ -250,6 +446,55 @@ fn persist_nodes(discovery: Arc<LocalDiscovery>) {
     });
 }
 
+fn apply_initial_transport(radio: &Radio, runtime: &Arc<Mutex<TransportRuntime>>) {
+    let has_override = runtime
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .explicit_override;
+    if has_override {
+        return;
+    }
+    if let Ok(Some(creds)) = lmesh_wifi::load_default_infrastructure_credentials() {
+        let req = TransportSetRequest {
+            mode: Some(MODE_STA),
+            ssid: Some(creds.ssid().to_owned()),
+            ap: Some(1),
+            ..Default::default()
+        };
+        match apply_transport_set(radio, runtime, req) {
+            Ok(_) => {
+                tracing::info!(ssid = %creds.ssid(), "lmesh_initial_sta_configured");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, ssid = %creds.ssid(), "lmesh_initial_sta_failed_falling_back_to_ap");
+            }
+        }
+    }
+    if std::env::var("LMESH_AP_BACKEND").as_deref() == Ok("wpa2-ap") {
+        let req = TransportSetRequest {
+            mode: Some(MODE_NAN),
+            open: Some(false),
+            ..Default::default()
+        };
+        match apply_transport_set(radio, runtime, req) {
+            Ok(_) => {
+                tracing::info!("lmesh_initial_wpa2_ap_configured");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "lmesh_initial_wpa2_ap_failed_falling_back_to_open_ap");
+            }
+        }
+    }
+    let mut guard = runtime
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !guard.explicit_override {
+        guard.mode = DesiredTransportMode::NanOpenAp;
+    }
+}
+
 /// Bring the interface to the chain's target state, and keep it there. Starting is
 /// idempotent, so the periodic check changes nothing while the interface is right and
 /// recovers when the adapter reappears. The announce is published (NAN and NOW) once it
@@ -259,6 +504,14 @@ fn maintain(radio: Radio, discovery: Arc<LocalDiscovery>, runtime: Arc<Mutex<Tra
     let started = std::time::Instant::now();
     let interval = Duration::from_millis(dmesh_rawnan::NAN_ACTIVE_PUBLISH_INTERVAL_MS);
     tokio::spawn(async move {
+        {
+            let init_radio = radio.clone();
+            let init_runtime = runtime.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                apply_initial_transport(&init_radio, &init_runtime);
+            })
+            .await;
+        }
         let mut last_publish: Option<std::time::Instant> = None;
         loop {
             let mode = runtime
@@ -284,21 +537,39 @@ fn maintain(radio: Radio, discovery: Arc<LocalDiscovery>, runtime: Arc<Mutex<Tra
                         }
                     }
                 }
-                DesiredTransportMode::NanWpa2Ap { .. }
-                | DesiredTransportMode::Sta {
-                    channel: SHARED_CHANNEL,
+                DesiredTransportMode::NanWpa2Ap { .. } => {
+                    match tokio::task::spawn_blocking(move || {
+                        worker.start_monitor_only(SHARED_CHANNEL)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => true,
+                        Ok(Err(error)) => {
+                            tracing::warn!(
+                                error = %format!("{error:#}"),
+                                "lmesh_radio_monitor_only_failed"
+                            );
+                            false
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "lmesh_radio_task_failed");
+                            false
+                        }
+                    }
+                }
+                DesiredTransportMode::Sta {
+                    channel,
                     nan_coexist: true,
                     ..
-                } => match tokio::task::spawn_blocking(move || {
-                    worker.start_monitor_only(SHARED_CHANNEL)
-                })
-                .await
+                } => match tokio::task::spawn_blocking(move || worker.start_monitor_only(channel))
+                    .await
                 {
                     Ok(Ok(())) => true,
                     Ok(Err(error)) => {
                         tracing::warn!(
                             error = %format!("{error:#}"),
-                            "lmesh_radio_monitor_only_failed"
+                            channel,
+                            "lmesh_sta_monitor_only_failed"
                         );
                         false
                     }
@@ -438,6 +709,10 @@ fn register_methods(
                 let radio = transport_radio.clone();
                 let runtime = transport_runtime.clone();
                 async move {
+                    runtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .explicit_override = true;
                     tokio::task::spawn_blocking(move || apply_transport_set(&radio, &runtime, request))
                         .await
                         .map_err(|error| error.to_string())?
@@ -550,7 +825,11 @@ async fn discovery_active(
         let mut record = [0u8; 96];
         match dmesh_discovery::announce::encode_discovery_request(id, &mut record) {
             Some(used) => {
-                radio.request(record[..used].to_vec(), None, wants(&["all", "nan", "best"]));
+                radio.request(
+                    record[..used].to_vec(),
+                    None,
+                    wants(&["all", "nan", "best"]) && radio.nan_enabled(),
+                );
             }
             None => failures.push("encode announce.discovery".to_owned()),
         }
@@ -588,13 +867,8 @@ fn apply_transport_set(
     };
     match mode {
         MODE_OFF => {
-            {
-                let mut guard = runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.mode = DesiredTransportMode::Off;
-                guard.supplicant = None;
-            }
+            let (prev_mode, prev_sup, prev_vif) = take_runtime_for_transition(runtime);
+            cleanup_sta_ap_resources(prev_mode, prev_sup, prev_vif);
             radio
                 .stop_and_release()
                 .map_err(|error| format!("{error:#}"))?;
@@ -628,12 +902,8 @@ fn apply_transport_set(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(DEFAULT_SSID)
                     .to_owned();
-                {
-                    let mut guard = runtime
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.supplicant = None;
-                }
+                let (prev_mode, prev_sup, prev_vif) = take_runtime_for_transition(runtime);
+                cleanup_sta_ap_resources(prev_mode, prev_sup, prev_vif);
                 radio
                     .stop_and_release()
                     .map_err(|error| format!("{error:#}"))?;
@@ -661,14 +931,27 @@ fn apply_transport_set(
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.mode = DesiredTransportMode::NanWpa2Ap { ssid, passphrase: passphrase.to_owned() };
                 guard.supplicant = Some(supplicant);
+                guard.open_ap_vif = None;
                 Ok(TransportSetResponse::default())
             } else {
+                let needs_release = {
+                    let guard = runtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    !matches!(guard.mode, DesiredTransportMode::NanOpenAp)
+                };
+                if needs_release {
+                    let (prev_mode, prev_sup, prev_vif) = take_runtime_for_transition(runtime);
+                    cleanup_sta_ap_resources(prev_mode, prev_sup, prev_vif);
+                    let _ = radio.stop_and_release();
+                }
                 {
                     let mut guard = runtime
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard.mode = DesiredTransportMode::NanOpenAp;
                     guard.supplicant = None;
+                    guard.open_ap_vif = None;
                 }
                 radio.start().map_err(|error| format!("{error:#}"))?;
                 let _ = ensure_link_local_address(&iface);
@@ -700,7 +983,25 @@ fn apply_transport_set(
                     "transport.set passphrase must contain 8 through 63 non-NUL bytes".to_owned(),
                 );
             }
-            let credentials = if request.open == Some(true) {
+            if request.ap.unwrap_or(1) != 0
+                && !(request.open == Some(true) && request.ap_passphrase.is_none())
+                && let Some(ap_pass) = request.ap_passphrase.as_deref().filter(|s| !s.is_empty())
+                && (!(8..=63).contains(&ap_pass.len()) || ap_pass.contains('\0'))
+            {
+                return Err(
+                    "transport.set ap_passphrase must contain 8 through 63 non-NUL bytes".to_owned(),
+                );
+            }
+            let infra_creds = infra
+                .as_ref()
+                .and_then(|creds| creds.find_by_ssid(&ssid))
+                .map(|p| (p.password().to_owned(), p.security()));
+            // Keep WPA credentials for STA when `open=true` selects concurrent OpenAP (`ap!=0`),
+            // unless `ap=0` explicitly asks for open STA or no WPA credentials exist for `ssid`.
+            let sta_explicit_open = request.open == Some(true)
+                && (request.ap == Some(0)
+                    || (supplied_passphrase.is_none() && infra_creds.is_none()));
+            let credentials = if sta_explicit_open {
                 None
             } else if let Some(passphrase) = supplied_passphrase {
                 Some((
@@ -708,19 +1009,11 @@ fn apply_transport_set(
                     lmesh_wifi::InfrastructureSecurity::Wpa2Psk,
                 ))
             } else {
-                infra
-                    .as_ref()
-                    .and_then(|creds| creds.find_by_ssid(&ssid))
-                    .map(|p| (p.password().to_owned(), p.security()))
+                infra_creds
             };
 
-            {
-                let mut guard = runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.mode = DesiredTransportMode::Off;
-                guard.supplicant = None;
-            }
+            let (prev_mode, prev_sup, prev_vif) = take_runtime_for_transition(runtime);
+            cleanup_sta_ap_resources(prev_mode, prev_sup, prev_vif);
             radio
                 .stop_and_release()
                 .map_err(|error| format!("{error:#}"))?;
@@ -752,8 +1045,8 @@ fn apply_transport_set(
                     return Err(format!("no WPA credentials found for SSID {ssid:?}"));
                 }
                 let channel = request.channel.unwrap_or(SHARED_CHANNEL);
-                if !(1..=13).contains(&channel) {
-                    return Err(format!("open STA channel must be in 1..=13, not {channel}"));
+                if !((1..=14).contains(&channel) || (32..=177).contains(&channel)) {
+                    return Err(format!("open STA channel {channel} is outside 2.4/5 GHz ranges"));
                 }
                 let freq = channel_to_freq(channel);
                 let index = ifindex(&iface).map_err(|error| format!("{error:#}"))?;
@@ -785,14 +1078,21 @@ fn apply_transport_set(
             };
 
             let _ = ensure_link_local_address(&iface);
-            // NAN is only active in STA mode when the associated AP is on channel 6 (2437 MHz)
-            // and NOW is not explicitly disabled (`now == 2`).
-            let nan_coexist = associated_channel == SHARED_CHANNEL && request.now != Some(2);
+            let (ap_mode, open_ap_vif) = start_sta_concurrent_ap(
+                &iface,
+                associated_channel,
+                &request,
+                supplicant_opt.as_ref(),
+            );
+            // Enable raw monitor alongside STA on any active channel when NOW is not disabled
+            // (`now == 2`): channels 6/44/149 carry NAN + NOW; others carry NOW discovery + transport.
+            let nan_coexist = associated_channel > 0 && request.now != Some(2);
             if nan_coexist {
-                if let Err(error) = radio.start_monitor_only(SHARED_CHANNEL) {
+                if let Err(error) = radio.start_monitor_only(associated_channel) {
                     tracing::warn!(
                         error = %format!("{error:#}"),
-                        "lmesh_sta_channel6_monitor_unavailable"
+                        channel = associated_channel,
+                        "lmesh_sta_monitor_unavailable"
                     );
                 }
             }
@@ -803,8 +1103,10 @@ fn apply_transport_set(
                 ssid,
                 channel: associated_channel,
                 nan_coexist,
+                ap_mode,
             };
             guard.supplicant = supplicant_opt;
+            guard.open_ap_vif = open_ap_vif;
             Ok(TransportSetResponse::default())
         }
         other => Err(format!(
@@ -1171,16 +1473,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_nan_and_now_frames_record_provisional_unpaired_devices() {
+    fn empty_nan_and_now_frames_do_not_record_empty_announces() {
         let (observer, engine) = observer_with_engine(b"me");
         let peer_nan = [0x20, 0x6e, 0xf1, 0x13, 0xa4, 0x00];
         let peer_now = [0x98, 0x88, 0xe0, 0x01, 0x29, 0x14];
         observer.nan(peer_nan, None, &[]);
         observer.now(peer_now, None, NowKind::Sync, &[]);
         let view = engine.discovered_view();
-        assert_eq!(view.len(), 2);
-        assert!(view.contains_key("20:6e:f1:13:a4:00"));
-        assert!(view.contains_key("98:88:e0:01:29:14"));
+        assert!(view.is_empty());
     }
 
     #[test]
@@ -1195,5 +1495,13 @@ mod tests {
             dmesh_rawnan::linux::wrap_now_sync_payload(local, &nan, &request[..used]);
         let parsed = dmesh_rawnan::parse_now_sync_body(&wrapped).expect("valid NOW_SYNC body");
         assert_eq!(parsed.service_info, &request[..used]);
+    }
+
+    #[test]
+    fn open_ap_vif_name_stays_within_linux_ifname_limit() {
+        assert_eq!(open_ap_iface_name("wlan0"), "wlan0ap");
+        let long = open_ap_iface_name("wlx1234567890abcdef");
+        assert!(long.len() <= MAX_IFACE_LEN);
+        assert!(long.ends_with("ap"));
     }
 }

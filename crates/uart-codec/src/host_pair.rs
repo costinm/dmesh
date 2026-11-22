@@ -134,7 +134,8 @@ impl UartCompanion {
             .map_err(|error| format!("start UART bearer: {error}"))?;
         let peer_cid = ConnectionId::new(1).unwrap();
         let mut driver = TokioAssocDriver::new(AssocConfig::default(), 64);
-        let profile = LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid);
+        let profile =
+            LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid).with_encryption(false);
         driver
             .add_link_with(
                 LinkId(1),
@@ -332,7 +333,8 @@ mod tests {
                     let mut bearer = port.into_tokio(LinkName::new("uart").unwrap()).unwrap();
                     let peer_cid = ConnectionId::new(1).unwrap();
                     let mut driver = TokioAssocDriver::new(AssocConfig::default(), 64);
-                    let profile = LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid);
+                    let profile =
+            LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid).with_encryption(false);
                     driver
                         .add_link_with(
                             LinkId(1),

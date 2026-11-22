@@ -23,8 +23,10 @@ async fn run() -> Result<()> {
     // The raw Wi-Fi bearer (open AP + monitor, NOW and NAN) is `rawnan`'s; it is
     // started from the configured WLAN once the service runs.
     let (mut espnow, radio, observer, wlan_configured) = radio::create::<XipLazyPool>();
+    let now_peer = espnow.target_peer();
     let mut now_driver = TokioAssocDriver::new(AssocConfig::default(), 64);
-    let now_profile = LinkProfile::radio_short_messages(2, 232, peer_cid, 8, 2_000, 50_000);
+    let now_profile =
+        LinkProfile::radio_short_messages(2, DEFAULT_MAX_PAYLOAD, peer_cid, 8, 2_000, 50_000);
     now_driver
         .add_link_with(
             LinkId(1),
@@ -38,8 +40,10 @@ async fn run() -> Result<()> {
         .expect("infallible ESP-NOW attach");
     let (now_tx, now_rx, now_task) = now_driver.spawn();
     driver_tasks.push(now_task);
-    let (now_mux, now_acceptor) = TokioMux::spawn(false, TokioMuxConfig::default());
-    now_mux.add_packet_link(now_tx, now_rx, DEFAULT_MAX_PAYLOAD, 10);
+    let (now_mux, now_acceptor) = TokioMux::spawn(true, TokioMuxConfig::default());
+    let now_mux_mtu =
+        DEFAULT_MAX_PAYLOAD.saturating_sub(quic_link::ShortHeader::MAX_LEN);
+    now_mux.add_packet_link(now_tx, now_rx, now_mux_mtu, 10);
     mux_acceptors.push(now_acceptor);
 
     // A BLE companion connected at startup; `companion.pair kind=ble` attaches
@@ -89,7 +93,8 @@ async fn run() -> Result<()> {
             }
         });
         let mut uart_driver = TokioAssocDriver::new(AssocConfig::default(), 64);
-        let uart_profile = LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid);
+        let uart_profile =
+            LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid).with_encryption(false);
         uart_driver.add_link_with(
             LinkId(1),
             PeerL2Address::new(1).expect("non-zero peer"),
@@ -108,6 +113,7 @@ async fn run() -> Result<()> {
     let result = lmesh_wifi::mesh_runtime::run_mesh_service(
         defaults,
         Some(now_mux),
+        Some(now_peer),
         mux_acceptors,
         lmesh_wifi::mesh_runtime::RadioOwner::External,
         Box::new(move |registry, own_key, discovery| {

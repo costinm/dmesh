@@ -2076,10 +2076,11 @@ pub fn netlink_is_ack(response: &[u8]) -> bool {
 }
 
 pub fn channel_to_freq(channel: u8) -> u32 {
-    if channel == 14 {
-        2484
-    } else {
-        2407 + (channel as u32 * 5)
+    match channel {
+        14 => 2484,
+        1..=13 => 2407 + (channel as u32 * 5),
+        32..=177 => 5000 + (channel as u32 * 5),
+        _ => 2407 + (channel as u32 * 5),
     }
 }
 

@@ -179,6 +179,7 @@ struct Core {
     config: RadioConfig,
     observer: Arc<dyn Observer>,
     nan: Arc<Mutex<NanState>>,
+    nan_enabled: AtomicBool,
     publish: Arc<Mutex<NanActivePublish>>,
     subscribe: Arc<Mutex<Option<PendingNanActiveSubscribe>>>,
     followups: Arc<Mutex<crate::NanFollowupQueue>>,
@@ -222,6 +223,9 @@ impl CaptureHost for Core {
             }
             "wifi.raw.action" => {
                 load(&counters.now_actions);
+                if event.value.get("quic").and_then(Value::as_bool) == Some(true) {
+                    load(&counters.now_quic);
+                }
             }
             "wifi.raw.action.reflection" => {
                 load(&counters.now_reflections);
@@ -302,6 +306,7 @@ impl Radio {
             config,
             observer,
             nan: Arc::new(Mutex::new(NanState::new(crate::NAN_CLUSTER_STALE_AFTER_US))),
+            nan_enabled: AtomicBool::new(true),
             publish: Arc::new(Mutex::new(NanActivePublish::new(NAN_ACTIVE_PUBLISH_INSTANCE))),
             subscribe: Arc::new(Mutex::new(None)),
             followups: Arc::new(Mutex::new(crate::NanFollowupQueue::new(MAX_PENDING_NAN_FOLLOWUPS))),
@@ -324,6 +329,14 @@ impl Radio {
         &self.core.config
     }
 
+    pub fn nan_enabled(&self) -> bool {
+        self.core.nan_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_nan_enabled(&self, enabled: bool) {
+        self.core.nan_enabled.store(enabled, Ordering::Release);
+    }
+
     /// Bring the interface to open AP + monitor on the shared channel and start the
     /// capture threads. Blocking (netlink); call it from a blocking task. Starting
     /// again while it runs and the interface is already in the target state does
@@ -344,6 +357,7 @@ impl Radio {
         let outcome = start_chain_with_retries(&mut ops, &chain, 3, |attempt| {
             std::thread::sleep(Duration::from_secs(2 * attempt as u64));
         })?;
+        self.set_nan_enabled(true);
         if outcome == ChainOutcome::AlreadyRunning && running.is_some() {
             return Ok(outcome);
         }
@@ -507,6 +521,7 @@ impl Radio {
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.set_nan_enabled(is_nan_social_channel(channel));
         let config = &self.core.config;
         let mut ops = SysOps::default();
         if ops.state(&config.monitor)?.is_none() {
@@ -542,11 +557,23 @@ impl Radio {
     /// the announce is first available and then at that interval, not more often: every
     /// call restarts the burst.
     pub fn set_publish(&self, service_info: &[u8]) -> Result<()> {
-        self.core
-            .publish
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .configure(true, service_info)?;
+        if service_info.is_empty() {
+            anyhow::bail!("empty NAN/NOW publish service_info");
+        }
+        if self.nan_enabled() {
+            self.core
+                .publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .configure(true, service_info)?;
+        } else {
+            let _ = self
+                .core
+                .publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .configure(false, &[]);
+        }
         if let Err(error) = self.send_now([0xff; 6], service_info) {
             tracing::warn!(error = %format!("{error:#}"), "rawnan_now_publish_not_sent_immediately");
         }
@@ -725,9 +752,24 @@ mod tests {
             value: json!({}),
             message: None,
         });
+        host.event(RadioEvent {
+            ts_millis: 0,
+            key: "wifi.raw.action".to_owned(),
+            source: "wlan0mon".to_owned(),
+            value: json!({"quic": false}),
+            message: None,
+        });
+        host.event(RadioEvent {
+            ts_millis: 0,
+            key: "wifi.raw.action".to_owned(),
+            source: "wlan0mon".to_owned(),
+            value: json!({"quic": true}),
+            message: None,
+        });
         let counters = radio.counters();
         assert_eq!((counters.frames, counters.bytes, counters.management_frames), (1, 100, 1));
         assert_eq!(counters.nan_beacons, 1);
+        assert_eq!((counters.now_actions, counters.now_quic), (2, 1));
         radio.reset_counters();
         assert_eq!(radio.counters(), Counters::default());
     }
@@ -752,5 +794,30 @@ mod tests {
         radio.request(vec![9], None, false);
         assert!(radio.core.now_discovery.lock().unwrap().is_some());
         assert!(radio.core.subscribe.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn off_channel_publish_queues_now_without_nan_publish() {
+        let radio = radio();
+        radio.set_nan_enabled(false);
+        assert!(radio.set_publish(&[]).is_err());
+        radio.set_publish(b"announce").unwrap();
+        assert!(!radio.nan_status().publishing);
+        let now = radio.core.now_publish.lock().unwrap();
+        assert_eq!(now.as_ref().unwrap().request, b"announce");
+    }
+
+    #[test]
+    fn nan_social_channels_include_6_44_and_149_with_5ghz_frequencies() {
+        assert!(is_nan_social_channel(6));
+        assert!(is_nan_social_channel(44));
+        assert!(is_nan_social_channel(149));
+        assert!(!is_nan_social_channel(1));
+        assert!(!is_nan_social_channel(36));
+        assert_eq!(channel_to_freq(6), 2437);
+        assert_eq!(channel_to_freq(44), 5220);
+        assert_eq!(channel_to_freq(149), 5745);
+        assert_eq!(freq_to_channel(5220), Some(44));
+        assert_eq!(freq_to_channel(5745), Some(149));
     }
 }
