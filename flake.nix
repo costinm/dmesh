@@ -55,7 +55,14 @@
 
           dmeshSetenv = pkgs.writeShellScriptBin "dmesh-setenv" ''
             _dmesh_repo="''${DMESH_REPO:-$PWD}"
-            _dmesh_sdk="''${DMESH_ANDROID_SDK:-$_dmesh_repo/target/android-sdk}"
+            _dmesh_dev="''${DMESH_DEV:-''${HOME:-/tmp}/opt/dmesh-dev}"
+            _dmesh_sdk="''${DMESH_ANDROID_SDK:-}"
+            if [ -z "$_dmesh_sdk" ] && [ -d "''${HOME:-}/opt/android-sdk/platforms" ]; then
+              _dmesh_sdk="''${HOME}/opt/android-sdk"
+            elif [ -z "$_dmesh_sdk" ] && [ -d "$_dmesh_dev/android-sdk/platforms" ]; then
+              _dmesh_sdk="$_dmesh_dev/android-sdk"
+            fi
+            _dmesh_sdk="''${_dmesh_sdk:-$_dmesh_repo/target/android-sdk}"
 
             if [ -d "$_dmesh_sdk/platforms" ]; then
               export ANDROID_HOME="$_dmesh_sdk"
@@ -79,23 +86,38 @@
             export PATH="$_dmesh_profile_bin:$JAVA_HOME/bin:$_dmesh_sdk/platform-tools:$_dmesh_sdk/emulator:$_dmesh_cmdline_bin:${androidHome}/platform-tools:$PATH"
           '';
 
+          sdkPackages = [
+            "platform-tools"
+            "platforms;android-36"
+            "platforms;android-36.1"
+            "build-tools;36.0.0"
+            "ndk;29.0.14206865"
+            "emulator"
+          ];
+
+          findSdkmanager = ''
+            "$(find "${androidHome}/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          '';
+
           dmeshAndroidSdk = pkgs.writeShellScriptBin "dmesh-android-sdk" ''
             set -euo pipefail
 
-            sdk_root="''${DMESH_ANDROID_SDK:-$PWD/target/android-sdk}"
+            _dmesh_dev="''${DMESH_DEV:-''${HOME:-/tmp}/opt/dmesh-dev}"
+            sdk_root="''${DMESH_ANDROID_SDK:-}"
+            if [ -z "$sdk_root" ] && [ -d "''${HOME:-}/opt/android-sdk" ]; then
+              sdk_root="''${HOME}/opt/android-sdk"
+            elif [ -z "$sdk_root" ] && [ -d "$_dmesh_dev/android-sdk" ]; then
+              sdk_root="$_dmesh_dev/android-sdk"
+            fi
+            sdk_root="''${sdk_root:-$PWD/target/android-sdk}"
             mkdir -p "$sdk_root"
 
-            sdkmanager="$(find "${androidHome}/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
-            packages=(
-              "platform-tools"
-              "platforms;android-36"
-              "build-tools;36.0.0"
-              "ndk;29.0.14206865"
-              "emulator"
-            )
+            sdkmanager=${findSdkmanager}
 
             yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null || true
-            "$sdkmanager" --sdk_root="$sdk_root" "''${packages[@]}"
+            "$sdkmanager" --sdk_root="$sdk_root" ${
+              pkgs.lib.concatStringsSep " " (map pkgs.lib.escapeShellArg sdkPackages)
+            }
 
             rustup target add \
               aarch64-linux-android \
@@ -104,7 +126,6 @@
               x86_64-linux-android
 
             echo "Installed Android SDK components in $sdk_root"
-            echo "Load with: . target/nix/profile/bin/dmesh-setenv"
           '';
 
           deps = pkgs.symlinkJoin {
@@ -124,7 +145,7 @@
               pkgs.gnused
               pkgs.gradle
               pkgs.iw
-              pkgs.jdk17
+              jdk17-bin
               pkgs.openssh
               pkgs.python3
               pkgs.ripgrep
@@ -230,6 +251,45 @@
               fi
             done
           '';
+          # `pkgs.jdk17`'s top-level bin is itself a symlink into lib/openjdk,
+          # which symlinkJoin silently drops when another path already owns
+          # bin/. Give the JDK a real bin/ directory so `java` lands in deps.
+          jdk17-bin = pkgs.runCommand "dmesh-jdk17-bin" { } ''
+            mkdir -p "$out/bin"
+            for tool in ${pkgs.jdk17}/bin/*; do
+              ln -s "$tool" "$out/bin/$(basename "$tool")"
+            done
+          '';
+
+          devAndroidSdk = pkgs.runCommand "dmesh-dev-android-sdk" {
+            nativeBuildInputs = [
+              pkgs.jdk17
+              pkgs.findutils
+              pkgs.unzip
+              pkgs.which
+              pkgs.cacert
+            ];
+            meta.license = pkgs.lib.licenses.unfreeRedistributable;
+            outputHashMode = "recursive";
+            outputHashAlgo = "sha256";
+            outputHash = "sha256-62jxFQ9/TUGi3lp/0BdniJxF2/LnMCEyxGVGafxGHAs=";
+          } ''
+            export HOME="$TMPDIR"
+            export ANDROID_USER_HOME="$TMPDIR/.android"
+            sdkmanager=${findSdkmanager}
+            yes | "$sdkmanager" --sdk_root="$out/android-sdk" --licenses >/dev/null || true
+            "$sdkmanager" --sdk_root="$out/android-sdk" ${
+              pkgs.lib.concatStringsSep " " (map pkgs.lib.escapeShellArg sdkPackages)
+            }
+          '';
+
+          androidSdkPkg = pkgs.runCommand "dmesh-android-sdk-env" { } ''
+            mkdir -p "$out"
+            for entry in ${devAndroidSdk}/android-sdk/*; do
+              ln -s "$entry" "$out/$(basename "$entry")"
+            done
+          '';
+
           muslDeps = pkgs.symlinkJoin {
             name = "dmesh-musl-deps";
             paths = [
@@ -252,6 +312,8 @@
         {
           inherit deps musl-toolchain wpa-supplicant-nan dmesh;
           musl-deps = muslDeps;
+          android-sdk = androidSdkPkg;
+          dev-android-sdk = devAndroidSdk;
           default = dmesh;
         }
       );

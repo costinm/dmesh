@@ -11,6 +11,14 @@ profile="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$DMESH_REPO/target/nix/profile}}"
 ssh_mesh_url="${SSH_MESH_GIT_URL:-https://github.com/costinm/ssh-mesh}"
 CARGO_LOCK_BACKUP=""
 
+if [ -z "${DMESH_USE_LOCAL_SSH_MESH:-}" ]; then
+    if [ -d "${DMESH_SSH_MESH_DIR:-/ws/rust/ssh-mesh}" ]; then
+        DMESH_USE_LOCAL_SSH_MESH=1
+    else
+        DMESH_USE_LOCAL_SSH_MESH=0
+    fi
+fi
+
 # A local ssh-mesh patch can make Cargo select path packages and rewrite the
 # checked-in lockfile.  That selection is an operator-local build input, not a
 # source change; leaving it behind makes the next firmware or Android command
@@ -79,10 +87,21 @@ ensure_rust_toolchain() {
 
 configure_ssh_mesh_override() {
     SSH_MESH_OVERRIDE_ACTIVE=0
-    local config="$CARGO_HOME/config.toml"
-    if [ -f "$config" ]; then
-        sed -i '/# BEGIN DMESH SSH_MESH OVERRIDE/,/# END DMESH SSH_MESH OVERRIDE/d' "$config"
-    fi
+    # The [patch] override is written to $DMESH_REPO/.cargo/config.toml rather
+    # than the shared $CARGO_HOME/config.toml: cargo merges .cargo/config.toml
+    # from the workspace root, and build.sh always `cd`s to $DMESH_REPO, so the
+    # patch applies to dmesh builds while staying out of the shared CARGO_HOME,
+    # which would otherwise leak [[patch.unused]] entries into sibling repos'
+    # Cargo.lock files (e.g. ssh-mesh itself). The repo-local file is gitignored
+    # (.gitignore line 19: .cargo/config.toml).
+    local new_config="$DMESH_REPO/.cargo/config.toml"
+    local old_config="$CARGO_HOME/config.toml"
+    local path
+    for path in "$new_config" "$old_config"; do
+        if [ -f "$path" ]; then
+            sed -i '/# BEGIN DMESH SSH_MESH OVERRIDE/,/# END DMESH SSH_MESH OVERRIDE/d' "$path"
+        fi
+    done
 
     if [ "${DMESH_USE_LOCAL_SSH_MESH:-0}" != "1" ]; then
         return
@@ -104,8 +123,8 @@ configure_ssh_mesh_override() {
        [ ! -f "$override_dir/crates/mesh/Cargo.toml" ]; then
         return
     fi
-    mkdir -p "$CARGO_HOME"
-    cat >>"$config" <<EOF
+    mkdir -p "$DMESH_REPO/.cargo"
+    cat >>"$new_config" <<EOF
 # BEGIN DMESH SSH_MESH OVERRIDE
 [patch."$ssh_mesh_url"]
 ssh-mesh = { path = "$override_dir/crates/ssh-mesh" }

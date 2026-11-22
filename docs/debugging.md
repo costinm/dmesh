@@ -27,9 +27,29 @@ For Linux service/radio state:
 ```sh
 mesh mesh-init mesh-init status name=lmesh
 mesh lmesh status
+mesh lmesh services
+mesh lmesh discovery.active
 mesh lmesh discovery.nodes
 mesh lmesh telemetry.nan_status
+mesh lmesh telemetry.nan
+mesh lmesh telemetry.now
+mesh lmesh probe.start peer=espnow://<mac> direction=download bytes=2048 packet_size=1024 verify=true
 ```
+
+To verify `dmesh-cli` interoperability against `lmesh` (after `. /ws/esp-xip-modules/env.sh`, or with `MESH_SCHEMA_DIR` pointing at generated schemas):
+
+```sh
+dmesh-cli lmesh status
+dmesh-cli lmesh telemetry.nan_status
+dmesh-cli lmesh telemetry.now
+dmesh-cli lmesh discovery.nodes
+dmesh-cli mux+unix:///run/mesh/lmesh/mesh.mux.sock status
+dmesh-cli mux+unix:///run/mesh/lmesh/mesh.mux.sock discovery.nodes
+dmesh-cli "[::1]:3339" status
+dmesh-cli discover
+```
+
+Before probing `espnow://<mac>` against an ESP32 peer running XIP modules, ensure `mod_quic2` owns the native `quic` endpoint (`dmesh-cli "$DEV" sys.stop name=qlink` and `dmesh-cli "$DEV" quic2.reset`) and publish its signed announce (`dmesh-cli "$DEV" disc.publish refresh=true`). DMesh NOW uses vendor-action `0x7f,0x18,0xfe,0x34` + IE `0xdd` v2 (up to 1500-byte payloads / QUIC frames, distinct from 250-byte ESP-NOW v1), with `NSY1`-prefixed frames driving NAN cluster sync and QUIC Short-Header frames routed to `now_mux` / `mod_quic2`.
 
 Use supervised service control, not `systemctl`, PID kills or a second daemon.
 Stop/start only for a deliberate restart test, and verify recovery afterward.

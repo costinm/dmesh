@@ -30,21 +30,55 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${_dmesh_target_base}/cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${_dmesh_target_base}/config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-${_dmesh_target_base}/share}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-${_dmesh_target_base}/state}"
-export CARGO_HOME="${DMESH_CARGO_HOME:-${_dmesh_target_base}/cargo}"
-export RUSTUP_HOME="${DMESH_RUSTUP_HOME:-${_dmesh_target_base}/rustup}"
+export SSH_MESH_DEV="${SSH_MESH_DEV:-${HOME:-}/opt/ssh-mesh-dev}"
+_dmesh_rust_root="${HOME:-}/opt/rust"
+if [ -d "${_dmesh_rust_root}/rustup" ] || [ -d "$_dmesh_rust_root" ]; then
+    export RUSTUP_HOME="${DMESH_RUSTUP_HOME:-${_dmesh_rust_root}/rustup}"
+else
+    export RUSTUP_HOME="${DMESH_RUSTUP_HOME:-${_dmesh_target_base}/rustup}"
+fi
+if [ -d "${SSH_MESH_DEV}/cargo" ] || [ -d "${SSH_MESH_DEV}" ]; then
+    export CARGO_HOME="${DMESH_CARGO_HOME:-${SSH_MESH_DEV}/cargo}"
+elif [ -d "$_dmesh_rust_root" ]; then
+    export CARGO_HOME="${DMESH_CARGO_HOME:-${_dmesh_rust_root}/cargo}"
+else
+    export CARGO_HOME="${DMESH_CARGO_HOME:-${_dmesh_target_base}/cargo}"
+fi
+if [ -d "${SSH_MESH_DEV}/etc/schemas" ]; then
+    export MESH_SCHEMA_DIR="${MESH_SCHEMA_DIR:-${SSH_MESH_DEV}/etc/schemas}"
+elif [ -d "${_dmesh_rust_root}/etc/schemas" ]; then
+    export MESH_SCHEMA_DIR="${MESH_SCHEMA_DIR:-${_dmesh_rust_root}/etc/schemas}"
+fi
+_dmesh_rust_cargo_bin="${_dmesh_rust_root}/cargo/bin"
+unset _dmesh_rust_root
 export CARGO_TARGET_DIR="${DMESH_CARGO_TARGET_DIR:-${_dmesh_cargo_target_dir}}"
 export GRADLE_BUILD_DIR="${GRADLE_BUILD_DIR:-${CARGO_TARGET_DIR}/android-build}"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${_dmesh_target_base}/gradle}"
 export TMPDIR="/tmp"
 export NIX_PROFILE="${DMESH_NIX_PROFILE:-${_dmesh_target_base}/nix/profile}"
 export NIX_CONFIG="${NIX_CONFIG:-experimental-features = nix-command flakes}"
-# Android tooling is repository-local too.  Keep platform-tools available to
-# interactive callers after sourcing env.sh, not only inside build-android.sh.
-# Do not set or replace HOME here: ADB must use the caller's normal trust-key
-# location, while DMesh-specific build state stays in the XDG/target paths.
-export ANDROID_HOME="${ANDROID_HOME:-${_dmesh_target_base}/android-sdk}"
+# Android SDK lives in $HOME/opt/android-sdk (Nix flake `.#dev-android-sdk` / `.#android-sdk`).
+# Keep platform-tools and emulator available after sourcing env.sh, while ADB
+# continues to use the caller's normal HOME trust-key location.
+if [ -z "${ANDROID_HOME:-}" ]; then
+    if [ -n "${DMESH_ANDROID_SDK:-}" ] && [ -d "${DMESH_ANDROID_SDK}/platforms" ]; then
+        export ANDROID_HOME="${DMESH_ANDROID_SDK}"
+    elif [ -d "${HOME:-}/opt/android-sdk/platforms" ]; then
+        export ANDROID_HOME="${HOME}/opt/android-sdk"
+    elif [ -d "${HOME:-}/opt/dmesh-dev/android-sdk/platforms" ]; then
+        export ANDROID_HOME="${HOME}/opt/dmesh-dev/android-sdk"
+    else
+        export ANDROID_HOME="${_dmesh_target_base}/android-sdk"
+    fi
+fi
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
 export DMESH_ANDROID_SDK="${DMESH_ANDROID_SDK:-${ANDROID_HOME}}"
+if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
+    for _dmesh_ndk_dir in "${ANDROID_HOME}/ndk"/*; do
+        [ -d "$_dmesh_ndk_dir" ] && export ANDROID_NDK_HOME="$_dmesh_ndk_dir"
+    done
+    unset _dmesh_ndk_dir
+fi
 
 # Use the same per-service tools.json discovery layout as mesh-cli. An
 # explicitly set MESH_TOOLS remains an override for one catalog.
@@ -113,7 +147,11 @@ if [ -d "$NIX_PROFILE/bin" ]; then
     export PATH="/usr/bin:/bin:$NIX_PROFILE/bin:$PATH"
 fi
 export PATH=${DMESH_REPO}/target/x86_64-unknown-linux-musl/release:$PATH
+[ -d /nix/var/nix/profiles/default/bin ] && export PATH="/nix/var/nix/profiles/default/bin:$PATH"
+[ -d "$_dmesh_rust_cargo_bin" ] && export PATH="${_dmesh_rust_cargo_bin}:$PATH"
 export PATH="$CARGO_HOME/bin:$PATH"
+[ -d "${SSH_MESH_DEV}/bin" ] && export PATH="${SSH_MESH_DEV}/bin:$PATH"
+unset _dmesh_rust_cargo_bin
 if [ -d "$ANDROID_HOME/platform-tools" ]; then
     export PATH="$ANDROID_HOME/platform-tools:$PATH"
 fi

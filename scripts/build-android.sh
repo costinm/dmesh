@@ -47,8 +47,16 @@ install_nix_deps() {
     echo "Installed DMesh build dependencies in $DMESH_NIX_PROFILE"
     echo "Load with: . target/nix/profile/bin/dmesh-setenv"
 
-    if [ ! -d "${ANDROID_HOME:-$SCRIPT_DIR/target/android-sdk}/ndk" ]; then
-        "$DMESH_NIX_PROFILE/bin/dmesh-android-sdk"
+    local sdk_link="${ANDROID_HOME:-${HOME:-}/opt/android-sdk}"
+    if [ ! -d "$sdk_link/ndk" ]; then
+        local sdk_out
+        sdk_out="$("$(nix_cmd)" build --no-link --print-out-paths "path:$SCRIPT_DIR#dev-android-sdk")"
+        mkdir -p "$(dirname "$sdk_link")"
+        if [ -L "$sdk_link" ]; then
+            rm -f "$sdk_link"
+        fi
+        ln -sfn "$sdk_out/android-sdk" "$sdk_link"
+        echo "Linked Android SDK: $sdk_link -> $sdk_out/android-sdk"
     fi
 }
 

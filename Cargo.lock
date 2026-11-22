@@ -1609,6 +1609,7 @@ dependencies = [
  "quic-base",
  "quic-link",
  "quic-mux",
+ "quic-relay",
  "quic-tools",
  "serde",
  "serde_json",
@@ -3698,7 +3699,6 @@ dependencies = [
 [[package]]
 name = "mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3723,7 +3723,6 @@ dependencies = [
 [[package]]
 name = "mesh-acme"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "anyhow",
  "instant-acme",
@@ -3743,7 +3742,6 @@ dependencies = [
 [[package]]
 name = "mesh-api"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "serde",
 ]
@@ -3751,7 +3749,6 @@ dependencies = [
 [[package]]
 name = "mesh-mcp"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "mesh",
  "serde",
@@ -5049,19 +5046,21 @@ checksum = "e0c5ccf5294c6ccd63a74f1565028353830a9c2f5eb0c682c355c471726a6e3f"
 [[package]]
 name = "quic-base"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
+ "aes-gcm 0.10.3",
  "mesh-api",
+ "zeroize",
 ]
 
 [[package]]
 name = "quic-link"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
+ "hmac 0.13.0",
  "libc",
  "mesh-api",
  "quic-base",
+ "sha2 0.11.0",
  "tokio",
  "tracing",
 ]
@@ -5069,16 +5068,21 @@ dependencies = [
 [[package]]
 name = "quic-mux"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "quic-base",
  "tokio",
 ]
 
 [[package]]
+name = "quic-relay"
+version = "0.1.0"
+dependencies = [
+ "quic-base",
+]
+
+[[package]]
 name = "quic-tools"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "mesh-api",
  "quic-mux",
@@ -6067,7 +6071,6 @@ dependencies = [
 [[package]]
 name = "sftp-server"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6603,7 +6606,6 @@ dependencies = [
 [[package]]
 name = "ssh-config"
 version = "0.57.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "futures",
  "glob",
@@ -6666,7 +6668,6 @@ dependencies = [
 [[package]]
 name = "ssh-mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8715,7 +8716,6 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "ws"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#f76e87593843a64aff34c0a31477d922ece0e635"
 dependencies = [
  "async-trait",
  "axum",
@@ -8973,3 +8973,7 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "micro-cel"
+version = "0.1.0"
