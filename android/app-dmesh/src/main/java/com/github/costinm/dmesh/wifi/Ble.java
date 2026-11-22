@@ -64,8 +64,8 @@ public final class Ble {
     private volatile boolean cocClosing;
     // The channel mid-connect(), exposed so disconnect() can unblock it.
     private volatile BluetoothSocket cocPendingChannel;
-    // One CoC SDU carries exactly one opaque QUIC-lite packet.
-    private static final int COC_PACKET_MAX = 1100;
+    // One CoC SDU carries exactly one opaque QUIC-lite packet (matches unified bearer MTU).
+    private static final int COC_PACKET_MAX = 1200;
 
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override public void onScanResult(int callbackType, ScanResult result) {

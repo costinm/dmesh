@@ -37,6 +37,7 @@ android {
             minorApiLevel = 1
         }
     }
+    buildToolsVersion = providers.gradleProperty("BUILD_TOOLS_VERSION").get()
 
     defaultConfig {
         applicationId = "com.github.costinm.dmesh.lm"

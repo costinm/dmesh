@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "com.github.costinm.dmesh.chat"
     compileSdkVersion(providers.gradleProperty("COMPILE_SDK_VERSION").get())
+    buildToolsVersion = providers.gradleProperty("BUILD_TOOLS_VERSION").get()
 
     defaultConfig {
         applicationId = "com.github.costinm.dmesh.chat"

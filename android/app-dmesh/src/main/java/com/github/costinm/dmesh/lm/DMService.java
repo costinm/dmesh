@@ -485,10 +485,9 @@ public class DMService extends MeshService {
             node.start(getApplicationContext(), RUST_SSH_PORT, RUST_HTTP_PORT);
             messageGateway = new MessageStreamGateway(this, () -> {
                 if (transport != null) transport.requestActiveNanDiscovery();
-                // discovery.active is a local fan-out, not a request to pick
-                // one preferred QUIC path. Solicit every adapter Android owns.
+                // discovery.active fans out across Wi-Fi Aware (NAN) and UDP
+                // multicast announce/request; BLE stays separate for pairing.
                 node.triggerAnnounce();
-                AndroidTransportBridge.get(this).bleCommand("ble.scan", "{}");
             }, target -> {
                 if (transport != null) {
                     try {

@@ -4,6 +4,7 @@ plugins {
 
 android {
     compileSdkVersion(providers.gradleProperty("COMPILE_SDK_VERSION").get())
+    buildToolsVersion = providers.gradleProperty("BUILD_TOOLS_VERSION").get()
     namespace = "com.github.costinm.dmesh"
 
 
