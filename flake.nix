@@ -38,17 +38,22 @@
           androidSdk = android.androidsdk;
           androidHome = "${androidSdk}/libexec/android-sdk";
 
-          # Keep the real-hardware NAN/USD test binary in the DMesh flake.
-          # The ordinary nixpkgs build does not enable the wpa_cli NAN
-          # control surface used by the lmesh compatibility path.
-          wpa-supplicant-nan = pkgs.wpa_supplicant.overrideAttrs (old: {
+          # Static musl wpa_supplicant + wpa_cli for lmesh and minimal mesh
+          # systems (no glibc/nix loader, no D-Bus/PC/SC/readline). Enables the
+          # nl80211, AP, and P2P control surfaces used by lmesh (NAN/NOW is
+          # handled directly by lmesh).
+          wpa-supplicant-nan = (pkgs.pkgsStatic.wpa_supplicant.override {
+            dbusSupport = false;
+            withPcsclite = false;
+            withReadline = false;
+          }).overrideAttrs (old: {
             pname = "wpa-supplicant-nan";
             extraConfig = (old.extraConfig or "") + ''
 
               CONFIG_CTRL_IFACE=y
               CONFIG_DRIVER_NL80211=y
               CONFIG_LIBNL32=y
-              CONFIG_NAN_USD=y
+              CONFIG_AP=y
               CONFIG_P2P=y
             '';
           });
@@ -215,6 +220,16 @@
             postInstall = ''
               install -Dm644 crates/lmesh/resources/tools.json "$out/etc/schemas/tools.json"
               install -Dm644 crates/lmesh/resources/tools.json "$out/etc/schemas/lmesh/tools.json"
+              for tool in wpa_supplicant wpa_cli; do
+                if [ -x "${wpa-supplicant-nan}/sbin/$tool" ]; then
+                  install -Dm755 "${wpa-supplicant-nan}/sbin/$tool" "$out/bin/$tool"
+                elif [ -x "${wpa-supplicant-nan}/bin/$tool" ]; then
+                  install -Dm755 "${wpa-supplicant-nan}/bin/$tool" "$out/bin/$tool"
+                else
+                  echo "missing $tool in ${wpa-supplicant-nan}" >&2
+                  exit 1
+                fi
+              done
             '';
             meta.priority = 5;
           };

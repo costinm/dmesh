@@ -39,3 +39,31 @@ enabled. There are no wifi-specific scan, P2P or arbitrary-AP methods.
 Some of this is the target rather than the current state; the gaps are listed
 in the note above. The supervised service template is
 [lmesh.toml](mesh-init/lmesh.toml). Select the host interface there.
+
+## Interactive `wpa_supplicant` control
+
+`lmesh` spawns `wpa_supplicant` with control directory `/run/mesh/lmesh/wpa` and
+a runtime config file `/run/mesh/lmesh/wpa/<iface>.conf` (`update_config=1`).
+Any client that speaks the `wpa_ctrl` Unix datagram socket directly (without
+D-Bus) can attach concurrently for scanning, troubleshooting, or manual network
+setup:
+
+```sh
+# Terminal CLI (interactive or one-shot)
+wpa_cli -p /run/mesh/lmesh/wpa -i wlan0
+wpa_cli -p /run/mesh/lmesh/wpa -i wlan0 status
+wpa_cli -p /run/mesh/lmesh/wpa -i wlan0 scan && wpa_cli -p /run/mesh/lmesh/wpa -i wlan0 scan_results
+
+# Inspecting the P2P GO interface when active
+wpa_cli -p /run/mesh/lmesh/wpa -i p2p-wlan0-0 status
+
+# Desktop Qt GUIs (direct wpa_ctrl UDS, no D-Bus)
+wpa_gui -p /run/mesh/lmesh/wpa -i wlan0
+wpa_cute -p /run/mesh/lmesh/wpa -i wlan0
+```
+
+Because the config file lives in `/run/mesh/lmesh/wpa` (tmpfs) with
+`update_config=1`, `SAVE_CONFIG` from `wpa_cli`/`wpa_gui`/`wpa_cute` works
+without writing to persistent storage and survives `lmesh` restarts within the
+same boot. `lmesh` shares the same `wpa_supplicant` state machine and can take
+back control at any time via `SELECT_NETWORK`, `ROAM`, or `DISCONNECT`.

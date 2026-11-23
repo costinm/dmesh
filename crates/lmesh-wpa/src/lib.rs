@@ -120,9 +120,13 @@ impl WpaClient {
     }
 }
 
-/// One foreground supplicant owned by the containing service. Credentials are
-/// delivered only through its local control socket, never through argv or a
-/// generated configuration file.
+/// One foreground supplicant owned by the containing service.
+///
+/// The supplicant exposes its `wpa_ctrl` Unix datagram socket under
+/// `control_dir` (for `lmesh`, `/run/mesh/lmesh/wpa/<iface>`) and uses a
+/// runtime config file `<control_dir>/<iface>.conf` with `update_config=1` so
+/// external socket clients (`wpa_cli`, `wpa_gui`, `wpa_cute`) can inspect,
+/// scan, connect, and `SAVE_CONFIG` in tmpfs without touching persistent disk.
 pub struct WpaSupplicant {
     child: Child,
     control: WpaClient,
@@ -142,12 +146,11 @@ impl WpaSupplicant {
         terminate_service_owned_supplicants(&control_dir);
         let control_path = control_dir.join(iface);
         let _ = fs::remove_file(&control_path);
+        let config_path = ensure_runtime_config(&control_dir, iface)?;
         let mut child = Command::new("wpa_supplicant")
-            // Some distro builds reject an invocation with no configuration
-            // source before they create a transient control socket. /dev/null
-            // supplies an empty, non-secret source; the network is still
-            // created exclusively through ADD_NETWORK/SET_NETWORK below.
-            .args(["-Dnl80211", "-i", iface, "-c", "/dev/null", "-C"])
+            .args(["-Dnl80211", "-i", iface, "-c"])
+            .arg(&config_path)
+            .arg("-C")
             .arg(&control_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -602,6 +605,24 @@ impl Drop for WpaSupplicant {
         let _ = self.child.wait();
         let _ = fs::remove_file(self.control_dir.join(&self.iface));
     }
+}
+
+fn ensure_runtime_config(control_dir: &Path, iface: &str) -> Result<PathBuf> {
+    let config_path = control_dir.join(format!("{iface}.conf"));
+    if !config_path.exists() {
+        let content = format!(
+            "ctrl_interface={}\nupdate_config=1\n",
+            control_dir.display()
+        );
+        fs::write(&config_path, content)
+            .with_context(|| format!("write WPA runtime config {}", config_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(config_path)
 }
 
 fn hex(bytes: &[u8]) -> String {
