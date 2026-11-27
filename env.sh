@@ -8,6 +8,10 @@ else
 fi
 
 export DMESH_REPO="${DMESH_REPO:-${_dmesh_env_dir}}"
+if [ -f "$DMESH_REPO/target/setup-env.sh" ]; then
+    . "$DMESH_REPO/target/setup-env.sh"
+fi
+export DEV_ROOT="${DEV_ROOT:-${HOME}/opt}"
 
 _dmesh_target_base="$DMESH_REPO/target"
 _dmesh_cache_base="${HOME:-/tmp}/.cache/ws/dmesh"
@@ -30,8 +34,8 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${_dmesh_target_base}/cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${_dmesh_target_base}/config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-${_dmesh_target_base}/share}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-${_dmesh_target_base}/state}"
-export SSH_MESH_DEV="${SSH_MESH_DEV:-${HOME:-}/opt/ssh-mesh-dev}"
-_dmesh_rust_root="${HOME:-}/opt/rust"
+export SSH_MESH_DEV="${SSH_MESH_DEV:-${DEV_ROOT}/ssh-mesh-dev}"
+_dmesh_rust_root="${RUST_SDK_ROOT:-${DEV_ROOT}/rust}"
 if [ -d "${_dmesh_rust_root}/rustup" ] || [ -d "$_dmesh_rust_root" ]; then
     export RUSTUP_HOME="${DMESH_RUSTUP_HOME:-${_dmesh_rust_root}/rustup}"
 else
@@ -63,8 +67,8 @@ export NIX_CONFIG="${NIX_CONFIG:-experimental-features = nix-command flakes}"
 if [ -z "${ANDROID_HOME:-}" ]; then
     if [ -n "${DMESH_ANDROID_SDK:-}" ] && [ -d "${DMESH_ANDROID_SDK}/platforms" ]; then
         export ANDROID_HOME="${DMESH_ANDROID_SDK}"
-    elif [ -d "${HOME:-}/opt/android-sdk/platforms" ]; then
-        export ANDROID_HOME="${HOME}/opt/android-sdk"
+    elif [ -d "${DEV_ROOT}/android-sdk/platforms" ]; then
+        export ANDROID_HOME="${DEV_ROOT}/android-sdk"
     elif [ -d "${HOME:-}/opt/dmesh-dev/android-sdk/platforms" ]; then
         export ANDROID_HOME="${HOME}/opt/dmesh-dev/android-sdk"
     else

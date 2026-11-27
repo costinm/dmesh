@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/env.sh"
 cd "$DMESH_REPO"
+export CARGO_NET_OFFLINE=true
+export RUSTUP_AUTO_INSTALL=0
 
 profile="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$DMESH_REPO/target/nix/profile}}"
 ssh_mesh_url="${SSH_MESH_GIT_URL:-https://github.com/costinm/ssh-mesh}"
@@ -65,6 +67,11 @@ require_dmesh_cargo() {
 }
 
 ensure_rust_toolchain() {
+    # Nix rust-sdk is already complete, with MUSL and Android standard libraries.
+    if [ -x "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc" ]; then
+        export PATH="$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH"
+        return
+    fi
     local rustup_bin="$profile/bin/rustup"
     if [ ! -x "$rustup_bin" ]; then
         rustup_bin="$(command -v rustup || true)"
@@ -75,10 +82,12 @@ ensure_rust_toolchain() {
     fi
 
     if ! "$rustup_bin" toolchain list | grep -q '^stable-'; then
-        "$rustup_bin" toolchain install stable --profile minimal
+        echo "Missing stable Rust; run ./setup-dev.sh" >&2
+        return 1
     fi
     if ! "$rustup_bin" target list --installed | grep -qx 'x86_64-unknown-linux-musl'; then
-        "$rustup_bin" target add x86_64-unknown-linux-musl
+        echo "Missing MUSL Rust target; run ./setup-dev.sh" >&2
+        return 1
     fi
     if [ -d "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu/bin" ]; then
         export PATH="$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH"
@@ -286,8 +295,8 @@ musl() {
             done
         fi
         if [ -n "$ssh_mesh_dir" ] && [ -x "$ssh_mesh_dir/scripts/build.sh" ]; then
-            "$ssh_mesh_dir/scripts/build.sh" rust mesh-cli
-            "$ssh_mesh_dir/scripts/build.sh" rust mesh-init
+            (unset CARGO_TARGET_DIR; "$ssh_mesh_dir/scripts/build.sh" rust mesh-cli)
+            (unset CARGO_TARGET_DIR; "$ssh_mesh_dir/scripts/build.sh" rust mesh-init)
         fi
     fi
     restore_cargo_lock
@@ -509,7 +518,8 @@ build_android_libs() {
     if [ -n "$rustup_bin" ]; then
         for target in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
             if ! "$rustup_bin" target list --installed | grep -qx "$target"; then
-                "$rustup_bin" target add "$target"
+                echo "Missing Android Rust target $target; run ./setup-dev.sh" >&2
+                return 1
             fi
         done
     fi
@@ -550,6 +560,12 @@ restart_managed_service() {
 }
 
 case "${1:-musl}" in
+    setup-fetch)
+        [ "${DMESH_SETUP_FETCH:-0}" = 1 ] || { echo "Use ./setup-dev.sh" >&2; exit 2; }
+        configure_ssh_mesh_override
+        preserve_cargo_lock_for_override
+        CARGO_NET_OFFLINE=false "$DMESH_CARGO_BIN" fetch
+        ;;
     deps) deps ;;
     musl) musl ;;
     check) check ;;

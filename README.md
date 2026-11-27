@@ -3,6 +3,18 @@
 The [DMesh API](API.md) is the single schema and request reference for device,
 Linux, Android, and optional module services.
 
+## Build
+
+With Nix and a sibling `ssh-mesh` checkout installed:
+
+```sh
+./scripts/setup-dev.sh                 # downloads dependencies; optional SDK root: [DIR]
+./scripts/build.sh             # offline Linux MUSL build
+```
+
+Setup defaults to `~/opt` and remembers a custom root. Set
+`DMESH_SSH_MESH_DIR` when the dependency checkout is elsewhere.
+
 ## Related projects
 
 [ssh-mesh](https://github.com/costinm/ssh-mesh) provides mesh service access and SSH support. [esp-xip-modules](https://github.com/costinm/esp-xip-modules) provides a runtime and reusable modules for low-end devices such as lights, sensors and packet relays.
