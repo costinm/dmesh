@@ -196,12 +196,8 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             cargoLock = {
               lockFile = ./Cargo.lock;
-              # mesh-api is sourced from the pinned ssh-mesh git revision.
-              # Keep this hash in sync with the ssh-mesh git rev recorded in
-              # Cargo.lock (currently fb4d7112); it changed when e4dddfc5
-              # bumped Cargo.lock without updating this entry, and dmesh HEAD
-              # now requires fb4d7112 for MeshNode::mesh_services.
-              outputHashes."mesh-api-0.1.0" = "sha256-fBzJynsE3ATjtd9MJRCc9xdVbooU3sJXj6xJogUP6FI=";
+              # All ssh-mesh workspace crates share the git source pinned in Cargo.lock.
+              outputHashes."mesh-api-0.1.0" = "sha256-07/1GfpPNzuUSsb4WpJwtT2xtLIr6D2uNbKT4U3IGlk=";
             };
             postPatch = pkgs.lib.optionalString (sshMeshRoot != null) ''
               cat >> Cargo.toml <<'EOF'

@@ -15,7 +15,7 @@ vhost-user-net = [
 ]
 
 [dependencies]
-mesh = { git = "https://github.com/costinm/ssh-mesh", package = "mesh" }
+mesh = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh" }
 tun-rs = { version = "2.8", features = ["async"] }
 tokio = { version = "1", features = ["net", "sync", "io-util", "rt", "rt-multi-thread", "macros", "time"] }
 tracing = "0.1"

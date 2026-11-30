@@ -9,10 +9,10 @@ anyhow = "1.0"
 libc = "0.2"
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 async-trait = "0.1"
-mesh-api = { git = "https://github.com/costinm/ssh-mesh", default-features = false, features = ["host-pools"] }
-quic-base = { git = "https://github.com/costinm/ssh-mesh", default-features = false, features = ["std"] }
-quic-link = { git = "https://github.com/costinm/ssh-mesh", default-features = false, features = ["tokio"] }
-quic-mux = { git = "https://github.com/costinm/ssh-mesh", default-features = false, features = ["tokio"] }
+mesh-api = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", default-features = false, features = ["host-pools"] }
+quic-base = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", default-features = false, features = ["std"] }
+quic-link = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", default-features = false, features = ["tokio"] }
+quic-mux = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", default-features = false, features = ["tokio"] }
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 
 

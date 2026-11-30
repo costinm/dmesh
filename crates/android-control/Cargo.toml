@@ -23,7 +23,7 @@ tracing = "0.1"
 clap = { version = "4", features = ["derive"] }
 
 # ADB key material (RSA-2048 adbkey) and pairing crypto.
-curve25519-dalek = "=5.0.0-pre.6"
+curve25519-dalek = "5"
 # `dig` variant (same crate `adb_client` uses) so `BigUint`/`ModInverse` line up.
 num-bigint = { version = "0.8.6", package = "num-bigint-dig" }
 num-traits = "0.2.19"

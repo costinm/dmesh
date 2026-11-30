@@ -7,11 +7,11 @@ autoexamples = false
 [dependencies]
 dmesh-rawnan = { path = "../rawnan", features = ["linux"] }
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
-mesh-api = { git = "https://github.com/costinm/ssh-mesh", package = "mesh-api" }
-quic-base = { git = "https://github.com/costinm/ssh-mesh" }
-quic-link = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
-quic-mux = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
-quic-tools = { git = "https://github.com/costinm/ssh-mesh", features = ["tokio"] }
+mesh-api = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh-api" }
+quic-base = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a" }
+quic-link = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
+quic-mux = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
+quic-tools = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
 lmesh-wifi = { path = "../lmesh-wifi" }
 lmesh-wpa = { path = "../lmesh-wpa" }
 lmesh-ble-hci = { path = "../lmesh-ble-hci" }
@@ -22,12 +22,12 @@ serde = {version = "1.0.130", features = ["derive"]}
 serde_json = "1.0"
 toml = "0.8"
 sha2 = "0.11"
-p256 = { version = "=0.14.0-rc.7", features = ["pem", "ecdsa"] }
+p256 = { version = "0.14", features = ["pem", "ecdsa"] }
 rand = "0.10"
 anyhow = "1.0"
 async-trait = "0.1"
 libc = "0.2"
-mesh = { git = "https://github.com/costinm/ssh-mesh", package = "mesh" }
+mesh = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh" }
 minicbor = "2.2"
 
 [lib]
