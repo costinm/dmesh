@@ -1617,10 +1617,9 @@ impl Nl80211Socket {
     }
 
     pub fn set_receive_timeout(&self, timeout: Duration) -> Result<()> {
-        let micros = timeout.as_micros().min(i64::MAX as u128) as i64;
         let value = libc::timeval {
-            tv_sec: micros / 1_000_000,
-            tv_usec: micros % 1_000_000,
+            tv_sec: timeout.as_secs().try_into().context("RX timeout too large")?,
+            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
         };
         let result = unsafe {
             libc::setsockopt(

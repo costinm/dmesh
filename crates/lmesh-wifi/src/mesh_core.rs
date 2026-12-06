@@ -643,10 +643,21 @@ impl LocalDiscovery {
             .await
             .context("start UDP discovery")?;
         let observer = self.announce_observer.clone();
+        let sync_engine = self.engine.clone();
         udp.set_observer(Arc::new(move |sender, bytes, received| {
             use dmesh_discovery::Received;
             match received {
-                Received::Announce { .. } | Received::Response { .. } => {
+                Received::Announce { is_new, .. } => {
+                    maybe_sync_shared_discovery_dir(&sync_engine, *is_new);
+                    if let Some(announce) = dmesh_discovery::announce::decode_announce(bytes)
+                        && let Ok(observer) = observer.try_read()
+                        && let Some(observer) = observer.clone()
+                    {
+                        observer(sender, announce);
+                    }
+                }
+                Received::Response { .. } => {
+                    maybe_sync_shared_discovery_dir(&sync_engine, true);
                     if let Some(announce) = dmesh_discovery::announce::decode_announce(bytes)
                         && let Ok(observer) = observer.try_read()
                         && let Some(observer) = observer.clone()
@@ -1253,11 +1264,18 @@ impl LmeshService {
                 "espnow" | "raw_action" | "now" => ("now", DiscoveryPacketKind::Other),
                 other => (other, DiscoveryPacketKind::Other),
             };
-            engine.observe_announce(
+            let res = engine.observe_announce(
                 &dmesh_discovery::Carrier::radio(bearer, peer, kind),
                 announce,
                 payload,
             );
+            if matches!(res, dmesh_discovery::Received::Announce { .. }) {
+                let force = matches!(
+                    res,
+                    dmesh_discovery::Received::Announce { is_new: true, .. }
+                );
+                maybe_sync_shared_discovery_dir(&engine, force);
+            }
         }));
         // Construction is deliberately radio-neutral. A lmesh restart must
         // not retune, create a monitor, or change link state; each
@@ -1529,6 +1547,11 @@ impl LmeshService {
         record: &[u8],
         timeout: Duration,
     ) -> Result<mesh::tagged::TaggedRecord> {
+        if destination.starts_with("uart://") {
+            let answer =
+                mesh_uart::forward_raw_cbor_over_uart(destination, record, None, timeout).await?;
+            return decode_stream_response(&answer).context("decode directed UART CBOR response");
+        }
         if let Some(endpoint) = parse_mux_destination(destination)? {
             let response = request_mux_stream(endpoint, record, timeout).await?;
             return decode_stream_response(&response)
@@ -1685,7 +1708,10 @@ impl LmeshService {
                 if let Some(destination) = to {
                     if destination.starts_with("udp://") {
                         return match self.discovery.directed_request(&destination).await {
-                            Ok(value) => mesh::protocol::Response::ok_with_data(value),
+                            Ok(value) => {
+                                maybe_sync_shared_discovery_dir(self.discovery.engine(), true);
+                                mesh::protocol::Response::ok_with_data(value)
+                            }
                             Err(error) => mesh::protocol::Response::err(error.to_string()),
                         };
                     }
@@ -1700,6 +1726,8 @@ impl LmeshService {
                 let all_available = medium.is_none();
                 let wants_multicast = all_available
                     || matches!(medium.as_deref(), Some("all" | "mcast" | "udp" | "udp6"));
+                let wants_esp_uart = all_available
+                    || matches!(medium.as_deref(), Some("all" | "uart" | "esp" | "now" | "nan"));
                 // A launcher with an empty ownership allow-list is the
                 // UDP-only companion personality.  It may still solicit
                 // discovery on the shared UDP socket, but it must never let
@@ -1725,6 +1753,11 @@ impl LmeshService {
                             && result["submissions"]["udp_multicast"]["accepted"] == true
                     );
                 }
+                if wants_esp_uart {
+                    result["submissions"]["esp_uart"] =
+                        scan_esp_uart_observers(self.discovery.engine(), None, 1_500).await;
+                }
+                maybe_sync_shared_discovery_dir(self.discovery.engine(), true);
                 mesh::protocol::Response::ok_with_data(result)
             }
             Request::NanWakeup { to } => {
@@ -1989,6 +2022,377 @@ pub(crate) fn base64_url_encode(data: &[u8]) -> String {
     }
 
     String::from_utf8(result).unwrap()
+}
+
+fn resolve_lmesh_uart_socket(explicit: Option<&std::path::Path>) -> std::path::PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    for key in ["LMESH_UART_SOCKET", "MESH_UART_SOCKET"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return std::path::PathBuf::from(trimmed);
+            }
+        }
+    }
+    mesh::paths::resolve_service_socket("mesh-uart")
+}
+
+async fn call_mesh_uart_record(
+    uart_sock: &std::path::Path,
+    record: &mesh::tagged::TaggedRecord,
+) -> anyhow::Result<Option<mesh::tagged::TaggedRecord>> {
+    if mesh::paths::seqpacket_is_connectable(uart_sock) {
+        mesh::rpc::call_seqpacket_record(uart_sock, record).await
+    } else {
+        let stream = tokio::net::UnixStream::connect(uart_sock).await?;
+        mesh::rpc::call_stream(
+            stream,
+            record,
+            None,
+            &mesh::rpc::RpcEncoding::TaggedCbor,
+        )
+        .await
+    }
+}
+
+fn decode_uart_hex_bytes(val: &serde_json::Value) -> Option<Vec<u8>> {
+    let text = val.as_str()?;
+    let hex = text.strip_prefix("hex:").unwrap_or(text).trim();
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Optional attached-ESP32 NOW/NAN discovery collector via `mesh-uart`.
+///
+/// Feeds both the attached ESP's own signed `disc.announce` (47.1) and any
+/// NOW/NAN neighbor observations returned by `discovery.nodes` (6.9) directly
+/// into `engine` so `lmesh`'s `discovery.nodes` stream exposes them uniformly.
+pub(crate) async fn scan_esp_uart_observers(
+    engine: &Arc<dmesh_discovery::Engine>,
+    explicit_socket: Option<&std::path::Path>,
+    duration_ms: u32,
+) -> serde_json::Value {
+    use dmesh_discovery::discovery::DiscoveryPacketKind;
+    use dmesh_discovery::{Carrier, Received};
+    use mesh::tagged::{NameOrTag, TaggedRecord};
+
+    let uart_sock = resolve_lmesh_uart_socket(explicit_socket);
+    if !uart_sock.exists() {
+        return serde_json::json!({
+            "ok": true,
+            "state": "unavailable",
+            "observations": 0,
+        });
+    }
+
+    let mut ports: Vec<String> = std::env::var("LMESH_ESP_UART_PORTS")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let status_req = TaggedRecord {
+        component: NameOrTag::Name("uart".into()),
+        method: NameOrTag::Name("status".into()),
+        id: Some(serde_json::json!(1)),
+        ..Default::default()
+    };
+    if let Ok(Ok(Some(reply))) = tokio::time::timeout(
+        Duration::from_secs(2),
+        call_mesh_uart_record(&uart_sock, &status_req),
+    )
+    .await
+        && let Some(open) = reply
+            .result
+            .as_ref()
+            .and_then(|r| r.get("open"))
+            .and_then(serde_json::Value::as_array)
+    {
+        for item in open {
+            if let Some(port) = item.get("port").and_then(serde_json::Value::as_str)
+                && !port.is_empty()
+                && !ports.iter().any(|p| p == port)
+            {
+                ports.push(port.to_owned());
+            }
+        }
+    }
+
+    if ports.is_empty() {
+        return serde_json::json!({
+            "ok": true,
+            "state": "no_open_ports",
+            "observations": 0,
+        });
+    }
+
+    let mut total_observed = 0usize;
+    let mut errors = Vec::new();
+    for port in &ports {
+        let uart_to = if port.starts_with("uart://") {
+            port.clone()
+        } else {
+            format!("uart://{port}")
+        };
+        // 1. Fetch attached ESP's own signed `disc.announce` (47.1).
+        let ann_req = TaggedRecord {
+            component: NameOrTag::Tag(47),
+            method: NameOrTag::Tag(1),
+            id: Some(serde_json::json!(1)),
+            to: Some(serde_json::json!(uart_to.clone())),
+            timeout: Some(2_000),
+            ..Default::default()
+        };
+        if let Ok(Ok(Some(reply))) = tokio::time::timeout(
+            Duration::from_secs(3),
+            call_mesh_uart_record(&uart_sock, &ann_req),
+        )
+        .await
+            && let Some(raw) = reply
+                .result
+                .as_ref()
+                .and_then(|r| r.get("record").or_else(|| r.get("1")))
+                .and_then(decode_uart_hex_bytes)
+        {
+            let carrier = Carrier::radio("uart", &uart_to, DiscoveryPacketKind::Other);
+            if matches!(engine.on_datagram(&carrier, &raw), Received::Announce { .. }) {
+                total_observed += 1;
+            }
+        }
+
+        // 2. Collect NOW/NAN neighbor observations via `mesh-uart`'s `discovery.nodes` (6.9).
+        let nodes_req = TaggedRecord {
+            component: NameOrTag::Tag(6),
+            method: NameOrTag::Tag(9),
+            id: Some(serde_json::json!(2)),
+            to: Some(serde_json::json!(uart_to.clone())),
+            timeout: Some(u64::from(duration_ms).saturating_add(2_000)),
+            env: [
+                (NameOrTag::Tag(1), serde_json::json!(duration_ms)),
+                (NameOrTag::Tag(3), serde_json::json!(true)),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        match tokio::time::timeout(
+            Duration::from_millis(u64::from(duration_ms).saturating_add(3_000)),
+            call_mesh_uart_record(&uart_sock, &nodes_req),
+        )
+        .await
+        {
+            Ok(Ok(Some(reply))) => {
+                if let Some(rows) = reply
+                    .result
+                    .as_ref()
+                    .and_then(|r| r.get("observations"))
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for row in rows {
+                        let Some(raw) = row.get("record").and_then(decode_uart_hex_bytes) else {
+                            continue;
+                        };
+                        let bearer = row
+                            .get("bearer")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("now");
+                        let peer = row
+                            .get("peer")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(uart_to.as_str());
+                        let rssi_dbm = row
+                            .get("rssi_dbm")
+                            .and_then(serde_json::Value::as_i64)
+                            .and_then(|v| i16::try_from(v).ok());
+                        let channel = row
+                            .get("channel")
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|v| u8::try_from(v).ok());
+                        let mut carrier =
+                            Carrier::radio(bearer, peer, DiscoveryPacketKind::ActivePublish);
+                        carrier.rssi_dbm = rssi_dbm;
+                        carrier.channel = channel;
+                        if matches!(engine.on_datagram(&carrier, &raw), Received::Announce { .. }) {
+                            total_observed += 1;
+                        }
+                    }
+                }
+            }
+            Ok(Ok(None)) => errors.push(format!("{uart_to}: empty discovery.nodes response")),
+            Ok(Err(err)) => errors.push(format!("{uart_to}: {err}")),
+            Err(_) => errors.push(format!("{uart_to}: timed out")),
+        }
+    }
+
+    serde_json::json!({
+        "ok": errors.is_empty(),
+        "state": "ok",
+        "ports": ports,
+        "observations": total_observed,
+        "errors": errors,
+    })
+}
+
+static LAST_DISCOVERY_DIR_SYNC_MS: AtomicU64 = AtomicU64::new(0);
+const DISCOVERY_DIR_SYNC_THROTTLE_MS: u64 = 1_000;
+
+fn resolve_shared_discovery_dir() -> Option<std::path::PathBuf> {
+    for key in [
+        "LMESH_DISCOVERY_DIR",
+        "DMESH_DISCOVERY_DIR",
+        "SSH_MESH_DISCOVERY_DIR",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
+}
+
+fn maybe_sync_shared_discovery_dir(engine: &dmesh_discovery::Engine, force: bool) {
+    let Some(dir) = resolve_shared_discovery_dir() else {
+        return;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    if !force {
+        let prev = LAST_DISCOVERY_DIR_SYNC_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < DISCOVERY_DIR_SYNC_THROTTLE_MS {
+            return;
+        }
+    }
+    LAST_DISCOVERY_DIR_SYNC_MS.store(now_ms, Ordering::Relaxed);
+    if let Err(err) = sync_engine_to_discovery_dir(engine, &dir, "lmesh") {
+        tracing::debug!(dir = %dir.display(), error = %err, "shared discovery dir sync failed");
+    }
+}
+
+/// Mirror `engine`'s current observed devices into `<root_dir>/<writer>/<device_id>.json`
+/// using atomic temp-file renames, and prune stale files previously written by `<writer>`.
+///
+/// Because `lmesh` writes into its own `<writer>` subdirectory inside `ssh-mesh`'s discovery
+/// database directory (same UID), both daemons can share one on-disk discovery database
+/// without lock contention or clobbering observations from other sources.
+pub fn sync_engine_to_discovery_dir(
+    engine: &dmesh_discovery::Engine,
+    root_dir: &Path,
+    writer: &str,
+) -> Result<usize> {
+    let writer_dir = root_dir.join(writer);
+    std::fs::create_dir_all(&writer_dir)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let mut written_files = std::collections::HashSet::new();
+    let mut written = 0usize;
+    for device in engine.devices() {
+        let Some(raw_record) = device.record.as_deref().filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let announce = device.announce.as_ref();
+        let vip6 = device.vip6();
+        let canonical_id = vip6
+            .map(|ip| hex_encode(&ip.octets()[8..]))
+            .unwrap_or_else(|| device.id.clone());
+        let public_key = announce
+            .filter(|a| !a.public_key().is_empty())
+            .map(|a| hex_encode(a.public_key()));
+        let name = announce
+            .and_then(|a| a.device_name())
+            .map(str::to_owned);
+        let domain = announce
+            .and_then(|a| a.device_domain())
+            .map(str::to_owned);
+        let udp_ep = device.udp_endpoint().ok().map(|sa| format!("quic://{sa}"));
+
+        let mut paths = Vec::new();
+        for (bearer, obs) in &device.observations {
+            let peer_mac = parse_unicast_mac(&obs.last_peer).map(|_| obs.last_peer.clone());
+            let endpoint = if bearer == "udp_multicast" || bearer == "udp" {
+                udp_ep.clone()
+            } else if bearer == "now" || bearer == "nan" {
+                peer_mac.as_ref().map(|m| format!("espnow://{m}"))
+            } else if bearer == "uart" && obs.last_peer.starts_with("uart://") {
+                Some(obs.last_peer.clone())
+            } else {
+                None
+            };
+            paths.push(serde_json::json!({
+                "source": writer,
+                "reporter": writer,
+                "bearer": bearer,
+                "peer_mac": peer_mac,
+                "endpoint": endpoint,
+                "rssi_dbm": obs.last_rssi_dbm,
+                "channel": obs.last_channel,
+                "last_seen_ms": u64::try_from(obs.last_seen_ms.max(0)).unwrap_or(now_ms),
+                "origin_crawled": device.crawled_via.contains_key(bearer),
+                "retained": true,
+                "via_observer": device.crawled_via.get(bearer).map(|v| hex_encode(v)),
+            }));
+        }
+        let primary_endpoint = paths
+            .iter()
+            .find_map(|p| p.get("endpoint").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .or(udp_ep);
+        let last_seen_ms = u64::try_from(device.last_seen_ms.max(0)).unwrap_or(now_ms);
+
+        let payload = serde_json::json!({
+            "device_id": canonical_id,
+            "observed_at": last_seen_ms / 1000,
+            "last_seen_ms": last_seen_ms,
+            "updated_ms": now_ms,
+            "endpoint": primary_endpoint,
+            "raw_announce": hex_encode(raw_record),
+            "identity": {
+                "name": name,
+                "domain": domain,
+                "public_key": public_key,
+                "vip6": vip6.map(|ip| ip.to_string()),
+            },
+            "paths": paths,
+        });
+
+        let file_name = format!("{canonical_id}.json");
+        let tmp_path = writer_dir.join(format!(".{canonical_id}.json.tmp"));
+        let final_path = writer_dir.join(&file_name);
+        std::fs::write(&tmp_path, serde_json::to_vec_pretty(&payload)?)?;
+        std::fs::rename(&tmp_path, &final_path)?;
+        written_files.insert(file_name);
+        written += 1;
+    }
+
+    // Prune files for devices that expired or were cleared from `lmesh`'s engine.
+    if let Ok(entries) = std::fs::read_dir(&writer_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.ends_with(".json") && !name.starts_with('.') && !written_files.contains(name) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -2594,6 +2998,147 @@ mod tests {
         assert_eq!(probe_res.callback_errors, [0; 6]);
 
         tcp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn lmesh_esp_uart_observer_feeds_attached_esp_and_now_neighbors_into_discovery_engine() {
+        use dmesh_discovery::{Engine, NoFacts, P256Identity, UnsignedIdentity};
+        use mesh::tagged::NameOrTag;
+        use mesh::wire::{read_cbor_record, response_ok, write_cbor_record};
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::new(
+            Arc::new(UnsignedIdentity::from_seed(b"lmesh-host")),
+            Arc::new(NoFacts),
+        ));
+
+        let missing = scan_esp_uart_observers(&engine, Some(&dir.path().join("missing.sock")), 100)
+            .await;
+        assert_eq!(missing["ok"], serde_json::json!(true));
+        assert_eq!(missing["state"], serde_json::json!("unavailable"));
+
+        let esp_engine = Engine::new(Arc::new(P256Identity::generate()), Arc::new(NoFacts));
+        let leaf_engine = Engine::new(Arc::new(P256Identity::generate()), Arc::new(NoFacts));
+        let esp_hex: String = esp_engine
+            .announce_wire()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let leaf_hex: String = leaf_engine
+            .announce_wire()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let uart_sock = dir.path().join("mesh-uart.sock");
+        let listener = tokio::net::UnixListener::bind(&uart_sock).unwrap();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let esp_hex = esp_hex.clone();
+                let leaf_hex = leaf_hex.clone();
+                tokio::spawn(async move {
+                    let Ok(Some(req)) = read_cbor_record(&mut stream).await else {
+                        return;
+                    };
+                    let id = req.id.unwrap_or_else(|| serde_json::json!(1));
+                    let reply = match (&req.component, &req.method) {
+                        (NameOrTag::Name(c), NameOrTag::Name(m))
+                            if c == "uart" && m == "status" =>
+                        {
+                            response_ok(
+                                id,
+                                serde_json::json!({"open": [{"port": "/dev/ttyACM9", "baud": 921600}]}),
+                            )
+                        }
+                        (NameOrTag::Tag(47), NameOrTag::Tag(1)) => {
+                            assert_eq!(req.to, Some(serde_json::json!("uart:///dev/ttyACM9")));
+                            response_ok(id, serde_json::json!({"1": format!("hex:{esp_hex}")}))
+                        }
+                        (NameOrTag::Tag(6), NameOrTag::Tag(9)) => {
+                            assert_eq!(req.to, Some(serde_json::json!("uart:///dev/ttyACM9")));
+                            response_ok(
+                                id,
+                                serde_json::json!({
+                                    "observations": [{
+                                        "record": format!("hex:{leaf_hex}"),
+                                        "peer": "aa:bb:cc:dd:ee:09",
+                                        "rssi_dbm": -39,
+                                        "bearer": "now",
+                                    }]
+                                }),
+                            )
+                        }
+                        _ => mesh::wire::response_error(
+                            id,
+                            serde_json::json!({"error": "unexpected"}),
+                        ),
+                    };
+                    let _ = write_cbor_record(&mut stream, &reply).await;
+                });
+            }
+        });
+
+        let report = scan_esp_uart_observers(&engine, Some(&uart_sock), 200).await;
+        assert_eq!(report["ok"], serde_json::json!(true));
+        assert_eq!(report["observations"], serde_json::json!(2));
+
+        let devices = engine.devices();
+        assert_eq!(devices.len(), 2);
+        assert!(devices.iter().any(|d| d.observations.contains_key("uart")));
+        assert!(devices.iter().any(|d| d.observations.contains_key("now")));
+
+        server_task.abort();
+    }
+
+    #[test]
+    fn lmesh_sync_engine_to_discovery_dir_writes_verified_json_and_prunes() {
+        use dmesh_discovery::discovery::DiscoveryPacketKind;
+        use dmesh_discovery::{Carrier, Engine, NoFacts, P256Identity};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host_engine = Engine::new(Arc::new(P256Identity::generate()), Arc::new(NoFacts));
+        let peer_engine = Engine::new(Arc::new(P256Identity::generate()), Arc::new(NoFacts));
+        let wire = peer_engine.announce_wire().unwrap();
+
+        let mut carrier = Carrier::radio("now", "aa:bb:cc:dd:ee:07", DiscoveryPacketKind::ActivePublish);
+        carrier.rssi_dbm = Some(-42);
+        carrier.channel = Some(6);
+        assert!(matches!(
+            host_engine.on_datagram(&carrier, &wire),
+            dmesh_discovery::Received::Announce { is_new: true, .. }
+        ));
+
+        let written = sync_engine_to_discovery_dir(&host_engine, dir.path(), "lmesh").unwrap();
+        assert_eq!(written, 1);
+
+        let lmesh_dir = dir.path().join("lmesh");
+        let files: Vec<_> = std::fs::read_dir(&lmesh_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(files.len(), 1);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+        assert_eq!(parsed["endpoint"], serde_json::json!("espnow://aa:bb:cc:dd:ee:07"));
+        assert!(parsed["raw_announce"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(parsed["paths"][0]["source"], serde_json::json!("lmesh"));
+        assert_eq!(parsed["paths"][0]["bearer"], serde_json::json!("now"));
+        assert_eq!(parsed["paths"][0]["rssi_dbm"], serde_json::json!(-42));
+
+        // Clearing the engine prunes the stale writer file.
+        host_engine.clear_devices();
+        let written_after = sync_engine_to_discovery_dir(&host_engine, dir.path(), "lmesh").unwrap();
+        assert_eq!(written_after, 0);
+        let files_after: Vec<_> = std::fs::read_dir(&lmesh_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(files_after.is_empty());
     }
 
 }

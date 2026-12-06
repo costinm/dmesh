@@ -36,16 +36,16 @@ mesh lmesh telemetry.now
 mesh lmesh probe.start peer=espnow://<mac> direction=download bytes=2048 packet_size=1024 verify=true
 ```
 
-To verify `dmesh-cli` interoperability against `lmesh` (after `. /ws/esp-xip-modules/env.sh`, or with `MESH_SCHEMA_DIR` pointing at generated schemas):
+To inspect `lmesh` service, radio, or discovery state (via `mesh` and `MESH_SCHEMA_DIR`):
 
 ```sh
-dmesh-cli lmesh status
-dmesh-cli lmesh telemetry.nan_status
-dmesh-cli lmesh telemetry.now
-dmesh-cli lmesh discovery.nodes
-dmesh-cli mux+unix:///run/mesh/lmesh/mesh.mux.sock status
-dmesh-cli mux+unix:///run/mesh/lmesh/mesh.mux.sock discovery.nodes
-dmesh-cli "[::1]:3339" status
+mesh lmesh status
+mesh lmesh telemetry.nan_status
+mesh lmesh telemetry.now
+mesh lmesh discovery.nodes
+mesh qmux:///run/mesh/lmesh/mesh.mux.sock status
+mesh qmux:///run/mesh/lmesh/mesh.mux.sock discovery.nodes
+mesh udp://[::1]:3339 status
 dmesh-cli discover
 ```
 
@@ -316,9 +316,9 @@ Try the shared command surface before framework diagnostics:
 ```sh
 adb -s SERIAL forward tcp:18480 tcp:18480
 curl -sS http://127.0.0.1:18480/_m/mesh/services
-dmesh-cli http://127.0.0.1:18480 status.text
-dmesh-cli http://127.0.0.1:18480 ble.status
-dmesh-cli http://127.0.0.1:18480 radio.history --limit=80 --keys=net,wifi,BLE
+mesh http://127.0.0.1:18480/_m/mesh/rpc status.text
+mesh http://127.0.0.1:18480/_m/mesh/rpc ble.status
+mesh http://127.0.0.1:18480/_m/mesh/rpc radio.history limit=80 keys=net,wifi,BLE
 ```
 
 The HTTP service/catalog listing is `/_m/mesh/services`; use it to find available

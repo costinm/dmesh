@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mesh_api::link::{LinkName, PeerL2Address};
 use mesh_api::pool::{DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD};
 use quic_base::XipLazyPool;
@@ -12,6 +12,17 @@ mod radio;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     tokio::task::LocalSet::new().run_until(run()).await
+}
+
+fn parse_ble_coc_psm(value: &str) -> Result<u16> {
+    u16::from_str_radix(value.trim_start_matches("0x"), 16)
+        .or_else(|_| value.parse::<u16>())
+        .with_context(|| {
+            format!(
+                "invalid LMESH_BLE_COC_PSM {value:?}: expected a 16-bit unsigned number \
+                 (hexadecimal first, e.g. 0x81 or 81, with decimal fallback)"
+            )
+        })
 }
 
 async fn run() -> Result<()> {
@@ -51,10 +62,8 @@ async fn run() -> Result<()> {
     if let Ok(address) = std::env::var("LMESH_BLE_COC") {
         let psm = std::env::var("LMESH_BLE_COC_PSM")
             .ok()
-            .map(|value| {
-                u16::from_str_radix(value.trim_start_matches("0x"), 16)
-                    .or_else(|_| value.parse::<u16>())
-            })
+            .as_deref()
+            .map(parse_ble_coc_psm)
             .transpose()?;
         let mut coc = lmesh_ble_hci::CocBearer::connect(&address, psm)?;
         let mut ble_driver = TokioAssocDriver::new(AssocConfig::default(), 64);
@@ -126,4 +135,27 @@ async fn run() -> Result<()> {
         task.abort();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ble_coc_psm;
+
+    #[test]
+    fn ble_coc_psm_preserves_hex_precedence_and_decimal_fallback() {
+        assert_eq!(parse_ble_coc_psm("0x81").unwrap(), 129);
+        assert_eq!(parse_ble_coc_psm("81").unwrap(), 129);
+        assert_eq!(parse_ble_coc_psm("65535").unwrap(), u16::MAX);
+    }
+
+    #[test]
+    fn ble_coc_psm_rejects_bad_values_with_actionable_context() {
+        for value in ["invalid", "65536", "0x10000"] {
+            let message = parse_ble_coc_psm(value).unwrap_err().to_string();
+            assert!(message.contains("LMESH_BLE_COC_PSM"), "{message}");
+            assert!(message.contains(value), "{message}");
+            assert!(message.contains("16-bit unsigned"), "{message}");
+            assert!(message.contains("0x81"), "{message}");
+        }
+    }
 }

@@ -1,5 +1,9 @@
 # Source from the DMesh repository root before Cargo, Nix, or Android
-# commands. All mutable build state stays under target/.
+# commands. This file only sets build paths and the environment; runtime
+# service defaults live in scripts/runtime-env.sh. Local dev mode (the
+# sibling ssh-mesh [patch] override and pre-commit hook) is explicit via
+# scripts/dev-mode.sh on|off; nothing here changes it. All mutable build
+# state stays under target/.
 
 if [ -n "${BASH_SOURCE:-}" ]; then
     _dmesh_env_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +39,10 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${_dmesh_target_base}/config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-${_dmesh_target_base}/share}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-${_dmesh_target_base}/state}"
 export SSH_MESH_DEV="${SSH_MESH_DEV:-${DEV_ROOT}/ssh-mesh-dev}"
+
+# Generic Rust SDK (version-free): RUSTUP_HOME plus the shared cargo cache.
 _dmesh_rust_root="${RUST_SDK_ROOT:-${DEV_ROOT}/rust}"
+_dmesh_rust_cargo_bin="${_dmesh_rust_root}/cargo/bin"
 if [ -d "${_dmesh_rust_root}/rustup" ] || [ -d "$_dmesh_rust_root" ]; then
     export RUSTUP_HOME="${DMESH_RUSTUP_HOME:-${_dmesh_rust_root}/rustup}"
 else
@@ -48,12 +55,6 @@ elif [ -d "$_dmesh_rust_root" ]; then
 else
     export CARGO_HOME="${DMESH_CARGO_HOME:-${_dmesh_target_base}/cargo}"
 fi
-if [ -d "${SSH_MESH_DEV}/etc/schemas" ]; then
-    export MESH_SCHEMA_DIR="${MESH_SCHEMA_DIR:-${SSH_MESH_DEV}/etc/schemas}"
-elif [ -d "${_dmesh_rust_root}/etc/schemas" ]; then
-    export MESH_SCHEMA_DIR="${MESH_SCHEMA_DIR:-${_dmesh_rust_root}/etc/schemas}"
-fi
-_dmesh_rust_cargo_bin="${_dmesh_rust_root}/cargo/bin"
 unset _dmesh_rust_root
 export CARGO_TARGET_DIR="${DMESH_CARGO_TARGET_DIR:-${_dmesh_cargo_target_dir}}"
 export GRADLE_BUILD_DIR="${GRADLE_BUILD_DIR:-${CARGO_TARGET_DIR}/android-build}"
@@ -61,6 +62,7 @@ export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${_dmesh_target_base}/gradle}"
 export TMPDIR="/tmp"
 export NIX_PROFILE="${DMESH_NIX_PROFILE:-${_dmesh_target_base}/nix/profile}"
 export NIX_CONFIG="${NIX_CONFIG:-experimental-features = nix-command flakes}"
+
 # Android SDK lives in $HOME/opt/android-sdk (Nix flake `.#dev-android-sdk` / `.#android-sdk`).
 # Keep platform-tools and emulator available after sourcing env.sh, while ADB
 # continues to use the caller's normal HOME trust-key location.
@@ -83,20 +85,6 @@ if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
     done
     unset _dmesh_ndk_dir
 fi
-
-# Use the same per-service tools.json discovery layout as mesh-cli. An
-# explicitly set MESH_TOOLS remains an override for one catalog.
-# MESH_SCHEMA_DIR: dmesh-cli (and its schemas/) moved to esp-xip-modules (crates/dmesh-cli) on 2026-10-20; set it there or explicitly.
-# Service names such as `lmesh` resolve through mesh-init definitions. This is
-# runtime discovery, not a build input; deployments can supply another catalog.
-export MESH_SERVICE_DIR="${MESH_SERVICE_DIR:-/home/system/etc/mesh-init}"
-export LMESH_CONTROL_SOCKET="${LMESH_CONTROL_SOCKET:-/run/mesh/lmesh/mesh.sock.cbor}"
-export DMESH_LMESH_CONTROL_ENDPOINT="${DMESH_LMESH_CONTROL_ENDPOINT:-unix://${LMESH_CONTROL_SOCKET}}"
-# NAN gateway routing is experimental/WIP and disabled by default. The
-# role-to-device map is retained only for isolated gateway experiments.
-# NAN gateway routing is experimental/WIP and disabled by default.
-export LMESH_ESP_GATEWAY="${LMESH_ESP_GATEWAY:-}"
-export LMESH_ESP_TARGETS="${LMESH_ESP_TARGETS:-lora2=1d4c5e1d,lora3=8e0742c5,lora4=f6fc543d,e5=fcf5c40ef1e8}"
 
 # The esp-wifi-loader checkout: the loader and its tools are run from there (tests/e2e/loader.py).
 # The ESP firmware (Main) is built in the esp-xip-modules repository (fw/build.sh), not here.
@@ -184,14 +172,6 @@ export PATH="$_dmesh_path_clean"
 
 export PYTHONPATH="$DMESH_REPO${PYTHONPATH:+:$PYTHONPATH}"
 
-# Defaults for the Wi-Fi flash control plane.  Scripts can be read and run
-# without repeating the AP/server details; override these for another lab.
-export DMESH_FLASH_SERVER="${DMESH_FLASH_SERVER:-10.78.0.1}"
-export DMESH_FLASH_PORT="${DMESH_FLASH_PORT:-3336}"
-export DMESH_FLASH_DEVICE_IP="${DMESH_FLASH_DEVICE_IP:-10.78.84.60}"
-export DMESH_FLASH_LOG="${DMESH_FLASH_LOG:-$DMESH_REPO/target/recovery-server/all-${DMESH_FLASH_PORT}.log}"
-export DMESH_TIMING_DIR="${DMESH_TIMING_DIR:-$DMESH_REPO/target/evidence}"
-
 # `mesh` is an ssh-mesh artifact. The directory may not exist until the first
 # build; keeping it first on PATH lets the same sourced shell use it afterwards.
 export PATH="$_dmesh_ssh_mesh_release:$PATH"
@@ -203,15 +183,17 @@ if [ -d "$_dmesh_rust_bin" ]; then
     export PATH="$_dmesh_rust_bin:$PATH"
 fi
 
+# Runtime service defaults (mesh-init discovery, flash control plane).
+. "$DMESH_REPO/scripts/runtime-env.sh"
+
 unset _dmesh_env_dir
+unset _dmesh_target_base
 unset _dmesh_cache_base
 unset _dmesh_cargo_target_dir
-unset _dmesh_rust_bin
 unset _dmesh_ssh_candidate
 unset _dmesh_wl_candidate
 unset _dmesh_ssh_mesh_release
-unset _dmesh_cargo_home
-unset _dmesh_rustup_home
+unset _dmesh_rust_bin
 unset _dmesh_path_clean
 unset _dmesh_old_ifs
 unset _dmesh_path_entry

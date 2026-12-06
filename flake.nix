@@ -204,6 +204,13 @@
               [patch."https://github.com/costinm/ssh-mesh"]
               ssh-mesh = { path = "${sshMeshRoot}/crates/ssh-mesh" }
               mesh = { path = "${sshMeshRoot}/crates/mesh" }
+              mesh-api = { path = "${sshMeshRoot}/crates/mesh-api" }
+              micro-cel = { path = "${sshMeshRoot}/crates/cel" }
+              quic-base = { path = "${sshMeshRoot}/crates/quic-base" }
+              quic-mux = { path = "${sshMeshRoot}/crates/quic-mux" }
+              quic-link = { path = "${sshMeshRoot}/crates/quic-link" }
+              quic-relay = { path = "${sshMeshRoot}/crates/quic-relay" }
+              quic-tools = { path = "${sshMeshRoot}/crates/quic-tools" }
               EOF
             '';
             doCheck = false;
@@ -214,8 +221,7 @@
               "-p" "dmeshtui"
             ];
             postInstall = ''
-              install -Dm644 crates/lmesh/resources/tools.json "$out/etc/schemas/tools.json"
-              install -Dm644 crates/lmesh/resources/tools.json "$out/etc/schemas/lmesh/tools.json"
+              install -Dm644 crates/lmesh/resources/tools.json "$out/share/mesh/schemas/lmesh/1/tools.json"
               for tool in wpa_supplicant wpa_cli; do
                 if [ -x "${wpa-supplicant-nan}/sbin/$tool" ]; then
                   install -Dm755 "${wpa-supplicant-nan}/sbin/$tool" "$out/bin/$tool"

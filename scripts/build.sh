@@ -11,41 +11,27 @@ export RUSTUP_AUTO_INSTALL=0
 
 profile="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$DMESH_REPO/target/nix/profile}}"
 ssh_mesh_url="${SSH_MESH_GIT_URL:-https://github.com/costinm/ssh-mesh}"
-CARGO_LOCK_BACKUP=""
 
 if [ -z "${DMESH_USE_LOCAL_SSH_MESH:-}" ]; then
-    if [ -d "${DMESH_SSH_MESH_DIR:-/ws/rust/ssh-mesh}" ]; then
-        DMESH_USE_LOCAL_SSH_MESH=1
+    if [ -n "${MESH_USE_LOCAL_DEPS:-}" ]; then
+        DMESH_USE_LOCAL_SSH_MESH="$MESH_USE_LOCAL_DEPS"
     else
-        DMESH_USE_LOCAL_SSH_MESH=0
+        case "${CI:-}" in
+            1|true|TRUE|yes|YES) DMESH_USE_LOCAL_SSH_MESH=0 ;;
+            *)
+                # Default follows the explicit dev-mode state written by
+                # scripts/dev-mode.sh; no implicit sibling switching.
+                if [ -f "$DMESH_REPO/.cargo/config.toml" ] \
+                    && grep -q '^# BEGIN LOCAL DEV OVERRIDE$' \
+                        "$DMESH_REPO/.cargo/config.toml" 2>/dev/null; then
+                    DMESH_USE_LOCAL_SSH_MESH=1
+                else
+                    DMESH_USE_LOCAL_SSH_MESH=0
+                fi
+                ;;
+        esac
     fi
 fi
-
-# A local ssh-mesh patch can make Cargo select path packages and rewrite the
-# checked-in lockfile.  That selection is an operator-local build input, not a
-# source change; leaving it behind makes the next firmware or Android command
-# rebuild for a lockfile change it did not request.
-restore_cargo_lock() {
-    if [ -n "${CARGO_LOCK_BACKUP:-}" ] && [ -f "$CARGO_LOCK_BACKUP" ]; then
-        if ! cmp -s "$CARGO_LOCK_BACKUP" "$DMESH_REPO/Cargo.lock"; then
-            # Preserve the original lockfile timestamp as well as its bytes:
-            # Cargo fingerprints the lockfile and a restore must not look like
-            # a dependency-graph change to the next target build.
-            cp -p "$CARGO_LOCK_BACKUP" "$DMESH_REPO/Cargo.lock"
-        fi
-        rm -f "$CARGO_LOCK_BACKUP"
-        CARGO_LOCK_BACKUP=""
-    fi
-}
-
-preserve_cargo_lock_for_override() {
-    if [ "${SSH_MESH_OVERRIDE_ACTIVE:-0}" != "1" ] || [ ! -f "$DMESH_REPO/Cargo.lock" ]; then
-        return
-    fi
-    CARGO_LOCK_BACKUP="$CARGO_HOME/Cargo.lock.before-ssh-mesh-override"
-    cp -p "$DMESH_REPO/Cargo.lock" "$CARGO_LOCK_BACKUP"
-    trap restore_cargo_lock EXIT
-}
 
 resolve_cargo() {
     local cargo_bin
@@ -96,45 +82,41 @@ ensure_rust_toolchain() {
 
 configure_ssh_mesh_override() {
     SSH_MESH_OVERRIDE_ACTIVE=0
-    # The [patch] override is written to $DMESH_REPO/.cargo/config.toml rather
-    # than the shared $CARGO_HOME/config.toml: cargo merges .cargo/config.toml
-    # from the workspace root, and build.sh always `cd`s to $DMESH_REPO, so the
-    # patch applies to dmesh builds while staying out of the shared CARGO_HOME,
-    # which would otherwise leak [[patch.unused]] entries into sibling repos'
-    # Cargo.lock files (e.g. ssh-mesh itself). The repo-local file is gitignored
-    # (.gitignore line 19: .cargo/config.toml).
+    # env.sh maintains $DMESH_REPO/.cargo/config.toml (# BEGIN LOCAL DEV OVERRIDE)
+    # and the Cargo.lock-preserving cargo wrapper on PATH. Re-sync here only if
+    # legacy markers or an explicit override change exist, preserving mtime.
     local new_config="$DMESH_REPO/.cargo/config.toml"
     local old_config="$CARGO_HOME/config.toml"
-    local path
-    for path in "$new_config" "$old_config"; do
-        if [ -f "$path" ]; then
-            sed -i '/# BEGIN DMESH SSH_MESH OVERRIDE/,/# END DMESH SSH_MESH OVERRIDE/d' "$path"
-        fi
-    done
+    if [ -f "$old_config" ] && grep -q '# BEGIN DMESH SSH_MESH OVERRIDE' "$old_config" 2>/dev/null; then
+        sed -i '/# BEGIN DMESH SSH_MESH OVERRIDE/,/# END DMESH SSH_MESH OVERRIDE/d' "$old_config"
+    fi
 
-    if [ "${DMESH_USE_LOCAL_SSH_MESH:-0}" != "1" ]; then
-        return
+    local tmp_cfg
+    tmp_cfg="$(mktemp "${TMPDIR:-/tmp}/dmesh-build-cfg.XXXXXX")"
+    if [ -f "$new_config" ]; then
+        sed -e '/# BEGIN LOCAL DEV OVERRIDE/,/# END LOCAL DEV OVERRIDE/d' \
+            -e '/# BEGIN DMESH SSH_MESH OVERRIDE/,/# END DMESH SSH_MESH OVERRIDE/d' \
+            "$new_config" > "$tmp_cfg"
+    else
+        : > "$tmp_cfg"
     fi
 
     local override_dir="${DMESH_SSH_MESH_DIR:-}"
-
-    if [ -z "$override_dir" ]; then
-        for candidate in "$DMESH_REPO/../rust/ssh-mesh" "$DMESH_REPO/../ssh-mesh"; do
-            if [ -f "$candidate/crates/ssh-mesh/Cargo.toml" ]; then
-                override_dir="$candidate"
-                break
-            fi
-        done
-    fi
-
-    if [ -z "$override_dir" ] ||
-       [ ! -f "$override_dir/crates/ssh-mesh/Cargo.toml" ] ||
-       [ ! -f "$override_dir/crates/mesh/Cargo.toml" ]; then
-        return
-    fi
-    mkdir -p "$DMESH_REPO/.cargo"
-    cat >>"$new_config" <<EOF
-# BEGIN DMESH SSH_MESH OVERRIDE
+    if [ "${DMESH_USE_LOCAL_SSH_MESH:-0}" = "1" ]; then
+        if [ -z "$override_dir" ]; then
+            for candidate in "$DMESH_REPO/../rust/ssh-mesh" "$DMESH_REPO/../ssh-mesh"; do
+                if [ -f "$candidate/crates/ssh-mesh/Cargo.toml" ] && [ -f "$candidate/crates/mesh-api/Cargo.toml" ]; then
+                    override_dir="$candidate"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$override_dir" ] \
+           && [ -f "$override_dir/crates/ssh-mesh/Cargo.toml" ] \
+           && [ -f "$override_dir/crates/mesh-api/Cargo.toml" ]; then
+            override_dir="$(cd "$override_dir" && pwd -P)"
+            cat >> "$tmp_cfg" <<EOF
+# BEGIN LOCAL DEV OVERRIDE
 [patch."$ssh_mesh_url"]
 ssh-mesh = { path = "$override_dir/crates/ssh-mesh" }
 mesh = { path = "$override_dir/crates/mesh" }
@@ -145,9 +127,22 @@ quic-mux = { path = "$override_dir/crates/quic-mux" }
 quic-link = { path = "$override_dir/crates/quic-link" }
 quic-relay = { path = "$override_dir/crates/quic-relay" }
 quic-tools = { path = "$override_dir/crates/quic-tools" }
-# END DMESH SSH_MESH OVERRIDE
+# END LOCAL DEV OVERRIDE
 EOF
-    SSH_MESH_OVERRIDE_ACTIVE=1
+            SSH_MESH_OVERRIDE_ACTIVE=1
+        fi
+    fi
+
+    if grep -q '[^[:space:]]' "$tmp_cfg" 2>/dev/null; then
+        mkdir -p "$DMESH_REPO/.cargo"
+        if [ ! -f "$new_config" ] || ! cmp -s "$tmp_cfg" "$new_config"; then
+            cp "$tmp_cfg" "$new_config"
+        fi
+    elif [ -f "$new_config" ]; then
+        rm -f "$new_config"
+        rmdir "$DMESH_REPO/.cargo" 2>/dev/null || true
+    fi
+    rm -f "$tmp_cfg"
 }
 
 api_generated_file() {
@@ -256,7 +251,6 @@ musl() {
     require_dmesh_cargo
     ensure_rust_toolchain
     configure_ssh_mesh_override
-    preserve_cargo_lock_for_override
     configure_musl
     # Android JNI/UI crates are libraries, not Linux MUSL binaries. Build the
     # device services and terminal UI explicitly so NativeActivity backends
@@ -264,6 +258,7 @@ musl() {
     # ships a host CLI (android-control-cli) used to drive ADB pairing/connect.
     "$DMESH_CARGO_BIN" build --release --target x86_64-unknown-linux-musl \
         -p lmesh \
+        -p mesh-uart \
         -p mesh-tun \
         -p dmeshtui \
         -p android-control
@@ -271,13 +266,13 @@ musl() {
     local target_dir="${CARGO_TARGET_DIR:-$DMESH_REPO/target}"
     # Keep mesh-init service homes uniform: /home/<service> is provisioned as
     # a symlink to target/home/<service> during development.
-    for service in lmesh; do
+    for service in lmesh mesh-uart; do
         mkdir -p "$target_dir/home/$service/bin"
         mkdir -p "$target_dir/home/$service/etc/schemas"
         ln -sfn \
             "$target_dir/x86_64-unknown-linux-musl/release/$service" \
             "$target_dir/home/$service/bin/$service"
-        cp "$DMESH_REPO/crates/lmesh/resources/tools.json" \
+        cp "$DMESH_REPO/crates/$service/resources/tools.json" \
             "$target_dir/home/$service/etc/schemas/tools.json"
     done
 
@@ -299,8 +294,6 @@ musl() {
             (unset CARGO_TARGET_DIR; "$ssh_mesh_dir/scripts/build.sh" rust mesh-init)
         fi
     fi
-    restore_cargo_lock
-    trap - EXIT
 }
 
 check() {
@@ -563,7 +556,6 @@ case "${1:-musl}" in
     setup-fetch)
         [ "${DMESH_SETUP_FETCH:-0}" = 1 ] || { echo "Use ./setup-dev.sh" >&2; exit 2; }
         configure_ssh_mesh_override
-        preserve_cargo_lock_for_override
         CARGO_NET_OFFLINE=false "$DMESH_CARGO_BIN" fetch
         ;;
     deps) deps ;;

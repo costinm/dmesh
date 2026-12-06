@@ -8,13 +8,14 @@ anyhow = "1.0"
 async-trait = "0.1"
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 dmesh-rawnan = { path = "../rawnan", features = ["linux"] }
-mesh-api = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh-api" }
-quic-base = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a" }
-quic-link = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
-quic-mux = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
-quic-tools = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
+mesh-api = { workspace = true, default-features = true }
+quic-base = { workspace = true }
+quic-link = { workspace = true, features = ["tokio"] }
+quic-mux = { workspace = true, features = ["tokio"] }
+quic-tools = { workspace = true, features = ["tokio"] }
 libc = "0.2"
 lmesh-wpa = { path = "../lmesh-wpa" }
+mesh-uart = { path = "../mesh-uart" }
 minicbor = "2.2"
 sha2 = "0.11"
 p256 = { version = "0.14", features = ["pem", "ecdsa"] }
@@ -22,7 +23,7 @@ rand = "0.10"
 toml = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-mesh = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh" }
+mesh = { workspace = true }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync"] }
 tracing = "0.1"
 

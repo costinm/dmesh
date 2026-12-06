@@ -142,52 +142,149 @@ pub fn discover_services(cwd: &Path) -> Vec<ServiceInfo> {
     services
 }
 
-pub fn discover_commands(cwd: &Path) -> Vec<MeshCommand> {
-    let env_override = std::env::var("DMESH_TOOLS").ok();
-    let mut commands = Vec::new();
-
-    if let Some(env_val) = env_override {
-        for path_str in env_val.split(',') {
-            let path_str = path_str.trim();
-            if path_str.is_empty() {
-                continue;
-            }
-            let path = Path::new(path_str);
-            let tools = load_tools_from_path(path);
-            let service = path
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            for tool in tools {
-                commands.push(MeshCommand::from_tool(tool, &service));
-            }
+fn schema_roots_with<F>(mut env: F) -> Vec<PathBuf>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
+    if let Some(dir) = env("MESH_SCHEMA_DIR").filter(|val| !val.is_empty()) {
+        let roots: Vec<PathBuf> = std::env::split_paths(&dir)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        if !roots.is_empty() {
+            return roots;
         }
-        return commands;
     }
+    let mut roots = Vec::new();
+    if let Some(home) = env("HOME").filter(|val| !val.is_empty()) {
+        roots.push(PathBuf::from(home).join("var").join("schemas"));
+    }
+    roots.push(PathBuf::from("/var/schemas"));
+    roots
+}
 
-    let tools_dir = cwd.join(".dmeshtui");
-    if let Ok(entries) = std::fs::read_dir(&tools_dir) {
+fn resolve_tools_in_component_dir(comp_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(comp_dir).ok()?;
+    let mut best_ver: Option<(Option<u64>, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let tools_json = path.join("tools.json");
+        if !tools_json.is_file() {
+            continue;
+        }
+        let parsed = name.parse::<u64>().ok();
+        let better = match &best_ver {
+            None => true,
+            Some((best_num, best_name, _)) => match (parsed, best_num) {
+                (Some(n), Some(bn)) => n > *bn || (n == *bn && name > *best_name),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => name > *best_name,
+            },
+        };
+        if better {
+            best_ver = Some((parsed, name, tools_json));
+        }
+    }
+    if let Some((_, _, path)) = best_ver {
+        return Some(path);
+    }
+    let direct = comp_dir.join("tools.json");
+    direct.is_file().then_some(direct)
+}
+
+fn discover_commands_from_roots(roots: &[PathBuf]) -> Vec<MeshCommand> {
+    let mut seen_services = std::collections::HashSet::new();
+    let mut commands = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_dir() {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let tools_json = path.join("tools.json");
-            if !tools_json.exists() {
+            if name.starts_with('.') || seen_services.contains(&name) {
                 continue;
             }
-            let tools = load_tools_from_path(&tools_json);
-            for tool in tools {
-                commands.push(MeshCommand::from_tool(tool, name));
+            if let Some(tools_json) = resolve_tools_in_component_dir(&path) {
+                seen_services.insert(name.clone());
+                for tool in load_tools_from_path(&tools_json) {
+                    commands.push(MeshCommand::from_tool(tool, &name));
+                }
+            }
+        }
+    }
+    commands
+}
+
+pub fn discover_commands(cwd: &Path) -> Vec<MeshCommand> {
+    let roots = schema_roots_with(|key| std::env::var_os(key));
+    let mut commands = discover_commands_from_roots(&roots);
+
+    if commands.is_empty() {
+        let tools_dir = cwd.join(".dmeshtui");
+        if let Ok(entries) = std::fs::read_dir(&tools_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let tools_json = path.join("tools.json");
+                if !tools_json.exists() {
+                    continue;
+                }
+                for tool in load_tools_from_path(&tools_json) {
+                    commands.push(MeshCommand::from_tool(tool, name));
+                }
             }
         }
     }
 
     commands.sort_by(|a, b| a.service.cmp(&b.service).then_with(|| a.name.cmp(&b.name)));
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_cache_discovery_picks_highest_version_tools_json() {
+        let tmp = std::env::temp_dir().join(format!("dmeshtui-schema-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("lmesh/1")).unwrap();
+        std::fs::create_dir_all(tmp.join("lmesh/2")).unwrap();
+        std::fs::write(
+            tmp.join("lmesh/1/tools.json"),
+            r#"[{"name":"lmesh.old","description":"old"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("lmesh/2/tools.json"),
+            r#"[{"name":"lmesh.status","description":"new"}]"#,
+        )
+        .unwrap();
+
+        let cmds = discover_commands_from_roots(std::slice::from_ref(&tmp));
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].name, "lmesh.status");
+        assert_eq!(cmds[0].service, "lmesh");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

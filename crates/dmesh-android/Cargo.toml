@@ -10,18 +10,18 @@ jni-wrapper = ["dep:jni"]
 [dependencies]
 # ssh-mesh and mesh remain reusable upstream dependencies. Device-mesh crates
 # live in this workspace so Android and Linux builds use the same source.
-ssh-mesh = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "ssh-mesh" }
+ssh-mesh = { workspace = true }
 mesh-tun = { path = "../tun", default-features = false }
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 dmesh-rawnan = { path = "../rawnan" }
-mesh-api = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh-api" }
-quic-base = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["rust-crypto"] }
-quic-link = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio", "stateless-reset", "rust-crypto"] }
-quic-mux = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
-quic-relay = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a" }
-quic-tools = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", features = ["tokio"] }
+mesh-api = { workspace = true, default-features = true }
+quic-base = { workspace = true, features = ["rust-crypto"] }
+quic-link = { workspace = true, features = ["tokio", "stateless-reset", "rust-crypto"] }
+quic-mux = { workspace = true, features = ["tokio"] }
+quic-relay = { workspace = true }
+quic-tools = { workspace = true, features = ["tokio"] }
 uart-codec = { path = "../uart-codec" }
-mesh = { git = "https://github.com/costinm/ssh-mesh", rev = "45613d632c0a1769280ddc0d8b0b7b9f5953e62a", package = "mesh" }
+mesh = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1.0"
 axum = "0.7"

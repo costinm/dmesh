@@ -12,6 +12,7 @@ use mesh_api::link::{
 use mesh_api::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
 use std::{
     collections::BTreeSet,
+    format,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
@@ -26,6 +27,33 @@ const MAX_LOG_LINE: usize = 4096;
 const UART_LOG_ENV: &str = "UART_CODEC_LOG";
 /// Default line rate used by DMesh physical UART bearers when no override is supplied.
 pub const DEFAULT_BAUD: u32 = 115_200;
+
+/// Ordered probe candidate baud rates when scanning an unknown active UART speed.
+pub const PROBE_BAUD_CANDIDATES: &[u32] = &[
+    115_200,
+    921_600,
+    1_000_000,
+    2_000_000,
+    1_500_000,
+    3_000_000,
+    4_000_000,
+    460_800,
+    230_400,
+];
+
+/// Return whether sideband console text contains an ESP panic/reset/abort marker.
+pub fn is_fatal_diagnostic(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "panic",
+        "guru meditation",
+        "assert failed",
+        "backtrace",
+        "abort()",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SidebandState {
@@ -228,15 +256,38 @@ pub struct ModemLines {
     pub cts: bool,
 }
 
-/// Explicit owner of one UART. Closing it releases the advisory lock.
+/// Explicit owner of one UART. Closing it releases `TIOCEXCL` and the advisory lock.
 pub struct UartPort {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     decoder: Decoder,
     sideband: SidebandText,
 }
 
+impl Drop for UartPort {
+    fn drop(&mut self) {
+        if let Some(ref file) = self.file {
+            unsafe {
+                let _ = libc::ioctl(file.as_raw_fd(), libc::TIOCNXCL);
+            }
+        }
+    }
+}
+
 impl UartPort {
+    fn file_ref(&self) -> &File {
+        self.file.as_ref().expect("UART port file handle open")
+    }
+
+    fn file_mut(&mut self) -> &mut File {
+        self.file.as_mut().expect("UART port file handle open")
+    }
+
+    /// Borrow the underlying raw file descriptor while the port stays open.
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        self.file_ref().as_raw_fd()
+    }
+
     pub fn open(path: impl AsRef<Path>, baud: Option<u32>) -> io::Result<Self> {
         let path = path.as_ref();
         let file = OpenOptions::new()
@@ -256,18 +307,123 @@ impl UartPort {
         // physical UART default here. Native USB-JTAG ignores this setting.
         configure(&file, Some(baud.unwrap_or(DEFAULT_BAUD)))?;
         let mut port = Self {
-            file,
+            file: Some(file),
             path: path.to_path_buf(),
             decoder: Decoder::with_max(DEFAULT_RECORD_MAX),
             sideband: SidebandText::new(),
         };
         // Temporary opt-in laboratory handshake; never changes boot/NVS baud.
         if let Some(value) = std::env::var_os("UART_CODEC_NEGOTIATE_BAUD") {
-            let rate = value.to_str().and_then(|v| v.parse().ok())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid negotiation baud"))?;
+            let rate = value
+                .to_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid negotiation baud")
+                })?;
             port.negotiate_baud_blocking(rate)?;
         }
         Ok(port)
+    }
+
+    /// Open `path` ensuring physical UART speed matches `baud` when `baud` differs
+    /// from the 115200 boot default: if an initial wake probe at `baud` gets no
+    /// reply, check 115200 and perform the volatile `0xf9` baud exchange.
+    pub fn open_ensuring_baud(path: impl AsRef<Path>, baud: Option<u32>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let mut port = Self::open(path, baud)?;
+        let Some(target) = baud.filter(|&rate| rate != DEFAULT_BAUD) else {
+            return Ok(port);
+        };
+        if port.try_wake_blocking(Duration::from_millis(120))? {
+            return Ok(port);
+        }
+        port.set_baud(DEFAULT_BAUD)?;
+        std::thread::sleep(Duration::from_millis(5));
+        if port.try_wake_blocking(Duration::from_millis(200))? {
+            port.negotiate_baud_blocking(target)?;
+            if !port.try_wake_blocking(Duration::from_millis(500))? {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "device acknowledged {target} on {} but did not wake at the new rate",
+                        port.path.display()
+                    ),
+                ));
+            }
+        } else {
+            port.set_baud(target)?;
+        }
+        Ok(port)
+    }
+
+    /// Ensure the peer on `path` is switched to `baud` when `baud` differs from
+    /// 115200, releasing the temporary exclusive owner afterwards.
+    pub fn ensure_baud(path: impl AsRef<Path>, baud: Option<u32>) -> io::Result<()> {
+        if baud.is_some_and(|rate| rate != DEFAULT_BAUD) {
+            let _ = Self::open_ensuring_baud(path, baud)?;
+        }
+        Ok(())
+    }
+
+    /// Probe active peer baud across `candidates` (or [`PROBE_BAUD_CANDIDATES`])
+    /// and negotiate `target_baud`, returning `(open_port, previous_baud)`.
+    pub fn probe_and_set_baud(
+        path: impl AsRef<Path>,
+        target_baud: u32,
+        candidates: &[u32],
+        from_explicit: bool,
+    ) -> io::Result<(Self, u32)> {
+        if !crate::is_supported_baud(target_baud) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unsupported UART baud {target_baud}"),
+            ));
+        }
+        let path = path.as_ref();
+        let probe_list: &[u32] = if candidates.is_empty() {
+            PROBE_BAUD_CANDIDATES
+        } else {
+            candidates
+        };
+        let mut port = Self::open(path, Some(probe_list[0]))?;
+        let probe_window = if from_explicit {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(220)
+        };
+        let mut active_baud = None;
+        for (idx, &cand) in probe_list.iter().enumerate() {
+            if idx > 0 {
+                port.set_baud(cand)?;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if port.try_wake_blocking(probe_window)? {
+                active_baud = Some(cand);
+                break;
+            }
+        }
+        let previous_baud = active_baud.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "no wake response on {} at any candidate baud ({probe_list:?}); pass --from OLD_BAUD or reset",
+                    path.display()
+                ),
+            )
+        })?;
+        if previous_baud != target_baud {
+            port.negotiate_baud_blocking(target_baud)?;
+            if !port.try_wake_blocking(Duration::from_secs(2))? {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "device acknowledged {target_baud} on {} but did not wake at the new rate",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        Ok((port, previous_baud))
     }
 
     /// Exchange the shared UART rate-control record before creating a bearer.
@@ -278,48 +434,51 @@ impl UartPort {
     /// On timeout the peer may already have switched; reset/reopen at a known
     /// rate before retrying. This is for a real UART, not native USB-JTAG.
     pub fn negotiate_baud_blocking(&mut self, baud: u32) -> io::Result<()> {
-        let request = crate::BaudHandshake { acknowledged: false, baud }.record()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsupported negotiation baud"))?;
+        let request = crate::BaudHandshake {
+            acknowledged: false,
+            baud,
+        }
+        .record()
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "unsupported negotiation baud")
+        })?;
         let wire = crate::codec::encode_payload(&request, request.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "baud framing"))?;
         // Flush stale kernel RX bytes and prepend two flag delimiters so a waking
         // UART bridge or partial prior frame resynchronizes cleanly before 0xf9.
-        let _ = unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) };
+        let _ = unsafe { libc::tcflush(self.raw_fd(), libc::TCIFLUSH) };
         self.decoder.reset();
         self.sideband.reset();
         let mut framed = Vec::with_capacity(wire.len() + 2);
         framed.extend_from_slice(&[crate::codec::UART_FLAG, crate::codec::UART_FLAG]);
         framed.extend_from_slice(&wire);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        let expected = crate::BaudHandshake { acknowledged: true, baud };
+        let expected = crate::BaudHandshake {
+            acknowledged: true,
+            baud,
+        };
         let mut next_tx = std::time::Instant::now();
         let mut bytes = [0u8; 1024];
         while std::time::Instant::now() < deadline {
             if std::time::Instant::now() >= next_tx {
-                let mut offset = 0;
-                while offset < framed.len() {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "baud request write timeout"));
-                    }
-                    match self.file.write(&framed[offset..]) {
-                        Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed")),
-                        Ok(n) => offset += n,
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            wait_fd(&self.file, libc::POLLOUT, Duration::from_millis(20))?;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
+                self.write_all_blocking(&framed)?;
                 next_tx = std::time::Instant::now() + Duration::from_millis(150);
             }
-            wait_fd(&self.file, libc::POLLIN, Duration::from_millis(20))?;
-            match self.file.read(&mut bytes) {
+            wait_fd(self.file_ref(), libc::POLLIN, Duration::from_millis(20))?;
+            match self.file_mut().read(&mut bytes) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "UART closed")),
                 Ok(n) => {
-                    let records = self.decoder.push(&bytes[..n])
+                    let records = self
+                        .decoder
+                        .push(&bytes[..n])
                         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "baud ACK framing"))?;
-                    if records.iter().any(|r| crate::BaudHandshake::decode(r) == Some(expected)) {
-                        configure(&self.file, Some(baud))?;
+                    if records
+                        .iter()
+                        .any(|r| crate::BaudHandshake::decode(r) == Some(expected))
+                    {
+                        configure(self.file_ref(), Some(baud))?;
+                        std::thread::sleep(Duration::from_millis(10));
+                        let _ = self.flush_input();
                         self.decoder = Decoder::with_max(DEFAULT_RECORD_MAX);
                         self.sideband.reset();
                         return Ok(());
@@ -329,34 +488,92 @@ impl UartPort {
                 Err(e) => return Err(e),
             }
         }
-        Err(io::Error::new(io::ErrorKind::TimedOut, "baud ACK timeout; peer may have switched, reset before retry"))
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "baud ACK timeout; peer may have switched, reset before retry",
+        ))
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Convert the owned port into the Tokio bearer.
-    ///
-    /// If `UART_CODEC_LOG` names a file, complete console lines observed
-    /// outside marker-qualified QUIC frames are appended there. The diagnostic
-    /// file is independent from quic-lite's `QUIC_LITE_PCAP` packet capture.
+    /// Convert the owned port into the Tokio bearer without clearing `TIOCEXCL`.
     pub fn into_tokio<P: PoolPacket + Send + 'static>(
-        self,
+        mut self,
         name: LinkName,
     ) -> io::Result<TokioUartBearer<P>> {
-        TokioUartBearer::new(self.file, name)
+        let file = self.file.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "UART port already consumed")
+        })?;
+        TokioUartBearer::new(file, name)
     }
 
     pub fn set_baud(&self, baud: u32) -> io::Result<()> {
-        configure(&self.file, Some(baud))
+        configure(self.file_ref(), Some(baud))
     }
 
-    /// Send the tiny out-of-band wake record understood by sleepy Main. This
-    /// does not create a QUIC-lite packet or bypass the shared PPP framing.
-    /// Repeat for one second: UART light-sleep wake can lose trigger bytes,
-    /// and each fresh framed record lets the decoder resynchronize. This is
-    /// not an acknowledgement that the peer woke. Call from a blocking thread.
+    /// Discard pending kernel RX bytes and reset decoder state.
+    pub fn flush_input(&mut self) -> io::Result<()> {
+        let fd = self.raw_fd();
+        if unsafe { libc::ioctl(fd, libc::TCFLSH, libc::TCIFLUSH) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.decoder.reset();
+        self.sideband.reset();
+        Ok(())
+    }
+
+    /// Non-blocking drain of all immediately readable bytes on the serial port.
+    pub fn read_raw_nonblocking(&mut self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.file_mut().read(&mut buf) {
+                Ok(0) => return Ok(out),
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(out),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Poll briefly for read readiness (useful to avoid spin-loops in blocking tools).
+    pub fn wait_readable_blocking(&self, timeout: Duration) -> io::Result<()> {
+        wait_fd(self.file_ref(), libc::POLLIN, timeout)
+    }
+
+    /// Write all bytes to the serial port, waiting with `poll(2)` on backpressure.
+    pub fn write_all_blocking(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !data.is_empty() {
+            match self.file_mut().write(data) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed")),
+                Ok(n) => data = &data[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "UART write timed out",
+                        ));
+                    }
+                    wait_fd(self.file_ref(), libc::POLLOUT, Duration::from_millis(100))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Encode and write one PPP port record (`0x7e port escaped(payload) 0x7e`).
+    pub fn write_port_record_blocking(&mut self, port: u32, payload: &[u8]) -> io::Result<()> {
+        let wire = crate::encode_port_record(port, payload);
+        self.write_all_blocking(&wire)
+    }
+
+    /// Send the tiny out-of-band wake record understood by sleepy Main without
+    /// waiting for an ACK. Repeat for one second for light-sleep resync.
     pub fn send_wake_blocking(&mut self) -> io::Result<()> {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let repeat_until = std::time::Instant::now() + Duration::from_secs(1);
@@ -368,7 +585,7 @@ impl UartPort {
                 let used = encoder.write(&mut bytes);
                 let mut written = 0;
                 while written < used {
-                    match self.file.write(&bytes[written..used]) {
+                    match self.file_mut().write(&bytes[written..used]) {
                         Ok(0) => {
                             return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed"));
                         }
@@ -380,7 +597,7 @@ impl UartPort {
                                     "UART wake write timed out",
                                 ));
                             }
-                            wait_fd(&self.file, libc::POLLOUT, Duration::from_millis(100))?;
+                            wait_fd(self.file_ref(), libc::POLLOUT, Duration::from_millis(100))?;
                         }
                         Err(error) => return Err(error),
                     }
@@ -394,9 +611,165 @@ impl UartPort {
         Ok(())
     }
 
+    /// Probe whether the peer responds to an idempotent `PORT_WAKE` (`0xf8` -> `01`)
+    /// within `timeout`. Fails immediately if a fatal diagnostic banner arrives.
+    pub fn try_wake_blocking(&mut self, timeout: Duration) -> io::Result<bool> {
+        let _ = self.flush_input();
+        let mut reader = crate::PortFrameReader::default();
+        let deadline = std::time::Instant::now() + timeout;
+        let mut next = std::time::Instant::now();
+        while std::time::Instant::now() < deadline {
+            if std::time::Instant::now() >= next {
+                self.write_all_blocking(&[crate::codec::UART_FLAG, crate::codec::UART_FLAG])?;
+                self.write_port_record_blocking(crate::PORT_WAKE, &[])?;
+                next = std::time::Instant::now() + Duration::from_millis(80);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            wait_fd(
+                self.file_ref(),
+                libc::POLLIN,
+                remaining.min(Duration::from_millis(10)),
+            )?;
+            let bytes = self.read_raw_nonblocking()?;
+            for event in reader.feed(&bytes) {
+                if event == crate::PortEvent::Record(crate::PORT_WAKE, alloc::vec![1]) {
+                    return Ok(true);
+                }
+            }
+            let text = reader.take_text();
+            if !text.is_empty() {
+                let text_lossy = String::from_utf8_lossy(&text);
+                if is_fatal_diagnostic(&text_lossy) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Other,
+                        format!("device reported a fatal diagnostic while waking: {text_lossy}"),
+                    ));
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Repeatedly request `PORT_WAKE` until acknowledged or 12s elapses.
+    pub fn wake_blocking(&mut self) -> io::Result<()> {
+        if self.try_wake_blocking(Duration::from_secs(12))? {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "no awake acknowledgement from {}; check firmware and serial selection",
+                self.path.display()
+            ),
+        ))
+    }
+
+    /// Exchange one `0x444d_0002` CBOR datagram request/response over PPP `port`.
+    /// Returns `(response_cbor_bytes, captured_sideband_text)`.
+    pub fn exchange_cbor_datagram_blocking(
+        &mut self,
+        port: u32,
+        envelope: &[u8],
+        timeout: Duration,
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        let wire_pkt = crate::wrap_cbor_request(envelope);
+        let mut reader = crate::PortFrameReader::default();
+        let mut logs = Vec::new();
+        self.write_all_blocking(&[crate::codec::UART_FLAG, crate::codec::UART_FLAG])?;
+        self.write_port_record_blocking(port, &wire_pkt)?;
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            wait_fd(
+                self.file_ref(),
+                libc::POLLIN,
+                remaining.min(Duration::from_millis(20)),
+            )?;
+            let bytes = self.read_raw_nonblocking()?;
+            let events = reader.feed(&bytes);
+            let text = reader.take_text();
+            if !text.is_empty() {
+                let lossy = String::from_utf8_lossy(&text);
+                if is_fatal_diagnostic(&lossy) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Other,
+                        format!("device reported fatal diagnostic during UART request: {lossy}"),
+                    ));
+                }
+                logs.extend_from_slice(&text);
+            }
+            for event in events {
+                if let crate::PortEvent::Record(rx_port, payload) = event
+                    && rx_port == port
+                    && let Some(answer) = crate::unwrap_cbor_answer(&payload)
+                {
+                    return Ok((answer.to_vec(), logs));
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "timed out waiting for UART CBOR reply on {} port {}",
+                self.path.display(),
+                port
+            ),
+        ))
+    }
+
+    /// Collect raw PPP payloads emitted on `report_port` (for example [`crate::PORT_NAN_REPORT`])
+    /// for `duration`, optionally sending an initial CBOR request envelope on `trigger_port`
+    /// (for example `nan.discover` on [`crate::PORT_QUIC`]) before listening.
+    pub fn collect_port_reports_blocking(
+        &mut self,
+        report_port: u32,
+        trigger: Option<(u32, &[u8])>,
+        duration: Duration,
+    ) -> io::Result<(Vec<Vec<u8>>, Vec<u8>)> {
+        let mut reader = crate::PortFrameReader::default();
+        let mut reports = Vec::new();
+        let mut logs = Vec::new();
+        if let Some((trigger_port, envelope)) = trigger {
+            let wire_pkt = crate::wrap_cbor_request(envelope);
+            self.write_all_blocking(&[crate::codec::UART_FLAG, crate::codec::UART_FLAG])?;
+            self.write_port_record_blocking(trigger_port, &wire_pkt)?;
+        }
+        let deadline = std::time::Instant::now() + duration;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            wait_fd(
+                self.file_ref(),
+                libc::POLLIN,
+                remaining.min(Duration::from_millis(20)),
+            )?;
+            let bytes = self.read_raw_nonblocking()?;
+            if bytes.is_empty() {
+                continue;
+            }
+            let events = reader.feed(&bytes);
+            let text = reader.take_text();
+            if !text.is_empty() {
+                logs.extend_from_slice(&text);
+            }
+            for event in events {
+                if let crate::PortEvent::Record(rx_port, payload) = event
+                    && rx_port == report_port
+                    && !payload.is_empty()
+                {
+                    reports.push(payload);
+                }
+            }
+        }
+        Ok((reports, logs))
+    }
+
     pub fn lines(&self) -> io::Result<ModemLines> {
         let mut bits: libc::c_int = 0;
-        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCMGET, &mut bits) } < 0 {
+        if unsafe { libc::ioctl(self.raw_fd(), libc::TIOCMGET, &mut bits) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(ModemLines {
@@ -416,7 +789,7 @@ impl UartPort {
                 } else {
                     libc::TIOCMBIC
                 };
-                if unsafe { libc::ioctl(self.file.as_raw_fd(), command, &mut line) } < 0 {
+                if unsafe { libc::ioctl(self.raw_fd(), command, &mut line) } < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -435,23 +808,18 @@ impl UartPort {
 
     /// Discard bytes which predate a newly established logical session and
     /// reset all partial PPP and diagnostic-line state at the boundary.
-    ///
-    /// This never changes modem lines. It is intended for USB serial devices
-    /// which may deliver delayed boot output after a previous owner closes.
-    /// This method waits with `poll(2)` and blocks the current thread. Do not
-    /// call it from a Tokio task; use `spawn_blocking` when required.
     pub fn discard_input_blocking(&mut self, settle: Duration) -> io::Result<()> {
         let deadline = std::time::Instant::now() + settle;
         let mut bytes = [0u8; 1024];
         while std::time::Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             wait_fd(
-                &self.file,
+                self.file_ref(),
                 libc::POLLIN,
                 remaining.min(Duration::from_millis(20)),
             )?;
             loop {
-                match self.file.read(&mut bytes) {
+                match self.file_mut().read(&mut bytes) {
                     Ok(0) => break,
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -482,7 +850,7 @@ impl UartPort {
             let used = encoder.write(&mut bytes);
             let mut written = 0;
             while written < used {
-                match self.file.write(&bytes[written..used]) {
+                match self.file_mut().write(&bytes[written..used]) {
                     Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "UART closed")),
                     Ok(count) => written += count,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -492,7 +860,7 @@ impl UartPort {
                                 "UART write timed out",
                             ));
                         }
-                        wait_fd(&self.file, libc::POLLOUT, Duration::from_millis(100))?;
+                        wait_fd(self.file_ref(), libc::POLLOUT, Duration::from_millis(100))?;
                     }
                     Err(error) => return Err(error),
                 }
@@ -507,9 +875,9 @@ impl UartPort {
     /// receive adapter.
     #[deprecated(note = "blocking copying path; register TokioUartBearer with QuicNode")]
     pub fn receive_blocking(&mut self, timeout: Duration) -> io::Result<Vec<UartRecord>> {
-        wait_fd(&self.file, libc::POLLIN, timeout)?;
+        wait_fd(self.file_ref(), libc::POLLIN, timeout)?;
         let mut bytes = [0u8; 1024];
-        let used = match self.file.read(&mut bytes) {
+        let used = match self.file_mut().read(&mut bytes) {
             Ok(used) => used,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
             Err(error) => return Err(error),
@@ -522,9 +890,6 @@ impl UartPort {
             .push(&bytes[..used])
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?
         {
-            // The marker is now the UART bearer contract. Treating an
-            // unmarked record as QUIC confuses ordinary ESP-IDF text between
-            // two flags with a legacy packet.
             if let Some(record) = framed_record(&payload) {
                 records.push(record);
             }
@@ -999,7 +1364,7 @@ fn configure(file: &File, baud: Option<u32>) -> io::Result<()> {
     }
     let original = termios;
     unsafe { libc::cfmakeraw(&mut termios) };
-    termios.c_cflag |= libc::CLOCAL;
+    termios.c_cflag |= libc::CREAD | libc::CLOCAL;
     termios.c_cflag &= !libc::HUPCL;
     if let Some(baud) = baud {
         let speed = match baud {
@@ -1195,7 +1560,7 @@ mod tests {
         port.negotiate_baud_blocking(921600).unwrap();
         let (_master, _slave) = peer.join().unwrap();
         let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-        assert_eq!(unsafe { libc::tcgetattr(port.file.as_raw_fd(), &mut termios) }, 0);
+        assert_eq!(unsafe { libc::tcgetattr(port.raw_fd(), &mut termios) }, 0);
         assert_eq!(unsafe { libc::cfgetispeed(&termios) }, libc::B921600);
     }
 
@@ -1228,7 +1593,7 @@ mod tests {
         port.negotiate_baud_blocking(2_000_000).unwrap();
         let (_m, _s) = peer.join().unwrap();
         let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-        assert_eq!(unsafe { libc::tcgetattr(port.file.as_raw_fd(), &mut termios) }, 0);
+        assert_eq!(unsafe { libc::tcgetattr(port.raw_fd(), &mut termios) }, 0);
         assert_eq!(unsafe { libc::cfgetispeed(&termios) }, libc::B2000000);
     }
 
@@ -1296,7 +1661,7 @@ mod tests {
         let port = UartPort::open(&path, None).unwrap();
         let mut actual: libc::termios = unsafe { std::mem::zeroed() };
         assert_eq!(
-            unsafe { libc::tcgetattr(port.file.as_raw_fd(), &mut actual) },
+            unsafe { libc::tcgetattr(port.raw_fd(), &mut actual) },
             0
         );
         assert_eq!(unsafe { libc::cfgetispeed(&actual) }, libc::B115200);
@@ -1449,5 +1814,71 @@ mod tests {
         let records = decoder.push(&wire[..used]).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(decode_packet(&records[0]), Ok(b"hello-uart".as_slice()));
+    }
+
+    #[test]
+    fn open_ensuring_baud_and_cbor_datagram_exchange_over_pty() {
+        let (mut master, mut slave) = (0, 0);
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+        let mut master = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        let path = fs::read_link(format!("/proc/self/fd/{}", slave.as_raw_fd())).unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut r = crate::PortFrameReader::default();
+            let mut buf = [0u8; 256];
+            let mut wakes = 0usize;
+            loop {
+                let n = master.read(&mut buf).unwrap();
+                assert!(n > 0);
+                for ev in r.feed(&buf[..n]) {
+                    match ev {
+                        crate::PortEvent::Record(crate::PORT_WAKE, data) if data.is_empty() => {
+                            wakes += 1;
+                            if wakes >= 2 {
+                                master
+                                    .write_all(&crate::encode_port_record(crate::PORT_WAKE, &[1]))
+                                    .unwrap();
+                            }
+                        }
+                        crate::PortEvent::Record(crate::PORT_BAUD, payload) => {
+                            assert_eq!(payload, [0, 0, 0x0e, 0x10, 0x00]); // 921_600
+                            master
+                                .write_all(&crate::encode_port_record(
+                                    crate::PORT_BAUD,
+                                    &[1, 0, 0x0e, 0x10, 0x00],
+                                ))
+                                .unwrap();
+                        }
+                        crate::PortEvent::Record(crate::PORT_QUIC, payload) => {
+                            let req = crate::unwrap_cbor_answer(&payload).unwrap();
+                            assert_eq!(req, [0xa1, 1, 2]);
+                            let ans = crate::long_packet(crate::VERSION_CBOR, &[2], &[1], &[0xa1, 4, 9]);
+                            master
+                                .write_all(&crate::encode_port_record(crate::PORT_QUIC, &ans))
+                                .unwrap();
+                            return (master, slave);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        let mut port = UartPort::open_ensuring_baud(&path, Some(921_600)).unwrap();
+        let (answer, _logs) = port
+            .exchange_cbor_datagram_blocking(crate::PORT_QUIC, &[0xa1, 1, 2], Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(answer, [0xa1, 4, 9]);
+        let (_m, _s) = peer.join().unwrap();
     }
 }

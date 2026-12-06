@@ -10,6 +10,7 @@ members = [
     "crates/uart-codec",
     "crates/lmesh-ble-hci",
     "crates/lmesh-wpa",
+    "crates/mesh-uart",
     "crates/rawnan",
     "crates/tun",
     "crates/android-control",
@@ -20,6 +21,16 @@ resolver = "2"
 edition = "2024"
 version = "0.1.0"
 publish = false
+
+[workspace.dependencies]
+ssh-mesh = { git = "https://github.com/costinm/ssh-mesh" }
+mesh = { git = "https://github.com/costinm/ssh-mesh" }
+mesh-api = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
+quic-base = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
+quic-link = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
+quic-mux = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
+quic-relay = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
+quic-tools = { git = "https://github.com/costinm/ssh-mesh", default-features = false }
 
 # DMesh routinely builds release artifacts for Android, host radio services,
 # and ESP firmware from one long-lived target directory. Keep release builds
