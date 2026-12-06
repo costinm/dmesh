@@ -82,9 +82,8 @@ ensure_rust_toolchain() {
 
 configure_ssh_mesh_override() {
     SSH_MESH_OVERRIDE_ACTIVE=0
-    # env.sh maintains $DMESH_REPO/.cargo/config.toml (# BEGIN LOCAL DEV OVERRIDE)
-    # and the Cargo.lock-preserving cargo wrapper on PATH. Re-sync here only if
-    # legacy markers or an explicit override change exist, preserving mtime.
+    # scripts/dev-mode.sh maintains $DMESH_REPO/.cargo/config.toml (# BEGIN LOCAL DEV OVERRIDE).
+    # Re-sync here to support single-run DMESH_USE_LOCAL_SSH_MESH=1/0 overrides, preserving mtime.
     local new_config="$DMESH_REPO/.cargo/config.toml"
     local old_config="$CARGO_HOME/config.toml"
     if [ -f "$old_config" ] && grep -q '# BEGIN DMESH SSH_MESH OVERRIDE' "$old_config" 2>/dev/null; then

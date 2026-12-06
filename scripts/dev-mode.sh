@@ -3,9 +3,9 @@
 #
 #   scripts/dev-mode.sh on      write the [patch] override block into
 #                               .cargo/config.toml and install the
-#                               lock-restore pre-commit hook
+#                               check-only pre-commit hook
 #   scripts/dev-mode.sh off     remove both (git-pinned standalone mode)
-#   scripts/dev-mode.sh status  show the current state
+#   scripts/dev-mode.sh status  show override, hook, sibling, and lockfile state
 #
 # env.sh stays passive: it only sets paths and never changes this state.
 # scripts/build.sh follows it by default; DMESH_USE_LOCAL_SSH_MESH=1/0
@@ -16,6 +16,7 @@ cd "$REPO"
 
 cfg="$REPO/.cargo/config.toml"
 hook_src="$REPO/scripts/pre-commit.sh"
+UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
 
 resolve_sibling() {
     local dir="${DMESH_SSH_MESH_DIR:-}"
@@ -49,11 +50,54 @@ hooks_dir() {
 }
 
 hook_is_ours() {
-    local hd h
+    local hd h target expected
     hd="$(hooks_dir)" || return 1
     h="$hd/pre-commit"
     [ -L "$h" ] || return 1
-    [ "$(readlink -f "$h" 2>/dev/null || true)" = "$hook_src" ]
+    target="$(readlink -f "$h" 2>/dev/null || true)"
+    expected="$(readlink -f "$hook_src" 2>/dev/null || printf '%s' "$hook_src")"
+    [ "$target" = "$expected" ]
+}
+
+lock_has_dev_artifacts() {
+    local lock="$1"
+    awk -v pat="$UPSTREAM_CRATES" '
+        function flush_pkg() {
+            if (in_pkg && pkg_name ~ pat && !has_source) { err = 1 }
+        }
+        { gsub(/\r$/, "") }
+        /^[[:space:]]*\[\[package\]\][[:space:]]*$/ {
+            flush_pkg()
+            in_pkg = 1
+            pkg_name = ""
+            has_source = 0
+            next
+        }
+        /^[[:space:]]*\[\[patch\.unused\]\][[:space:]]*$/ {
+            flush_pkg()
+            in_pkg = 0
+            err = 1
+            next
+        }
+        /^[[:space:]]*\[\[/ {
+            flush_pkg()
+            in_pkg = 0
+            next
+        }
+        in_pkg && /^name[[:space:]]*=[[:space:]]*"/ {
+            split($0, parts, "\"")
+            pkg_name = parts[2]
+            next
+        }
+        in_pkg && /^source[[:space:]]*=/ {
+            has_source = 1
+            next
+        }
+        END {
+            flush_pkg()
+            exit err
+        }
+    ' "$lock"
 }
 
 remove_block() {
@@ -127,6 +171,11 @@ status)
         echo "sibling: $dir"
     else
         echo "sibling: none"
+    fi
+    if [ -f "$REPO/Cargo.lock" ] && ! lock_has_dev_artifacts "$REPO/Cargo.lock"; then
+        echo "lockfiles: local-dev artifacts in Cargo.lock"
+    else
+        echo "lockfiles: clean"
     fi
     ;;
 *)
