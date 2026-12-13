@@ -4,7 +4,7 @@
 //! enters this module. All application operations not classified here
 //! are normal QUIC stream handlers.
 
-use mesh_api::envelope::{Name, decode};
+use frpc::envelope::{Name, decode};
 
 /// The application records currently permitted without a QUIC association.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -8,12 +8,13 @@ publish = false
 name = "uart_codec"
 
 [features]
-host = ["dep:libc", "dep:tokio", "mesh-api/host-pools"]
+host = ["dep:libc", "dep:tokio", "frpc/alloc"]
 # Linux controller enrollment over a physical UART (`companion.pair kind=uart`).
 pair = ["host", "dep:dmesh-discovery", "dep:quic-link", "dep:quic-mux", "dep:async-trait", "tokio/rt", "tokio/time", "tokio/io-util"]
 
 [dependencies]
-mesh-api = { workspace = true }
+frpc = { workspace = true }
+fval = { workspace = true }
 libc = { version = "0.2", optional = true }
 quic-link = { workspace = true, features = ["tokio"], optional = true }
 quic-mux = { workspace = true, features = ["tokio"], optional = true }
@@ -23,6 +24,6 @@ tokio = { version = "1", default-features = false, features = ["net", "sync"], o
 
 [dev-dependencies]
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
-mesh-api = { workspace = true, features = ["host-pools"] }
+frpc = { workspace = true, features = ["alloc"] }
 tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt"] }

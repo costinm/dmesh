@@ -6,10 +6,8 @@
 //! snapshot and scan are separate operations with the same rule; a
 //! shared wire schema never claims platform support.
 
-use mesh_api::{
-    cbor::{Decoder, Encoder},
-    envelope::{Name, Record, decode},
-};
+use fval::wire::{Decoder, Encoder, op};
+use frpc::envelope::{Name, Record, decode, decode_any};
 
 pub const RAW_WIFI_OP_TX: u64 = 1;
 /// Configure the receiver/transmitter lab state, then return a snapshot.
@@ -56,8 +54,8 @@ pub const RAW_WIFI_RESPONSE_MAX_BYTES: usize = RAW_WIFI_SNAPSHOT_MAX_BYTES;
 /// to the radio driver. Keep the result numeric rather than formatting it as
 /// a diagnostic string.
 pub fn encode_raw_wifi_tx_result(bytes: u64, out: &mut [u8]) -> Option<usize> {
-    let mut encoder = Encoder::new(out);
-    encoder.uint(bytes)?;
+    let mut encoder = Encoder::from_slice(out);
+    encoder.uint(bytes).ok()?;
     Some(encoder.len())
 }
 
@@ -77,22 +75,23 @@ pub enum EspNowPayloadClass {
 /// (NOW sync) is recognized by its complete magic/version header first.
 const ESP_NOW_QUIC_FIXED_BIT: u8 = 0x40;
 
-/// Classify one already-framed ESP-NOW payload before it enters QUIC. The
-/// fixed bit is the common-case split: QUIC packets bypass CBOR decoding,
-/// while discovery/control records are decoded only when that bit is clear.
-/// Kept portable so Linux and ESP adapters apply the same admission rule.
+/// Classify one already-framed ESP-NOW payload before it enters QUIC: NOW sync frames,
+/// valid FVAL `TAGGED`/`MAP` discovery or control records, and opaque QUIC packets
+/// (identified by the QUIC fixed bit `0x40`). Kept portable so Linux and ESP adapters
+/// apply the same admission rule.
 pub fn classify_espnow_payload(payload: &[u8]) -> EspNowPayloadClass {
     if payload.first() == Some(&ESP_NOW_QUIC_FIXED_BIT)
         && crate::parse_now_sync_body(payload).is_some()
     {
         EspNowPayloadClass::NowSync
+    } else if matches!(payload.first(), Some(&op::TAGGED | &op::MAP)) && decode_any(payload).is_some()
+    {
+        EspNowPayloadClass::TaggedControl
     } else if payload
         .first()
         .is_some_and(|first| first & ESP_NOW_QUIC_FIXED_BIT != 0)
     {
         EspNowPayloadClass::QuicDatagram
-    } else if decode(payload).is_some() {
-        EspNowPayloadClass::TaggedControl
     } else {
         EspNowPayloadClass::Unrecognized
     }
@@ -129,30 +128,32 @@ fn encode_raw_wifi_tx_request_with_optional_id(
     {
         return None;
     }
-    let mut encoder = Encoder::new(out);
-    encoder.map(if id.is_some() { 4 } else { 3 })?;
-    encoder.uint(1)?;
-    encoder.uint(RAW_WIFI_COMPONENT)?;
-    encoder.uint(2)?;
-    encoder.uint(RAW_WIFI_METHOD_TX)?;
+    let mut encoder = Encoder::from_slice(out);
+    encoder.begin_tagged().ok()?;
+    encoder.uint(1).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
+    encoder.uint(2).ok()?;
+    encoder.uint(RAW_WIFI_METHOD_TX).ok()?;
     if let Some(id) = id {
-        encoder.uint(3)?;
-        encoder.uint(id)?;
+        encoder.uint(3).ok()?;
+        encoder.uint(id).ok()?;
     }
-    encoder.uint(5)?;
-    encoder.map(6)?;
-    encoder.uint(1)?;
-    encoder.bytes_value(request.frame)?;
-    encoder.uint(2)?;
-    encoder.uint(u64::from(request.channel))?;
-    encoder.uint(3)?;
-    encoder.uint(interface_value(request.interface))?;
-    encoder.uint(4)?;
-    encoder.boolean(request.system_sequence)?;
-    encoder.uint(5)?;
-    encoder.uint(rate_value(request.rate))?;
-    encoder.uint(6)?;
-    encoder.boolean(request.disable_11b)?;
+    encoder.uint(5).ok()?;
+    encoder.begin_tagged().ok()?;
+    encoder.uint(1).ok()?;
+    encoder.bytes(request.frame).ok()?;
+    encoder.uint(2).ok()?;
+    encoder.uint(u64::from(request.channel)).ok()?;
+    encoder.uint(3).ok()?;
+    encoder.uint(interface_value(request.interface)).ok()?;
+    encoder.uint(4).ok()?;
+    encoder.bool(request.system_sequence).ok()?;
+    encoder.uint(5).ok()?;
+    encoder.uint(rate_value(request.rate)).ok()?;
+    encoder.uint(6).ok()?;
+    encoder.bool(request.disable_11b).ok()?;
+    encoder.end().ok()?;
+    encoder.end().ok()?;
     Some(encoder.len())
 }
 
@@ -175,14 +176,16 @@ pub fn encode_raw_wifi_snapshot_request(method: u64, out: &mut [u8]) -> Option<u
     ) {
         return None;
     }
-    let mut encoder = Encoder::new(out);
-    encoder.map(3)?;
-    encoder.uint(1)?;
-    encoder.uint(RAW_WIFI_COMPONENT)?;
-    encoder.uint(2)?;
-    encoder.uint(method)?;
-    encoder.uint(5)?;
-    encoder.map(0)?;
+    let mut encoder = Encoder::from_slice(out);
+    encoder.begin_tagged().ok()?;
+    encoder.uint(1).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
+    encoder.uint(2).ok()?;
+    encoder.uint(method).ok()?;
+    encoder.uint(5).ok()?;
+    encoder.begin_tagged().ok()?;
+    encoder.end().ok()?;
+    encoder.end().ok()?;
     Some(encoder.len())
 }
 
@@ -200,16 +203,18 @@ pub fn encode_raw_wifi_snapshot_request_with_id(
     ) {
         return None;
     }
-    let mut encoder = Encoder::new(out);
-    encoder.map(4)?;
-    encoder.uint(1)?;
-    encoder.uint(RAW_WIFI_COMPONENT)?;
-    encoder.uint(2)?;
-    encoder.uint(method)?;
-    encoder.uint(3)?;
-    encoder.uint(id)?;
-    encoder.uint(5)?;
-    encoder.map(0)?;
+    let mut encoder = Encoder::from_slice(out);
+    encoder.begin_tagged().ok()?;
+    encoder.uint(1).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
+    encoder.uint(2).ok()?;
+    encoder.uint(method).ok()?;
+    encoder.uint(3).ok()?;
+    encoder.uint(id).ok()?;
+    encoder.uint(5).ok()?;
+    encoder.begin_tagged().ok()?;
+    encoder.end().ok()?;
+    encoder.end().ok()?;
     Some(encoder.len())
 }
 
@@ -221,124 +226,107 @@ pub fn encode_raw_wifi_control_request(
     control: RawWifiControlRequest,
     out: &mut [u8],
 ) -> Option<usize> {
-    let entries = usize::from(control.channel.is_some())
-        + usize::from(control.interface.is_some())
-        + usize::from(control.rate.is_some())
-        + usize::from(control.disable_11b.is_some())
-        + usize::from(control.sta_state.is_some())
-        + usize::from(control.comparator_bssid.is_some())
-        + usize::from(control.comparator_enabled.is_some())
-        + usize::from(control.promiscuous.is_some())
-        + usize::from(control.dw_policy.is_some())
-        + usize::from(control.rx_filter.is_some())
-        + usize::from(control.ap_mode.is_some())
-        + usize::from(control.ap_beacon_tu.is_some())
-        + usize::from(control.raw_sta_mode.is_some())
-        + usize::from(control.mac_ack.is_some())
-        + usize::from(control.action_destination_broadcast.is_some())
-        + usize::from(control.roc_listen_ms.is_some())
-        + usize::from(control.roc_loop.is_some())
-        + usize::from(control.action_dispatcher.is_some())
-        + usize::from(control.nan_capture_ms.is_some());
-    let mut encoder = Encoder::new(out);
-    encoder.map(3)?;
-    encoder.uint(1)?;
-    encoder.uint(RAW_WIFI_COMPONENT)?;
-    encoder.uint(2)?;
-    encoder.uint(RAW_WIFI_METHOD_CONTROL)?;
-    encoder.uint(5)?;
-    encoder.map(entries as u64)?;
+    let mut encoder = Encoder::from_slice(out);
+    encoder.begin_tagged().ok()?;
+    encoder.uint(1).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
+    encoder.uint(2).ok()?;
+    encoder.uint(RAW_WIFI_METHOD_CONTROL).ok()?;
+    encoder.uint(5).ok()?;
+    encoder.begin_tagged().ok()?;
     if let Some(value) = control.channel {
-        encoder.uint(2)?;
-        encoder.uint(u64::from(value))?;
+        encoder.uint(2).ok()?;
+        encoder.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = control.interface {
-        encoder.uint(3)?;
-        encoder.uint(interface_value(value))?;
+        encoder.uint(3).ok()?;
+        encoder.uint(interface_value(value)).ok()?;
     }
     if let Some(value) = control.rate {
-        encoder.uint(5)?;
-        encoder.uint(rate_value(value))?;
+        encoder.uint(5).ok()?;
+        encoder.uint(rate_value(value)).ok()?;
     }
     if let Some(value) = control.disable_11b {
-        encoder.uint(6)?;
-        encoder.boolean(value)?;
+        encoder.uint(6).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.sta_state {
-        encoder.uint(7)?;
+        encoder.uint(7).ok()?;
         encoder.uint(match value {
             RawWifiStaState::Reconnect => 0,
             RawWifiStaState::DisconnectHold => 1,
-        })?;
+        }).ok()?;
     }
     if let Some(value) = control.comparator_bssid {
-        encoder.uint(8)?;
-        encoder.bytes_value(&value)?;
+        encoder.uint(8).ok()?;
+        encoder.bytes(&value).ok()?;
     }
     if let Some(value) = control.comparator_enabled {
-        encoder.uint(9)?;
-        encoder.boolean(value)?;
+        encoder.uint(9).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.promiscuous {
-        encoder.uint(10)?;
-        encoder.boolean(value)?;
+        encoder.uint(10).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.dw_policy {
-        encoder.uint(11)?;
+        encoder.uint(11).ok()?;
         encoder.uint(match value {
             RawWifiDwPolicy::Normal => 0,
             RawWifiDwPolicy::Disabled => 1,
             RawWifiDwPolicy::Manual => 2,
-        })?;
+        }).ok()?;
     }
     if let Some(value) = control.rx_filter {
-        encoder.uint(12)?;
+        encoder.uint(12).ok()?;
         encoder.uint(match value {
             RawWifiRxFilter::Management => 0,
             RawWifiRxFilter::ManagementAndData => 1,
-        })?;
+        }).ok()?;
     }
     if let Some(value) = control.ap_mode {
-        encoder.uint(13)?;
+        encoder.uint(13).ok()?;
         encoder.uint(match value {
             RawWifiApMode::Disabled => 0,
             RawWifiApMode::Open => 1,
-        })?;
+        }).ok()?;
     }
     if let Some(value) = control.ap_beacon_tu {
-        encoder.uint(14)?;
-        encoder.uint(u64::from(value))?;
+        encoder.uint(14).ok()?;
+        encoder.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = control.raw_sta_mode {
-        encoder.uint(15)?;
+        encoder.uint(15).ok()?;
         encoder.uint(match value {
             RawWifiStaMode::MainStyle => 1,
-        })?;
+        }).ok()?;
     }
     if let Some(value) = control.mac_ack {
-        encoder.uint(16)?;
-        encoder.boolean(value)?;
+        encoder.uint(16).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.action_destination_broadcast {
-        encoder.uint(20)?;
-        encoder.boolean(value)?;
+        encoder.uint(20).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.roc_listen_ms {
-        encoder.uint(25)?;
-        encoder.uint(u64::from(value))?;
+        encoder.uint(25).ok()?;
+        encoder.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = control.roc_loop {
-        encoder.uint(26)?;
-        encoder.boolean(value)?;
+        encoder.uint(26).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.action_dispatcher {
-        encoder.uint(27)?;
-        encoder.boolean(value)?;
+        encoder.uint(27).ok()?;
+        encoder.bool(value).ok()?;
     }
     if let Some(value) = control.nan_capture_ms {
-        encoder.uint(28)?;
-        encoder.uint(u64::from(value))?;
+        encoder.uint(28).ok()?;
+        encoder.uint(u64::from(value)).ok()?;
     }
+    encoder.end().ok()?;
+    encoder.end().ok()?;
     Some(encoder.len())
 }
 
@@ -521,42 +509,42 @@ pub fn encode_raw_wifi_scan_response(
     response: RawWifiScanResponse,
     out: &mut [u8],
 ) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(
-        5 + u64::from(response.configured_sta_auth_mode.is_some())
-            + u64::from(response.configured_sta_ssid_len != 0),
-    )?;
-    e.uint(1)?;
-    e.array(entries.len() as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.begin_list().ok()?;
     for entry in entries {
-        e.map(4)?;
-        e.uint(1)?;
-        e.bytes_value(&entry.ssid[..usize::from(entry.ssid_len)])?;
-        e.uint(2)?;
-        e.bytes_value(&entry.bssid)?;
-        e.uint(3)?;
-        e.uint(u64::from(entry.channel))?;
-        e.uint(4)?;
-        e.int(i64::from(entry.signal_dbm))?;
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.bytes(&entry.ssid[..usize::from(entry.ssid_len)]).ok()?;
+        e.uint(2).ok()?;
+        e.bytes(&entry.bssid).ok()?;
+        e.uint(3).ok()?;
+        e.uint(u64::from(entry.channel)).ok()?;
+        e.uint(4).ok()?;
+        e.int(i64::from(entry.signal_dbm)).ok()?;
+        e.end().ok()?;
     }
-    e.uint(2)?;
-    e.uint(u64::from(response.total_aps))?;
-    e.uint(3)?;
-    e.uint(u64::from(response.direct_dmesh_aps))?;
-    e.uint(4)?;
-    e.uint(u64::from(response.age_ms))?;
-    e.uint(5)?;
-    e.boolean(response.fresh)?;
+    e.end().ok()?;
+    e.uint(2).ok()?;
+    e.uint(u64::from(response.total_aps)).ok()?;
+    e.uint(3).ok()?;
+    e.uint(u64::from(response.direct_dmesh_aps)).ok()?;
+    e.uint(4).ok()?;
+    e.uint(u64::from(response.age_ms)).ok()?;
+    e.uint(5).ok()?;
+    e.bool(response.fresh).ok()?;
     if let Some(auth_mode) = response.configured_sta_auth_mode {
-        e.uint(6)?;
-        e.uint(u64::from(auth_mode))?;
+        e.uint(6).ok()?;
+        e.uint(u64::from(auth_mode)).ok()?;
     }
     if response.configured_sta_ssid_len != 0 {
-        e.uint(7)?;
-        e.text_value(
+        e.uint(7).ok()?;
+        e.bytes(
             &response.configured_sta_ssid[..usize::from(response.configured_sta_ssid_len)],
-        )?;
+        ).ok()?;
     }
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -571,12 +559,12 @@ mod scan_response_tests {
         response.configured_sta_ssid_len = 6;
         let mut wire = [0u8; 128];
         let used = encode_raw_wifi_scan_response(&[], response, &mut wire).unwrap();
-        // CBOR field 7 followed by a six-byte string. The response includes
+        // Field 7 followed by a six-byte string. The response includes
         // no unrelated SSID observations, so this is the sole SSID payload.
         assert!(
             wire[..used]
                 .windows(8)
-                .any(|field| field == b"\x07\x66costin")
+                .any(|field| field == b"\x07\x86costin")
         );
     }
 }
@@ -1173,191 +1161,138 @@ pub fn encode_raw_wifi_snapshot(
     ) {
         return None;
     }
-    let optional = usize::from(snapshot.channel.is_some())
-        + usize::from(snapshot.sta_enabled.is_some())
-        + usize::from(snapshot.sta_associated.is_some())
-        + usize::from(snapshot.sta_bssid.is_some())
-        + usize::from(snapshot.sta_ipv4.is_some())
-        + usize::from(snapshot.promiscuous.is_some())
-        + usize::from(snapshot.dw_capturing.is_some())
-        + usize::from(snapshot.nan_dw_interval.is_some())
-        + usize::from(snapshot.comparator_bssid.is_some())
-        + usize::from(snapshot.nan_active_subscribe_bssid.is_some())
-        + usize::from(snapshot.nan_last_sdf_source.is_some())
-        + usize::from(snapshot.nan_last_sdf_service_id.is_some())
-        + usize::from(snapshot.nan_last_sdf_after_beacon_us.is_some())
-        + usize::from(snapshot.comparator_armed.is_some())
-        + usize::from(snapshot.tx_interface.is_some())
-        + usize::from(snapshot.tx_rate.is_some())
-        + usize::from(snapshot.ap_active.is_some())
-        + usize::from(snapshot.mac_ack.is_some())
-        + usize::from(snapshot.last_tx_error.is_some())
-        + usize::from(snapshot.last_connection_error.is_some())
-        + usize::from(snapshot.sta_mac.is_some())
-        + usize::from(snapshot.ap_mac.is_some())
-        + usize::from(snapshot.action_destination_broadcast.is_some())
-        + usize::from(snapshot.sta_driver_tx.is_some())
-        + usize::from(snapshot.sta_bssid_check_disabled.is_some())
-        + usize::from(snapshot.sta_ampdu_enabled.is_some())
-        + usize::from(snapshot.sta_11b_rates_disabled.is_some())
-        + usize::from(snapshot.sta_raw_rx_enabled.is_some())
-        + usize::from(snapshot.sta_connect_to_associated_ms.is_some())
-        + usize::from(snapshot.sta_last_disconnect_reason.is_some())
-        + usize::from(snapshot.sta_connections.is_some())
-        + usize::from(snapshot.sta_disconnections.is_some())
-        + usize::from(snapshot.sta_last_event_disconnect_reason.is_some())
-        + usize::from(snapshot.sta_diagnostic_log_drops.is_some())
-        + usize::from(snapshot.sta_scan_rssi_threshold_dbm.is_some())
-        + usize::from(snapshot.sta_scan_authmode_threshold.is_some())
-        + usize::from(snapshot.sta_config_channel.is_some())
-        + usize::from(snapshot.sta_config_bssid.is_some())
-        + usize::from(snapshot.sta_config_bssid_set.is_some())
-        + usize::from(snapshot.sta_scan_method.is_some())
-        + usize::from(snapshot.sta_pmf_capable.is_some())
-        + usize::from(snapshot.sta_pmf_required.is_some())
-        + usize::from(snapshot.sta_sae_pwe_method.is_some())
-        + usize::from(snapshot.sta_config_ssid.is_some())
-        + usize::from(snapshot.sta_ap_rssi_dbm.is_some())
-        + usize::from(snapshot.max_tx_power_qdbm.is_some())
-        + usize::from(snapshot.udp6_tx_burst_packets.is_some())
-        + usize::from(snapshot.udp6_tx_submit_calls.is_some())
-        + usize::from(snapshot.udp6_tx_submit_us_total.is_some())
-        + usize::from(snapshot.udp6_tx_submit_us_max.is_some());
-    let mut e = Encoder::new(out);
-    e.map(3)?;
-    e.uint(1)?;
-    e.uint(RAW_WIFI_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(method)?;
-    e.uint(6)?;
-    // Epoch, comparator errors, and monotonic counters are always
-    // present, letting the host calculate deltas without retaining FW state.
-    // 63 always-present scalar counters, including the three distinct active
-    // Publish TX outcomes below.
-    e.map((63 + optional) as u64)?;
-    e.uint(20)?;
-    e.uint(u64::from(snapshot.epoch))?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(RAW_WIFI_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
+    e.uint(6).ok()?;
+    // Snapshot field tags are emitted by category rather than strictly ascending order.
+    e.begin_map().ok()?;
+    e.uint(20).ok()?;
+    e.uint(u64::from(snapshot.epoch)).ok()?;
     if let Some(channel) = snapshot.channel {
-        e.uint(21)?;
-        e.uint(u64::from(channel))?;
+        e.uint(21).ok()?;
+        e.uint(u64::from(channel)).ok()?;
     }
     if let Some(value) = snapshot.sta_enabled {
-        e.uint(128)?;
-        e.boolean(value)?;
+        e.uint(128).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_associated {
-        e.uint(22)?;
-        e.boolean(value)?;
+        e.uint(22).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_bssid {
-        e.uint(129)?;
-        e.bytes_value(&value)?;
+        e.uint(129).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.sta_ipv4 {
-        e.uint(130)?;
-        e.bytes_value(&value)?;
+        e.uint(130).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.promiscuous {
-        e.uint(23)?;
-        e.boolean(value)?;
+        e.uint(23).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.dw_capturing {
-        e.uint(24)?;
-        e.boolean(value)?;
+        e.uint(24).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.nan_dw_interval {
-        e.uint(96)?;
-        e.uint(u64::from(value))?;
+        e.uint(96).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(bssid) = snapshot.comparator_bssid {
-        e.uint(25)?;
-        e.bytes_value(&bssid)?;
+        e.uint(25).ok()?;
+        e.bytes(&bssid).ok()?;
     }
     if let Some(bssid) = snapshot.nan_active_subscribe_bssid {
-        e.uint(115)?;
-        e.bytes_value(&bssid)?;
+        e.uint(115).ok()?;
+        e.bytes(&bssid).ok()?;
     }
     if let Some(value) = snapshot.nan_last_sdf_source {
-        e.uint(116)?;
-        e.bytes_value(&value)?;
+        e.uint(116).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.nan_last_sdf_service_id {
-        e.uint(117)?;
-        e.bytes_value(&value)?;
+        e.uint(117).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.nan_last_sdf_after_beacon_us {
-        e.uint(118)?;
-        e.uint(u64::from(value))?;
+        e.uint(118).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.comparator_armed {
-        e.uint(26)?;
-        e.boolean(value)?;
+        e.uint(26).ok()?;
+        e.bool(value).ok()?;
     }
-    e.uint(27)?;
-    e.uint(u64::from(snapshot.comparator_errors))?;
+    e.uint(27).ok()?;
+    e.uint(u64::from(snapshot.comparator_errors)).ok()?;
     if let Some(value) = snapshot.tx_interface {
-        e.uint(28)?;
-        e.uint(interface_value(value))?;
+        e.uint(28).ok()?;
+        e.uint(interface_value(value)).ok()?;
     }
     if let Some(value) = snapshot.tx_rate {
-        e.uint(29)?;
-        e.uint(rate_value(value))?;
+        e.uint(29).ok()?;
+        e.uint(rate_value(value)).ok()?;
     }
     if let Some(value) = snapshot.ap_active {
-        e.uint(30)?;
-        e.boolean(value)?;
+        e.uint(30).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.mac_ack {
-        e.uint(31)?;
-        e.boolean(value)?;
+        e.uint(31).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.last_tx_error {
-        e.uint(33)?;
-        e.uint(u64::from(value))?;
+        e.uint(33).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.last_connection_error {
-        e.uint(105)?;
-        e.uint(u64::from(value))?;
+        e.uint(105).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.sta_mac {
-        e.uint(35)?;
-        e.bytes_value(&value)?;
+        e.uint(35).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.ap_mac {
-        e.uint(36)?;
-        e.bytes_value(&value)?;
+        e.uint(36).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.action_destination_broadcast {
-        e.uint(37)?;
-        e.boolean(value)?;
+        e.uint(37).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_driver_tx {
-        e.uint(74)?;
-        e.boolean(value)?;
+        e.uint(74).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_bssid_check_disabled {
-        e.uint(78)?;
-        e.boolean(value)?;
+        e.uint(78).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_ampdu_enabled {
-        e.uint(83)?;
-        e.boolean(value)?;
+        e.uint(83).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_11b_rates_disabled {
-        e.uint(84)?;
-        e.boolean(value)?;
+        e.uint(84).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_raw_rx_enabled {
-        e.uint(85)?;
-        e.boolean(value)?;
+        e.uint(85).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = snapshot.sta_connect_to_associated_ms {
-        e.uint(91)?;
-        e.uint(u64::from(value))?;
+        e.uint(91).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.sta_last_disconnect_reason {
-        e.uint(95)?;
-        e.uint(u64::from(value))?;
+        e.uint(95).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     for (tag, value) in [
         (131, snapshot.sta_connections),
@@ -1369,13 +1304,13 @@ pub fn encode_raw_wifi_snapshot(
         (134, snapshot.sta_diagnostic_log_drops),
     ] {
         if let Some(value) = value {
-            e.uint(tag)?;
-            e.uint(u64::from(value))?;
+            e.uint(tag).ok()?;
+            e.uint(u64::from(value)).ok()?;
         }
     }
     if let Some(value) = snapshot.sta_scan_rssi_threshold_dbm {
-        e.uint(135)?;
-        e.int(i64::from(value))?;
+        e.uint(135).ok()?;
+        e.int(i64::from(value)).ok()?;
     }
     for (tag, value) in [
         (136, snapshot.sta_scan_authmode_threshold),
@@ -1384,13 +1319,13 @@ pub fn encode_raw_wifi_snapshot(
         (143, snapshot.sta_sae_pwe_method),
     ] {
         if let Some(value) = value {
-            e.uint(tag)?;
-            e.uint(u64::from(value))?;
+            e.uint(tag).ok()?;
+            e.uint(u64::from(value)).ok()?;
         }
     }
     if let Some(value) = snapshot.sta_config_bssid {
-        e.uint(138)?;
-        e.bytes_value(&value)?;
+        e.uint(138).ok()?;
+        e.bytes(&value).ok()?;
     }
     for (tag, value) in [
         (139, snapshot.sta_config_bssid_set),
@@ -1398,37 +1333,37 @@ pub fn encode_raw_wifi_snapshot(
         (142, snapshot.sta_pmf_required),
     ] {
         if let Some(value) = value {
-            e.uint(tag)?;
-            e.boolean(value)?;
+            e.uint(tag).ok()?;
+            e.bool(value).ok()?;
         }
     }
     if let Some(value) = snapshot.sta_config_ssid {
-        e.uint(144)?;
-        e.bytes_value(&value)?;
+        e.uint(144).ok()?;
+        e.bytes(&value).ok()?;
     }
     if let Some(value) = snapshot.sta_ap_rssi_dbm {
-        e.uint(86)?;
-        e.int(i64::from(value))?;
+        e.uint(86).ok()?;
+        e.int(i64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.max_tx_power_qdbm {
-        e.uint(127)?;
-        e.int(i64::from(value))?;
+        e.uint(127).ok()?;
+        e.int(i64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.udp6_tx_burst_packets {
-        e.uint(87)?;
-        e.uint(u64::from(value))?;
+        e.uint(87).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.udp6_tx_submit_calls {
-        e.uint(88)?;
-        e.uint(u64::from(value))?;
+        e.uint(88).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.udp6_tx_submit_us_total {
-        e.uint(89)?;
-        e.uint(u64::from(value))?;
+        e.uint(89).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     if let Some(value) = snapshot.udp6_tx_submit_us_max {
-        e.uint(90)?;
-        e.uint(u64::from(value))?;
+        e.uint(90).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
     for (key, value) in [
         (40, snapshot.counters.tx_attempted),
@@ -1493,9 +1428,11 @@ pub fn encode_raw_wifi_snapshot(
         (113, snapshot.counters.nan_active_subscribe_sdea_header),
         (114, snapshot.counters.nan_active_subscribe_sdea_info_len),
     ] {
-        e.uint(key)?;
-        e.uint(u64::from(value))?;
+        e.uint(key).ok()?;
+        e.uint(u64::from(value)).ok()?;
     }
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -1518,105 +1455,104 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
         return Err("radio snapshot method");
     }
     let mut decoder = Decoder::new(record.result.ok_or("radio snapshot fields")?);
-    let (major, entries) = decoder.head().ok_or("radio snapshot CBOR")?;
-    if major != 5 || entries == u64::MAX {
-        return Err("radio snapshot envelope");
-    }
+    decoder
+        .begin_tagged_or_map()
+        .map_err(|_| "radio snapshot envelope")?;
     let mut snapshot = RawWifiSnapshot::default();
-    for _ in 0..entries {
-        let key = decoder.uint().ok_or("radio snapshot key")?;
+    while !decoder.at_container_end() {
+        let key = decoder.uint().map_err(|_| "radio snapshot key")?;
         match key {
             20 => {
-                snapshot.epoch = u32::try_from(decoder.uint().ok_or("radio epoch")?)
+                snapshot.epoch = u32::try_from(decoder.uint().map_err(|_| "radio epoch")?)
                     .map_err(|_| "radio epoch")?
             }
             21 => {
                 snapshot.channel = Some(
-                    u8::try_from(decoder.uint().ok_or("radio channel")?)
+                    u8::try_from(decoder.uint().map_err(|_| "radio channel")?)
                         .map_err(|_| "radio channel")?,
                 )
             }
-            128 => snapshot.sta_enabled = Some(decoder.boolean().ok_or("radio STA enabled")?),
+            128 => snapshot.sta_enabled = Some(decoder.bool().map_err(|_| "radio STA enabled")?),
             131 => {
                 snapshot.sta_connections = Some(
-                    u32::try_from(decoder.uint().ok_or("STA connections")?)
+                    u32::try_from(decoder.uint().map_err(|_| "STA connections")?)
                         .map_err(|_| "STA connections")?,
                 )
             }
             132 => {
                 snapshot.sta_disconnections = Some(
-                    u32::try_from(decoder.uint().ok_or("STA disconnections")?)
+                    u32::try_from(decoder.uint().map_err(|_| "STA disconnections")?)
                         .map_err(|_| "STA disconnections")?,
                 )
             }
             133 => {
                 snapshot.sta_last_event_disconnect_reason = Some(
-                    u8::try_from(decoder.uint().ok_or("STA disconnect reason")?)
+                    u8::try_from(decoder.uint().map_err(|_| "STA disconnect reason")?)
                         .map_err(|_| "STA disconnect reason")?,
                 )
             }
             134 => {
                 snapshot.sta_diagnostic_log_drops = Some(
-                    u32::try_from(decoder.uint().ok_or("STA log drops")?)
+                    u32::try_from(decoder.uint().map_err(|_| "STA log drops")?)
                         .map_err(|_| "STA log drops")?,
                 )
             }
             135 => {
                 snapshot.sta_scan_rssi_threshold_dbm = Some(
-                    i8::try_from(decoder.int().ok_or("STA RSSI threshold")?)
+                    i8::try_from(decoder.int().map_err(|_| "STA RSSI threshold")?)
                         .map_err(|_| "STA RSSI threshold")?,
                 )
             }
             136 => {
                 snapshot.sta_scan_authmode_threshold = Some(
-                    u8::try_from(decoder.uint().ok_or("STA auth threshold")?)
+                    u8::try_from(decoder.uint().map_err(|_| "STA auth threshold")?)
                         .map_err(|_| "STA auth threshold")?,
                 )
             }
             137 => {
                 snapshot.sta_config_channel = Some(
-                    u8::try_from(decoder.uint().ok_or("STA configured channel")?)
+                    u8::try_from(decoder.uint().map_err(|_| "STA configured channel")?)
                         .map_err(|_| "STA configured channel")?,
                 )
             }
             138 => {
                 snapshot.sta_config_bssid = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("STA configured BSSID")?,
                 )
             }
             139 => {
-                snapshot.sta_config_bssid_set = Some(decoder.boolean().ok_or("STA BSSID pinned")?)
+                snapshot.sta_config_bssid_set = Some(decoder.bool().map_err(|_| "STA BSSID pinned")?)
             }
             140 => {
                 snapshot.sta_scan_method = Some(
-                    u8::try_from(decoder.uint().ok_or("STA scan method")?)
+                    u8::try_from(decoder.uint().map_err(|_| "STA scan method")?)
                         .map_err(|_| "STA scan method")?,
                 )
             }
-            141 => snapshot.sta_pmf_capable = Some(decoder.boolean().ok_or("STA PMF capable")?),
-            142 => snapshot.sta_pmf_required = Some(decoder.boolean().ok_or("STA PMF required")?),
+            141 => snapshot.sta_pmf_capable = Some(decoder.bool().map_err(|_| "STA PMF capable")?),
+            142 => snapshot.sta_pmf_required = Some(decoder.bool().map_err(|_| "STA PMF required")?),
             143 => {
                 snapshot.sta_sae_pwe_method = Some(
-                    u8::try_from(decoder.uint().ok_or("STA SAE method")?)
+                    u8::try_from(decoder.uint().map_err(|_| "STA SAE method")?)
                         .map_err(|_| "STA SAE method")?,
                 )
             }
             144 => {
                 snapshot.sta_config_ssid = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("STA configured SSID")?,
                 )
             }
-            22 => snapshot.sta_associated = Some(decoder.boolean().ok_or("radio STA")?),
+            22 => snapshot.sta_associated = Some(decoder.bool().map_err(|_| "radio STA")?),
             129 => {
                 snapshot.sta_bssid = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio STA BSSID")?,
                 )
@@ -1624,68 +1560,68 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
             130 => {
                 snapshot.sta_ipv4 = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio STA IPv4")?,
                 )
             }
-            23 => snapshot.promiscuous = Some(decoder.boolean().ok_or("radio promiscuous")?),
-            24 => snapshot.dw_capturing = Some(decoder.boolean().ok_or("radio DW")?),
+            23 => snapshot.promiscuous = Some(decoder.bool().map_err(|_| "radio promiscuous")?),
+            24 => snapshot.dw_capturing = Some(decoder.bool().map_err(|_| "radio DW")?),
             96 => {
                 snapshot.nan_dw_interval = Some(
-                    u8::try_from(decoder.uint().ok_or("radio DW interval")?)
+                    u8::try_from(decoder.uint().map_err(|_| "radio DW interval")?)
                         .map_err(|_| "radio DW interval")?,
                 )
             }
             97 => {
                 snapshot.counters.p2p_probe_requests =
-                    u32::try_from(decoder.uint().ok_or("radio P2P Probe Requests")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio P2P Probe Requests")?)
                         .map_err(|_| "radio P2P Probe Requests")?
             }
             101 => {
                 snapshot.counters.p2p_probe_responses =
-                    u32::try_from(decoder.uint().ok_or("radio P2P Probe Responses")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio P2P Probe Responses")?)
                         .map_err(|_| "radio P2P Probe Responses")?
             }
             98 => {
                 snapshot.counters.p2p_gas_requests =
-                    u32::try_from(decoder.uint().ok_or("radio P2P GAS requests")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio P2P GAS requests")?)
                         .map_err(|_| "radio P2P GAS requests")?
             }
             99 => {
                 snapshot.counters.p2p_gas_responses =
-                    u32::try_from(decoder.uint().ok_or("radio P2P GAS responses")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio P2P GAS responses")?)
                         .map_err(|_| "radio P2P GAS responses")?
             }
             100 => {
                 snapshot.counters.p2p_response_drops =
-                    u32::try_from(decoder.uint().ok_or("radio P2P response drops")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio P2P response drops")?)
                         .map_err(|_| "radio P2P response drops")?
             }
             106 => {
                 snapshot.counters.registered_nan_actions =
-                    u32::try_from(decoder.uint().ok_or("registered NAN actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "registered NAN actions")?)
                         .map_err(|_| "registered NAN actions")?
             }
             107 => {
                 snapshot.counters.registered_now_actions =
-                    u32::try_from(decoder.uint().ok_or("registered NOW actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "registered NOW actions")?)
                         .map_err(|_| "registered NOW actions")?
             }
             108 => {
                 snapshot.counters.registered_p2p_actions =
-                    u32::try_from(decoder.uint().ok_or("registered P2P actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "registered P2P actions")?)
                         .map_err(|_| "registered P2P actions")?
             }
             109 => {
                 snapshot.counters.registered_action_drops =
-                    u32::try_from(decoder.uint().ok_or("registered action drops")?)
+                    u32::try_from(decoder.uint().map_err(|_| "registered action drops")?)
                         .map_err(|_| "registered action drops")?
             }
             25 => {
                 snapshot.comparator_bssid = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio comparator BSSID")?,
                 )
@@ -1693,7 +1629,7 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
             115 => {
                 snapshot.nan_active_subscribe_bssid = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio NAN active Subscribe BSSID")?,
                 )
@@ -1701,7 +1637,7 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
             116 => {
                 snapshot.nan_last_sdf_source = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio NAN SDF source")?,
                 )
@@ -1709,46 +1645,46 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
             117 => {
                 snapshot.nan_last_sdf_service_id = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio NAN SDF service")?,
                 )
             }
             118 => {
                 snapshot.nan_last_sdf_after_beacon_us = Some(
-                    u32::try_from(decoder.uint().ok_or("radio NAN SDF timing")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN SDF timing")?)
                         .map_err(|_| "radio counter")?,
                 );
             }
-            26 => snapshot.comparator_armed = Some(decoder.boolean().ok_or("radio comparator")?),
+            26 => snapshot.comparator_armed = Some(decoder.bool().map_err(|_| "radio comparator")?),
             27 => {
                 snapshot.comparator_errors =
-                    u32::try_from(decoder.uint().ok_or("radio comparator errors")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio comparator errors")?)
                         .map_err(|_| "radio comparator errors")?
             }
             28 => {
                 snapshot.tx_interface =
-                    Some(decode_interface(decoder.uint().ok_or("radio interface")?)?)
+                    Some(decode_interface(decoder.uint().map_err(|_| "radio interface")?)?)
             }
-            29 => snapshot.tx_rate = Some(decode_rate(decoder.uint().ok_or("radio rate")?)?),
-            30 => snapshot.ap_active = Some(decoder.boolean().ok_or("radio AP")?),
-            31 => snapshot.mac_ack = Some(decoder.boolean().ok_or("radio MAC ACK")?),
+            29 => snapshot.tx_rate = Some(decode_rate(decoder.uint().map_err(|_| "radio rate")?)?),
+            30 => snapshot.ap_active = Some(decoder.bool().map_err(|_| "radio AP")?),
+            31 => snapshot.mac_ack = Some(decoder.bool().map_err(|_| "radio MAC ACK")?),
             33 => {
                 snapshot.last_tx_error = Some(
-                    u32::try_from(decoder.uint().ok_or("radio tx error")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx error")?)
                         .map_err(|_| "radio tx error")?,
                 )
             }
             105 => {
                 snapshot.last_connection_error = Some(
-                    u32::try_from(decoder.uint().ok_or("radio service error")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio service error")?)
                         .map_err(|_| "radio service error")?,
                 )
             }
             35 => {
                 snapshot.sta_mac = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio STA MAC")?,
                 )
@@ -1756,182 +1692,182 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
             36 => {
                 snapshot.ap_mac = Some(
                     decoder
-                        .bytes_ref()
+                        .bytes().ok()
                         .and_then(|v| v.try_into().ok())
                         .ok_or("radio AP MAC")?,
                 )
             }
             37 => {
                 snapshot.action_destination_broadcast =
-                    Some(decoder.boolean().ok_or("radio action broadcast")?)
+                    Some(decoder.bool().map_err(|_| "radio action broadcast")?)
             }
-            74 => snapshot.sta_driver_tx = Some(decoder.boolean().ok_or("radio STA egress")?),
+            74 => snapshot.sta_driver_tx = Some(decoder.bool().map_err(|_| "radio STA egress")?),
             78 => {
                 snapshot.sta_bssid_check_disabled =
-                    Some(decoder.boolean().ok_or("radio STA BSSID policy")?)
+                    Some(decoder.bool().map_err(|_| "radio STA BSSID policy")?)
             }
-            83 => snapshot.sta_ampdu_enabled = Some(decoder.boolean().ok_or("radio STA AMPDU")?),
+            83 => snapshot.sta_ampdu_enabled = Some(decoder.bool().map_err(|_| "radio STA AMPDU")?),
             84 => {
                 snapshot.sta_11b_rates_disabled =
-                    Some(decoder.boolean().ok_or("radio STA 11b policy")?)
+                    Some(decoder.bool().map_err(|_| "radio STA 11b policy")?)
             }
-            85 => snapshot.sta_raw_rx_enabled = Some(decoder.boolean().ok_or("radio raw RX")?),
+            85 => snapshot.sta_raw_rx_enabled = Some(decoder.bool().map_err(|_| "radio raw RX")?),
             91 => {
                 snapshot.sta_connect_to_associated_ms = Some(
-                    u32::try_from(decoder.uint().ok_or("radio STA association time")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio STA association time")?)
                         .map_err(|_| "radio STA association time")?,
                 )
             }
             95 => {
                 snapshot.sta_last_disconnect_reason = Some(
-                    u8::try_from(decoder.uint().ok_or("radio STA disconnect reason")?)
+                    u8::try_from(decoder.uint().map_err(|_| "radio STA disconnect reason")?)
                         .map_err(|_| "radio STA disconnect reason")?,
                 )
             }
             86 => {
                 snapshot.sta_ap_rssi_dbm = Some(
-                    i8::try_from(decoder.int().ok_or("radio STA AP RSSI")?)
+                    i8::try_from(decoder.int().map_err(|_| "radio STA AP RSSI")?)
                         .map_err(|_| "radio STA AP RSSI")?,
                 )
             }
             127 => {
                 snapshot.max_tx_power_qdbm = Some(
-                    i8::try_from(decoder.int().ok_or("radio maximum TX power")?)
+                    i8::try_from(decoder.int().map_err(|_| "radio maximum TX power")?)
                         .map_err(|_| "radio maximum TX power")?,
                 )
             }
             87 => {
                 snapshot.udp6_tx_burst_packets = Some(
-                    u8::try_from(decoder.uint().ok_or("radio UDP6 TX burst")?)
+                    u8::try_from(decoder.uint().map_err(|_| "radio UDP6 TX burst")?)
                         .map_err(|_| "radio UDP6 TX burst")?,
                 )
             }
             88 => {
                 snapshot.udp6_tx_submit_calls = Some(
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 TX submits")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 TX submits")?)
                         .map_err(|_| "radio UDP6 TX submits")?,
                 )
             }
             89 => {
                 snapshot.udp6_tx_submit_us_total = Some(
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 TX submit time")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 TX submit time")?)
                         .map_err(|_| "radio UDP6 TX submit time")?,
                 )
             }
             90 => {
                 snapshot.udp6_tx_submit_us_max = Some(
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 TX submit max")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 TX submit max")?)
                         .map_err(|_| "radio UDP6 TX submit max")?,
                 )
             }
             40 => {
                 snapshot.counters.tx_attempted =
-                    u32::try_from(decoder.uint().ok_or("radio tx attempted")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx attempted")?)
                         .map_err(|_| "radio counter")?
             }
             41 => {
                 snapshot.counters.tx_driver_accepted =
-                    u32::try_from(decoder.uint().ok_or("radio tx accepted")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx accepted")?)
                         .map_err(|_| "radio counter")?
             }
             42 => {
                 snapshot.counters.tx_driver_failed =
-                    u32::try_from(decoder.uint().ok_or("radio tx failed")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx failed")?)
                         .map_err(|_| "radio counter")?
             }
             43 => {
                 snapshot.counters.rx_driver_dispatch =
-                    u32::try_from(decoder.uint().ok_or("radio rx dispatch")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio rx dispatch")?)
                         .map_err(|_| "radio counter")?
             }
             44 => {
                 snapshot.counters.rx_parser_accepted =
-                    u32::try_from(decoder.uint().ok_or("radio rx accepted")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio rx accepted")?)
                         .map_err(|_| "radio counter")?
             }
             45 => {
                 snapshot.counters.rx_parser_rejected =
-                    u32::try_from(decoder.uint().ok_or("radio rx rejected")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio rx rejected")?)
                         .map_err(|_| "radio counter")?
             }
             46 => {
                 snapshot.counters.rx_self_echo =
-                    u32::try_from(decoder.uint().ok_or("radio self echo")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio self echo")?)
                         .map_err(|_| "radio counter")?
             }
             47 => {
-                snapshot.counters.rx_dropped = u32::try_from(decoder.uint().ok_or("radio drops")?)
+                snapshot.counters.rx_dropped = u32::try_from(decoder.uint().map_err(|_| "radio drops")?)
                     .map_err(|_| "radio counter")?
             }
             48 => {
                 snapshot.counters.nan_beacons =
-                    u32::try_from(decoder.uint().ok_or("radio NAN beacons")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN beacons")?)
                         .map_err(|_| "radio counter")?
             }
             49 => {
-                snapshot.counters.nan_sdfs = u32::try_from(decoder.uint().ok_or("radio NAN SDF")?)
+                snapshot.counters.nan_sdfs = u32::try_from(decoder.uint().map_err(|_| "radio NAN SDF")?)
                     .map_err(|_| "radio counter")?
             }
             50 => {
                 snapshot.counters.nan_followups =
-                    u32::try_from(decoder.uint().ok_or("radio NAN followup")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN followup")?)
                         .map_err(|_| "radio counter")?
             }
             119 => {
                 snapshot.counters.nan_followup_queued =
-                    u32::try_from(decoder.uint().ok_or("radio NAN followup queued")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN followup queued")?)
                         .map_err(|_| "radio counter")?
             }
             120 => {
                 snapshot.counters.nan_followup_sent =
-                    u32::try_from(decoder.uint().ok_or("radio NAN followup sent")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN followup sent")?)
                         .map_err(|_| "radio counter")?
             }
             121 => {
                 snapshot.counters.nan_followup_dropped =
-                    u32::try_from(decoder.uint().ok_or("radio NAN followup dropped")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN followup dropped")?)
                         .map_err(|_| "radio counter")?
             }
             122 => {
                 snapshot.counters.nan_followup_pending =
-                    u32::try_from(decoder.uint().ok_or("radio NAN followup pending")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN followup pending")?)
                         .map_err(|_| "radio counter")?
             }
             124 => {
                 snapshot.counters.nan_active_publish_attempted =
-                    u32::try_from(decoder.uint().ok_or("radio NAN active Publish attempted")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN active Publish attempted")?)
                         .map_err(|_| "radio counter")?
             }
             125 => {
                 snapshot.counters.nan_active_publish_sent =
-                    u32::try_from(decoder.uint().ok_or("radio NAN active Publish sent")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN active Publish sent")?)
                         .map_err(|_| "radio counter")?
             }
             126 => {
                 snapshot.counters.nan_active_publish_dropped =
-                    u32::try_from(decoder.uint().ok_or("radio NAN active Publish dropped")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN active Publish dropped")?)
                         .map_err(|_| "radio counter")?
             }
             92 => {
                 snapshot.counters.nan_service_info_matched =
-                    u32::try_from(decoder.uint().ok_or("radio NAN Service Info match")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN Service Info match")?)
                         .map_err(|_| "radio counter")?
             }
             110 => {
                 snapshot.counters.nan_active_subscribes =
-                    u32::try_from(decoder.uint().ok_or("radio NAN active Subscribe")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN active Subscribe")?)
                         .map_err(|_| "radio counter")?
             }
             111 => {
                 snapshot.counters.nan_active_subscribe_descriptors =
-                    u32::try_from(decoder.uint().ok_or("radio NAN active Subscribe SDA")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN active Subscribe SDA")?)
                         .map_err(|_| "radio counter")?
             }
             112 => {
                 snapshot.counters.nan_active_subscribe_sdea_misses = u32::try_from(
                     decoder
                         .uint()
-                        .ok_or("radio NAN active Subscribe SDEA miss")?,
+                        .map_err(|_| "radio NAN active Subscribe SDEA miss")?,
                 )
                 .map_err(|_| "radio counter")?
             }
@@ -1939,7 +1875,7 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
                 snapshot.counters.nan_active_subscribe_sdea_header = u32::try_from(
                     decoder
                         .uint()
-                        .ok_or("radio NAN active Subscribe SDEA header")?,
+                        .map_err(|_| "radio NAN active Subscribe SDEA header")?,
                 )
                 .map_err(|_| "radio counter")?
             }
@@ -1947,151 +1883,151 @@ pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &
                 snapshot.counters.nan_active_subscribe_sdea_info_len = u32::try_from(
                     decoder
                         .uint()
-                        .ok_or("radio NAN active Subscribe SDEA info length")?,
+                        .map_err(|_| "radio NAN active Subscribe SDEA info length")?,
                 )
                 .map_err(|_| "radio counter")?
             }
             93 => {
                 snapshot.counters.nan_service_info_enqueued =
-                    u32::try_from(decoder.uint().ok_or("radio NAN Service Info ingress")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN Service Info ingress")?)
                         .map_err(|_| "radio counter")?
             }
             94 => {
                 snapshot.counters.nan_service_info_dropped =
-                    u32::try_from(decoder.uint().ok_or("radio NAN Service Info drop")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN Service Info drop")?)
                         .map_err(|_| "radio counter")?
             }
             123 => {
                 snapshot.counters.nan_service_info_dispatched =
-                    u32::try_from(decoder.uint().ok_or("radio NAN Service Info dispatch")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio NAN Service Info dispatch")?)
                         .map_err(|_| "radio counter")?
             }
             51 => {
                 snapshot.counters.tx_duration_us_total =
-                    u32::try_from(decoder.uint().ok_or("radio tx time")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx time")?)
                         .map_err(|_| "radio counter")?
             }
             52 => {
                 snapshot.counters.tx_duration_us_max =
-                    u32::try_from(decoder.uint().ok_or("radio tx max")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx max")?)
                         .map_err(|_| "radio counter")?
             }
             53 => {
                 snapshot.counters.tx_duration_le_250us =
-                    u32::try_from(decoder.uint().ok_or("radio tx bucket")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx bucket")?)
                         .map_err(|_| "radio counter")?
             }
             54 => {
                 snapshot.counters.tx_duration_le_750us =
-                    u32::try_from(decoder.uint().ok_or("radio tx bucket")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx bucket")?)
                         .map_err(|_| "radio counter")?
             }
             55 => {
                 snapshot.counters.tx_duration_le_2ms =
-                    u32::try_from(decoder.uint().ok_or("radio tx bucket")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx bucket")?)
                         .map_err(|_| "radio counter")?
             }
             56 => {
                 snapshot.counters.tx_duration_gt_2ms =
-                    u32::try_from(decoder.uint().ok_or("radio tx bucket")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio tx bucket")?)
                         .map_err(|_| "radio counter")?
             }
             62 => {
                 snapshot.counters.roc_action_listen_requests =
-                    u32::try_from(decoder.uint().ok_or("radio ROC requests")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC requests")?)
                         .map_err(|_| "radio counter")?
             }
             63 => {
                 snapshot.counters.roc_action_listen_failures =
-                    u32::try_from(decoder.uint().ok_or("radio ROC failures")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC failures")?)
                         .map_err(|_| "radio counter")?
             }
             64 => {
                 snapshot.counters.roc_action_frames =
-                    u32::try_from(decoder.uint().ok_or("radio ROC frames")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC frames")?)
                         .map_err(|_| "radio counter")?
             }
             65 => {
                 snapshot.counters.vendor_beacon_ies =
-                    u32::try_from(decoder.uint().ok_or("radio vendor beacon IEs")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio vendor beacon IEs")?)
                         .map_err(|_| "radio counter")?
             }
             66 => {
                 snapshot.counters.vendor_nan_beacon_ies =
-                    u32::try_from(decoder.uint().ok_or("radio vendor NAN IEs")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio vendor NAN IEs")?)
                         .map_err(|_| "radio counter")?
             }
             67 => {
                 snapshot.counters.vendor_other_ies =
-                    u32::try_from(decoder.uint().ok_or("radio vendor other IEs")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio vendor other IEs")?)
                         .map_err(|_| "radio counter")?
             }
             68 => {
                 snapshot.counters.roc_espnow_actions =
-                    u32::try_from(decoder.uint().ok_or("radio ROC NOW actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC NOW actions")?)
                         .map_err(|_| "radio counter")?
             }
             69 => {
                 snapshot.counters.roc_nan_actions =
-                    u32::try_from(decoder.uint().ok_or("radio ROC NAN actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC NAN actions")?)
                         .map_err(|_| "radio counter")?
             }
             70 => {
                 snapshot.counters.roc_other_actions =
-                    u32::try_from(decoder.uint().ok_or("radio ROC other actions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio ROC other actions")?)
                         .map_err(|_| "radio counter")?
             }
             79 => {
                 snapshot.counters.udp6_rx_frames =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 RX frames")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 RX frames")?)
                         .map_err(|_| "radio counter")?
             }
             80 => {
                 snapshot.counters.udp6_rx_queue_drops =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 RX drops")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 RX drops")?)
                         .map_err(|_| "radio counter")?
             }
             81 => {
                 snapshot.counters.udp6_rx_invalid =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 RX invalid")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 RX invalid")?)
                         .map_err(|_| "radio counter")?
             }
             82 => {
                 snapshot.counters.udp6_udp_delivered =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 delivered")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 delivered")?)
                         .map_err(|_| "radio counter")?
             }
             71 => {
                 snapshot.counters.udp6_ndp_advertisements =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 NDP")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 NDP")?)
                         .map_err(|_| "radio counter")?
             }
             72 => {
                 snapshot.counters.udp6_tx_failures =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 TX failures")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 TX failures")?)
                         .map_err(|_| "radio counter")?
             }
             73 => {
                 snapshot.counters.udp6_last_tx_result =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 TX result")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 TX result")?)
                         .map_err(|_| "radio counter")?
             }
             75 => {
                 snapshot.counters.udp6_raw_tx_completions =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 raw TX completions")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 raw TX completions")?)
                         .map_err(|_| "radio counter")?
             }
             76 => {
                 snapshot.counters.udp6_raw_tx_completion_failures =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 raw TX failures")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 raw TX failures")?)
                         .map_err(|_| "radio counter")?
             }
             77 => {
                 snapshot.counters.udp6_raw_tx_completion_rate =
-                    u32::try_from(decoder.uint().ok_or("radio UDP6 raw TX rate")?)
+                    u32::try_from(decoder.uint().map_err(|_| "radio UDP6 raw TX rate")?)
                         .map_err(|_| "radio counter")?
             }
-            _ => decoder.skip().ok_or("radio snapshot value")?,
+            _ => decoder.skip().map_err(|_| "radio snapshot value")?,
         }
     }
     if !decoder.is_finished() {
@@ -2168,12 +2104,7 @@ fn decode_mac(value: &[u8]) -> Result<[u8; 6], &'static str> {
 }
 
 fn decode_bytes_or_text<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
-    let saved = decoder.position();
-    if let Some(value) = decoder.bytes_ref() {
-        return Some(value);
-    }
-    decoder.set_position(saved);
-    decoder.text_ref()
+    decoder.bytes().ok()
 }
 
 /// Decode the radio-TX handler fields: 1=frame bytes, 2=channel,
@@ -2207,33 +2138,26 @@ pub fn decode_raw_wifi_action_inject(
 
 fn decode_raw_wifi_tx_fields(data: &[u8]) -> Result<RawWifiTxRequest<'_>, &'static str> {
     let mut decoder = Decoder::new(data);
-    let (major, entries) = decoder.head().ok_or("raw wifi CBOR")?;
-    if major != 5 {
-        return Err("raw wifi map");
-    }
+    decoder.begin_tagged_or_map().map_err(|_| "raw wifi map")?;
     let mut frame = None;
     let mut channel = 6u8;
     let mut interface = RawWifiInterface::Auto;
     let mut system_sequence = true;
     let mut rate = RawWifiRate::Auto;
     let mut disable_11b = true;
-    let mut entry = 0;
-    while (entries == u64::MAX && !decoder.consume_break())
-        || (entries != u64::MAX && entry < entries)
-    {
-        entry += 1;
-        let key = decoder.uint().ok_or("raw wifi key")?;
+    while !decoder.at_container_end() {
+        let key = decoder.uint().map_err(|_| "raw wifi key")?;
         match key {
-            1 => frame = Some(decoder.bytes_ref().ok_or("raw wifi frame")?),
+            1 => frame = Some(decoder.bytes().map_err(|_| "raw wifi frame")?),
             2 => {
-                channel = u8::try_from(decoder.uint().ok_or("raw wifi channel")?)
+                channel = u8::try_from(decoder.uint().map_err(|_| "raw wifi channel")?)
                     .map_err(|_| "raw wifi channel")?
             }
-            3 => interface = decode_interface(decoder.uint().ok_or("raw wifi interface")?)?,
-            4 => system_sequence = decoder.boolean().ok_or("raw wifi system sequence")?,
-            5 => rate = decode_rate(decoder.uint().ok_or("raw wifi rate")?)?,
-            6 => disable_11b = decoder.boolean().ok_or("raw wifi disable 11b")?,
-            _ => decoder.skip().ok_or("raw wifi value")?,
+            3 => interface = decode_interface(decoder.uint().map_err(|_| "raw wifi interface")?)?,
+            4 => system_sequence = decoder.bool().map_err(|_| "raw wifi system sequence")?,
+            5 => rate = decode_rate(decoder.uint().map_err(|_| "raw wifi rate")?)?,
+            6 => disable_11b = decoder.bool().map_err(|_| "raw wifi disable 11b")?,
+            _ => decoder.skip().map_err(|_| "raw wifi value")?,
         }
     }
     if !decoder.is_finished() {
@@ -2270,36 +2194,29 @@ fn decode_raw_wifi_lab_inner(
     implied_operation: Option<u64>,
 ) -> Result<RawWifiLabRequest, &'static str> {
     let mut decoder = Decoder::new(data);
-    let (major, entries) = decoder.head().ok_or("raw wifi CBOR")?;
-    if major != 5 {
-        return Err("raw wifi map");
-    }
+    decoder.begin_tagged_or_map().map_err(|_| "raw wifi map")?;
     let mut operation = None;
     let mut control = RawWifiControlRequest::default();
     let mut scan = RawWifiScanRequest::default();
-    let mut entry = 0;
-    while (entries == u64::MAX && !decoder.consume_break())
-        || (entries != u64::MAX && entry < entries)
-    {
-        entry += 1;
-        let key = decoder.uint().ok_or("raw wifi key")?;
+    while !decoder.at_container_end() {
+        let key = decoder.uint().map_err(|_| "raw wifi key")?;
         match key {
-            0 => operation = Some(decoder.uint().ok_or("raw wifi operation")?),
+            0 => operation = Some(decoder.uint().map_err(|_| "raw wifi operation")?),
             2 => {
                 control.channel = Some(
-                    u8::try_from(decoder.uint().ok_or("raw wifi channel")?)
+                    u8::try_from(decoder.uint().map_err(|_| "raw wifi channel")?)
                         .map_err(|_| "raw wifi channel")?,
                 )
             }
             3 => {
                 control.interface = Some(decode_interface(
-                    decoder.uint().ok_or("raw wifi interface")?,
+                    decoder.uint().map_err(|_| "raw wifi interface")?,
                 )?)
             }
-            5 => control.rate = Some(decode_rate(decoder.uint().ok_or("raw wifi rate")?)?),
-            6 => control.disable_11b = Some(decoder.boolean().ok_or("raw wifi disable 11b")?),
+            5 => control.rate = Some(decode_rate(decoder.uint().map_err(|_| "raw wifi rate")?)?),
+            6 => control.disable_11b = Some(decoder.bool().map_err(|_| "raw wifi disable 11b")?),
             7 => {
-                control.sta_state = Some(match decoder.uint().ok_or("raw wifi STA state")? {
+                control.sta_state = Some(match decoder.uint().map_err(|_| "raw wifi STA state")? {
                     0 => RawWifiStaState::Reconnect,
                     1 => RawWifiStaState::DisconnectHold,
                     _ => return Err("raw wifi STA state"),
@@ -2310,10 +2227,10 @@ fn decode_raw_wifi_lab_inner(
                     decode_bytes_or_text(&mut decoder).ok_or("raw wifi comparator BSSID")?;
                 control.comparator_bssid = Some(decode_mac(bssid)?);
             }
-            9 => control.comparator_enabled = Some(decoder.boolean().ok_or("raw wifi comparator")?),
-            10 => control.promiscuous = Some(decoder.boolean().ok_or("raw wifi promiscuous")?),
+            9 => control.comparator_enabled = Some(decoder.bool().map_err(|_| "raw wifi comparator")?),
+            10 => control.promiscuous = Some(decoder.bool().map_err(|_| "raw wifi promiscuous")?),
             11 => {
-                control.dw_policy = Some(match decoder.uint().ok_or("raw wifi DW policy")? {
+                control.dw_policy = Some(match decoder.uint().map_err(|_| "raw wifi DW policy")? {
                     0 => RawWifiDwPolicy::Normal,
                     1 => RawWifiDwPolicy::Disabled,
                     2 => RawWifiDwPolicy::Manual,
@@ -2321,14 +2238,14 @@ fn decode_raw_wifi_lab_inner(
                 })
             }
             12 => {
-                control.rx_filter = Some(match decoder.uint().ok_or("raw wifi RX filter")? {
+                control.rx_filter = Some(match decoder.uint().map_err(|_| "raw wifi RX filter")? {
                     0 => RawWifiRxFilter::Management,
                     1 => RawWifiRxFilter::ManagementAndData,
                     _ => return Err("raw wifi RX filter"),
                 })
             }
             13 => {
-                control.ap_mode = Some(match decoder.uint().ok_or("raw wifi AP mode")? {
+                control.ap_mode = Some(match decoder.uint().map_err(|_| "raw wifi AP mode")? {
                     0 => RawWifiApMode::Disabled,
                     1 => RawWifiApMode::Open,
                     _ => return Err("raw wifi AP mode"),
@@ -2336,41 +2253,41 @@ fn decode_raw_wifi_lab_inner(
             }
             14 => {
                 control.ap_beacon_tu = Some(
-                    u16::try_from(decoder.uint().ok_or("raw wifi AP beacon interval")?)
+                    u16::try_from(decoder.uint().map_err(|_| "raw wifi AP beacon interval")?)
                         .map_err(|_| "raw wifi AP beacon interval")?,
                 )
             }
             15 => {
-                control.raw_sta_mode = Some(match decoder.uint().ok_or("raw wifi STA mode")? {
+                control.raw_sta_mode = Some(match decoder.uint().map_err(|_| "raw wifi STA mode")? {
                     1 => RawWifiStaMode::MainStyle,
                     _ => return Err("raw wifi STA mode"),
                 })
             }
-            16 => control.mac_ack = Some(decoder.boolean().ok_or("raw wifi MAC ACK")?),
+            16 => control.mac_ack = Some(decoder.bool().map_err(|_| "raw wifi MAC ACK")?),
             20 => {
                 control.action_destination_broadcast =
-                    Some(decoder.boolean().ok_or("raw wifi action broadcast")?)
+                    Some(decoder.bool().map_err(|_| "raw wifi action broadcast")?)
             }
             25 => {
                 control.roc_listen_ms = Some(
-                    u16::try_from(decoder.uint().ok_or("raw wifi ROC duration")?)
+                    u16::try_from(decoder.uint().map_err(|_| "raw wifi ROC duration")?)
                         .map_err(|_| "raw wifi ROC duration")?,
                 )
             }
-            26 => control.roc_loop = Some(decoder.boolean().ok_or("raw wifi ROC loop")?),
+            26 => control.roc_loop = Some(decoder.bool().map_err(|_| "raw wifi ROC loop")?),
             27 => {
                 control.action_dispatcher =
-                    Some(decoder.boolean().ok_or("raw wifi action dispatcher")?)
+                    Some(decoder.bool().map_err(|_| "raw wifi action dispatcher")?)
             }
             28 => {
                 control.nan_capture_ms = Some(
-                    u16::try_from(decoder.uint().ok_or("raw wifi NAN capture duration")?)
+                    u16::try_from(decoder.uint().map_err(|_| "raw wifi NAN capture duration")?)
                         .map_err(|_| "raw wifi NAN capture duration")?,
                 )
             }
-            30 => scan.fresh = decoder.boolean().ok_or("raw wifi scan fresh")?,
-            31 => scan.last_results = decoder.boolean().ok_or("raw wifi scan last results")?,
-            _ => decoder.skip().ok_or("raw wifi value")?,
+            30 => scan.fresh = decoder.bool().map_err(|_| "raw wifi scan fresh")?,
+            31 => scan.last_results = decoder.bool().map_err(|_| "raw wifi scan last results")?,
+            _ => decoder.skip().map_err(|_| "raw wifi value")?,
         }
     }
     if !decoder.is_finished() {
@@ -2457,7 +2374,7 @@ pub fn decode_raw_wifi_handler_record(
         },
         Some(Name::Tag(RAW_WIFI_METHOD_SCAN)) => {
             // No fields means the defaults (a cached scan), as for the other fieldless methods.
-            let fields = record.fields.unwrap_or(&[0xa0]);
+            let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
             decode_raw_wifi_lab_inner(fields, Some(RAW_WIFI_OP_SCAN))
         }
         _ => Err("radio command method"),
@@ -2473,14 +2390,14 @@ mod tests {
         let mut out = [0u8; 16];
         let used = encode_raw_wifi_tx_result(1_234, &mut out).unwrap();
         let mut decoder = Decoder::new(&out[..used]);
-        assert_eq!(decoder.uint(), Some(1_234));
+        assert_eq!(decoder.uint().ok(), Some(1_234));
         assert!(decoder.is_finished());
     }
 
     #[test]
     fn espnow_admission_separates_sync_control_and_opaque_quic() {
         let sync = crate::build_now_sync_body([1; 6], [2; 6], 3, 512, 0, &[]).unwrap();
-        let tagged_control = [0xa3, 1, 6, 2, 1, 3, 1];
+        let tagged_control = [op::TAGGED, 1, 6, 2, 1, 3, 1, op::BREAK];
         // Both long- and short-header-like first bytes with the fixed bit set
         // must dispatch QUIC before attempting a CBOR decode. The contents are
         // intentionally not a valid CBOR control record.
@@ -2521,7 +2438,6 @@ mod tests {
         assert_eq!(counters.nan_rx, 1);
         assert_eq!(counters.nan_beacons, 1);
     }
-    use mesh_api::cbor::Encoder;
 
     #[test]
     fn raw_tx_schema_decodes_all_radio_controls() {
@@ -2593,8 +2509,8 @@ mod tests {
     #[test]
     fn radio_control_schema_decodes_prom_off_unassociated_matrix_state() {
         let mut wire = [0; 96];
-        let mut e = Encoder::new(&mut wire);
-        e.map(8).unwrap();
+        let mut e = Encoder::from_slice(&mut wire);
+        e.begin_map().unwrap();
         e.uint(0).unwrap();
         e.uint(RAW_WIFI_OP_CONTROL).unwrap();
         e.uint(2).unwrap();
@@ -2604,14 +2520,15 @@ mod tests {
         e.uint(7).unwrap();
         e.uint(1).unwrap();
         e.uint(8).unwrap();
-        e.bytes_value(&[0x50, 0x6f, 0x9a, 0x01, 0x34, 0x4a])
+        e.bytes(&[0x50, 0x6f, 0x9a, 0x01, 0x34, 0x4a])
             .unwrap();
         e.uint(9).unwrap();
-        e.boolean(true).unwrap();
+        e.bool(true).unwrap();
         e.uint(10).unwrap();
-        e.boolean(false).unwrap();
+        e.bool(false).unwrap();
         e.uint(11).unwrap();
         e.uint(1).unwrap();
+        e.end().unwrap();
         let used = e.len();
         drop(e);
         let RawWifiLabRequest::Control(control) = decode_raw_wifi_lab(&wire[..used]).unwrap()
@@ -2632,7 +2549,7 @@ mod tests {
 
     #[test]
     fn radio_control_schema_decodes_ephemeral_open_ap_mode() {
-        let wire = [0xa2, 0x00, RAW_WIFI_OP_CONTROL as u8, 0x0d, 0x01];
+        let wire = [op::MAP, 0x00, RAW_WIFI_OP_CONTROL as u8, 0x0d, 0x01, op::BREAK];
         let RawWifiLabRequest::Control(control) = decode_raw_wifi_lab(&wire).unwrap() else {
             panic!("control request")
         };
@@ -2641,21 +2558,22 @@ mod tests {
 
     #[test]
     fn radio_control_rejects_an_enabled_comparator_without_a_bssid() {
-        let wire = [0xa2, 0x00, RAW_WIFI_OP_CONTROL as u8, 0x09, 0xf5];
+        let wire = [op::MAP, 0x00, RAW_WIFI_OP_CONTROL as u8, 0x09, op::TRUE, op::BREAK];
         assert_eq!(decode_raw_wifi_lab(&wire), Err("raw wifi comparator BSSID"));
     }
 
     #[test]
     fn radio_control_accepts_the_cli_mac_spelling() {
         let mut wire = [0; 64];
-        let mut e = Encoder::new(&mut wire);
-        e.map(3).unwrap();
+        let mut e = Encoder::from_slice(&mut wire);
+        e.begin_map().unwrap();
         e.uint(0).unwrap();
         e.uint(RAW_WIFI_OP_CONTROL).unwrap();
         e.uint(8).unwrap();
-        e.text_value(b"50:6f:9a:01:34:4a").unwrap();
+        e.bytes(b"50:6f:9a:01:34:4a").unwrap();
         e.uint(9).unwrap();
-        e.boolean(true).unwrap();
+        e.bool(true).unwrap();
+        e.end().unwrap();
         let used = e.len();
         drop(e);
         let RawWifiLabRequest::Control(control) = decode_raw_wifi_lab(&wire[..used]).unwrap()
@@ -2671,11 +2589,11 @@ mod tests {
     #[test]
     fn radio_snapshot_and_reset_need_no_radio_fields() {
         assert_eq!(
-            decode_raw_wifi_lab(&[0xa1, 0x00, RAW_WIFI_OP_SNAPSHOT as u8]),
+            decode_raw_wifi_lab(&[op::MAP, 0x00, RAW_WIFI_OP_SNAPSHOT as u8, op::BREAK]),
             Ok(RawWifiLabRequest::Snapshot)
         );
         assert_eq!(
-            decode_raw_wifi_lab(&[0xa1, 0x00, RAW_WIFI_OP_RESET_COUNTERS as u8]),
+            decode_raw_wifi_lab(&[op::MAP, 0x00, RAW_WIFI_OP_RESET_COUNTERS as u8, op::BREAK]),
             Ok(RawWifiLabRequest::ResetCounters)
         );
     }
@@ -2727,28 +2645,28 @@ mod tests {
         // equivalent to the compact encoder above, otherwise a normal stream
         // call depends on the bearer-side request formatter.
         let snapshot = [
-            0xa3,
+            op::TAGGED,
             1,
             RAW_WIFI_COMPONENT as u8,
             2,
-            0x18,
             RAW_WIFI_METHOD_SNAPSHOT as u8,
             3,
             1,
+            op::BREAK,
         ];
         assert_eq!(
             decode_raw_wifi_handler(&snapshot),
             Ok(RawWifiLabRequest::Snapshot)
         );
         let reset = [
-            0xa3,
+            op::TAGGED,
             1,
             RAW_WIFI_COMPONENT as u8,
             2,
-            0x18,
             RAW_WIFI_METHOD_RESET_COUNTERS as u8,
             3,
             1,
+            op::BREAK,
         ];
         assert_eq!(
             decode_raw_wifi_handler(&reset),
@@ -2813,20 +2731,19 @@ mod tests {
     #[test]
     fn scan_request_keeps_cache_policy_in_the_registered_handler() {
         let packet = [
-            0xa3,
+            op::TAGGED,
             0x01,
             RAW_WIFI_COMPONENT as u8,
             0x02,
-            0x18,
             RAW_WIFI_METHOD_SCAN as u8,
             0x05,
-            0xa2,
-            0x18,
+            op::TAGGED,
             30,
-            0xf5,
-            0x18,
+            op::TRUE,
             31,
-            0xf5,
+            op::TRUE,
+            op::BREAK,
+            op::BREAK,
         ];
         assert_eq!(
             decode_raw_wifi_handler(&packet),
@@ -2910,18 +2827,17 @@ mod tests {
         )
         .unwrap();
         let mut decoder = Decoder::new(&out[..used]);
-        assert_eq!(decoder.head(), Some((5, 3)));
-        assert_eq!(decoder.uint(), Some(1));
-        assert_eq!(decoder.uint(), Some(RAW_WIFI_COMPONENT));
-        assert_eq!(decoder.uint(), Some(2));
-        assert_eq!(decoder.uint(), Some(RAW_WIFI_METHOD_SNAPSHOT));
-        assert_eq!(decoder.uint(), Some(6));
-        let (major, fields) = decoder.head().unwrap();
-        assert_eq!(major, 5);
+        decoder.begin_tagged_or_map().unwrap();
+        assert_eq!(decoder.uint().ok(), Some(1));
+        assert_eq!(decoder.uint().ok(), Some(RAW_WIFI_COMPONENT));
+        assert_eq!(decoder.uint().ok(), Some(2));
+        assert_eq!(decoder.uint().ok(), Some(RAW_WIFI_METHOD_SNAPSHOT));
+        assert_eq!(decoder.uint().ok(), Some(6));
+        decoder.begin_tagged_or_map().unwrap();
         let mut has_promiscuous = false;
         let mut has_tx_attempted = false;
         let mut has_channel = false;
-        for _ in 0..fields {
+        while !decoder.at_container_end() {
             let key = decoder.uint().unwrap();
             match key {
                 21 => {
@@ -2929,14 +2845,16 @@ mod tests {
                     decoder.skip().unwrap();
                 }
                 23 => {
-                    has_promiscuous = decoder.boolean() == Some(false);
+                    has_promiscuous = decoder.bool().ok() == Some(false);
                 }
                 40 => {
-                    has_tx_attempted = decoder.uint() == Some(3);
+                    has_tx_attempted = decoder.uint().ok() == Some(3);
                 }
                 _ => decoder.skip().unwrap(),
             }
         }
+        assert!(decoder.at_container_end());
+        assert!(decoder.is_finished());
         assert!(has_promiscuous && has_tx_attempted);
         assert!(!has_channel);
     }
@@ -3147,8 +3065,8 @@ mod tests {
         ] {
             for with_fields in [false, true] {
                 let mut wire = [0u8; 32];
-                let mut e = Encoder::new(&mut wire);
-                e.map(if with_fields { 4 } else { 3 }).unwrap();
+                let mut e = Encoder::from_slice(&mut wire);
+                e.begin_tagged().unwrap();
                 e.uint(1).unwrap();
                 e.uint(RAW_WIFI_COMPONENT).unwrap();
                 e.uint(2).unwrap();
@@ -3157,21 +3075,24 @@ mod tests {
                 e.uint(7).unwrap();
                 if with_fields {
                     e.uint(5).unwrap();
-                    e.map(0).unwrap();
+                    e.begin_tagged().unwrap();
+                    e.end().unwrap();
                 }
+                e.end().unwrap();
                 let used = e.len();
                 assert_eq!(decode_raw_wifi_handler(&wire[..used]), Ok(expected));
             }
         }
         let mut wire = [0u8; 32];
-        let mut e = Encoder::new(&mut wire);
-        e.map(3).unwrap();
+        let mut e = Encoder::from_slice(&mut wire);
+        e.begin_tagged().unwrap();
         e.uint(1).unwrap();
         e.uint(RAW_WIFI_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(RAW_WIFI_METHOD_SCAN).unwrap();
         e.uint(3).unwrap();
         e.uint(7).unwrap();
+        e.end().unwrap();
         let used = e.len();
         assert!(matches!(
             decode_raw_wifi_handler(&wire[..used]),

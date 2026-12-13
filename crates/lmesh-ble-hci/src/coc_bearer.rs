@@ -1,11 +1,11 @@
-//! Encrypted Linux BLE CoC packet link over [`mesh_api::link::PacketLink`].
+//! Encrypted Linux BLE CoC packet link over [`frpc::link::PacketLink`].
 
 use std::sync::Arc;
 
-use mesh_api::link::{
-    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkTxOutcome, PacketLink, PeerL2Address,
+use frpc::link::{
+    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkSecurity, LinkTxOutcome, PacketLink, PeerAddr,
 };
-use mesh_api::pool::{PacketPool, PoolPacket};
+use frpc::pool::{PacketPool, PoolPacket};
 
 use crate::coc::{COC_PACKET_MAX, CocChannel, DEFAULT_COC_PSM};
 
@@ -13,7 +13,7 @@ use crate::coc::{COC_PACKET_MAX, CocChannel, DEFAULT_COC_PSM};
 ///
 /// This implementation currently owns one channel. It may evolve into one
 /// multi-peer CoC link with dynamically added and removed channels, each
-/// represented by a distinct [`PeerL2Address`].
+/// represented by a distinct [`PeerAddr`].
 pub struct CocBearer {
     channel: Arc<CocChannel>,
     info: LinkInfo,
@@ -43,9 +43,8 @@ impl CocBearer {
                 max_packet_size: COC_PACKET_MAX,
                 prefix_required: 0,
                 suffix_required: 0,
-                requires_packet_encryption: false,
                 // connect() refuses a link that did not negotiate encryption.
-                secure_link: true,
+                security: LinkSecurity::LinkEncrypted,
                 nominal_bitrate_bps: 1_000_000,
                 local_mac: None,
             },
@@ -61,7 +60,7 @@ impl CocBearer {
         std::thread::Builder::new()
             .name("lmesh-ble-coc".to_owned())
             .spawn(move || {
-                let peer = PeerL2Address::new(1).expect("one is a valid CoC peer");
+                let peer = PeerAddr::new(1).expect("one is a valid CoC peer");
                 let mut buf = [0u8; COC_PACKET_MAX];
                 loop {
                     let n = match channel.read_packet(&mut buf) {
@@ -91,7 +90,7 @@ impl<P: PoolPacket> PacketLink<P> for CocBearer {
         &self.info
     }
 
-    fn send_packet(&mut self, _peer: PeerL2Address, packet: P) -> Result<LinkTxOutcome, P> {
+    fn send_packet(&mut self, _peer: PeerAddr, packet: P) -> Result<LinkTxOutcome, P> {
         match self.channel.write_packet(packet.bytes()) {
             Ok(()) => Ok(LinkTxOutcome::Sent),
             Err(_) => Ok(LinkTxOutcome::Failed),

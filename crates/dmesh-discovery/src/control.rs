@@ -6,10 +6,8 @@
 //! operation.  Reliability and ordering are properties of the selected
 //! bearer, not of this schema.
 
-use mesh_api::{
-    cbor::{Decoder, Encoder},
-    envelope::{Name, Record, decode},
-};
+use fval::wire::{Decoder, Encoder, SliceSink};
+use frpc::envelope::{Name, Record, decode};
 
 /// Component for device-local settings and transport lifecycle.  Board modules
 /// receive their own component IDs rather than adding methods here.
@@ -141,29 +139,19 @@ fn decode_transport_config(encoded: &[u8]) -> Option<TransportConfig<'_>> {
 
 fn map_is_empty(encoded: &[u8]) -> bool {
     let mut d = Decoder::new(encoded);
-    matches!(d.head(), Some((5, 0))) && d.is_finished()
+    d.begin_tagged_or_map().is_ok() && d.at_container_end() && d.is_finished()
 }
 
 fn field_bytes<'a>(encoded: &'a [u8], wanted: u64) -> Option<&'a [u8]> {
     let mut d = Decoder::new(encoded);
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
-        return None;
-    }
+    d.begin_tagged_or_map().ok()?;
     let mut result = None;
-    for _ in 0..count {
-        let key = d.uint()?;
+    while !d.at_container_end() {
+        let key = d.uint().ok()?;
         if key == wanted {
-            // `text_ref` consumes the CBOR head before discovering a byte
-            // string, so rewind before trying the binary form. Settings keys
-            // remain text while settings values may now be arbitrary bytes.
-            let saved = d.position();
-            result = Some(d.text_ref().or_else(|| {
-                d.set_position(saved);
-                d.bytes_ref()
-            })?);
+            result = Some(d.bytes().ok()?);
         } else {
-            d.skip()?;
+            d.skip().ok()?;
         }
     }
     d.is_finished()
@@ -173,17 +161,14 @@ fn field_bytes<'a>(encoded: &'a [u8], wanted: u64) -> Option<&'a [u8]> {
 
 fn field_uint(encoded: &[u8], wanted: u64) -> Option<u64> {
     let mut d = Decoder::new(encoded);
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
-        return None;
-    }
+    d.begin_tagged_or_map().ok()?;
     let mut result = None;
-    for _ in 0..count {
-        let key = d.uint()?;
+    while !d.at_container_end() {
+        let key = d.uint().ok()?;
         if key == wanted {
-            result = Some(d.uint()?);
+            result = Some(d.uint().ok()?);
         } else {
-            d.skip()?;
+            d.skip().ok()?;
         }
     }
     d.is_finished().then_some(result?)
@@ -191,55 +176,49 @@ fn field_uint(encoded: &[u8], wanted: u64) -> Option<u64> {
 
 /// Fixed-buffer request encoder shared by device tests and host adapters.
 pub fn encode_request(request: Request<'_>, id: Option<u64>, out: &mut [u8]) -> Option<usize> {
-    let field_count = match request {
-        Request::SettingsSet { .. } => 2,
-        Request::SettingsList => 0,
-        Request::TransportSet { config, .. } => 1 + transport_config_count(config),
-        _ => 1,
-    };
-    let mut e = Encoder::new(out);
-    e.map(if id.is_some() { 4 } else { 3 })?;
-    e.uint(1)?;
-    e.uint(CONTROL_COMPONENT)?;
-    e.uint(2)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(CONTROL_COMPONENT).ok()?;
+    e.uint(2).ok()?;
     e.uint(match request {
         Request::SettingsGet { .. } => SETTINGS_GET,
         Request::SettingsSet { .. } => SETTINGS_SET,
         Request::SettingsList => SETTINGS_LIST,
         Request::TransportSet { .. } => TRANSPORT_SET,
-    })?;
+    })
+    .ok()?;
     if let Some(id) = id {
-        e.uint(3)?;
-        e.uint(id)?;
+        e.uint(3).ok()?;
+        e.uint(id).ok()?;
     }
-    e.uint(5)?;
-    e.map(field_count)?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
     match request {
         Request::SettingsGet { key } => {
-            e.uint(FIELD_KEY)?;
-            e.text_value(key)?;
+            e.uint(FIELD_KEY).ok()?;
+            e.bytes(key).ok()?;
         }
         Request::SettingsSet { key, value } => {
-            e.uint(FIELD_KEY)?;
-            e.text_value(key)?;
-            e.uint(FIELD_VALUE)?;
-            // Settings values are opaque bytes. Text settings retain their
-            // UTF-8 validation in the receiving store, while NVS blobs such
-            // as the control-plane key need no base64 transport workaround.
-            e.bytes_value(value)?;
+            e.uint(FIELD_KEY).ok()?;
+            e.bytes(key).ok()?;
+            e.uint(FIELD_VALUE).ok()?;
+            e.bytes(value).ok()?;
         }
         Request::SettingsList => {}
         Request::TransportSet { kind, config } => {
-            e.uint(FIELD_MODE)?;
-            e.uint(u64::from(crate::transport_profile::mode(Some(kind))))?;
+            e.uint(FIELD_MODE).ok()?;
+            e.uint(u64::from(crate::transport_profile::mode(Some(kind))))
+                .ok()?;
             encode_config(config, &mut e)?;
         }
     }
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
-fn transport_config_count(config: TransportConfig<'_>) -> u64 { crate::transport_profile::field_count(config) }
-fn encode_config(config: TransportConfig<'_>, e: &mut Encoder<'_>) -> Option<()> {
+fn encode_config(config: TransportConfig<'_>, e: &mut Encoder<SliceSink<'_>>) -> Option<()> {
     crate::transport_profile::encode_config_into(config, e)
 }
 
@@ -247,17 +226,20 @@ fn encode_config(config: TransportConfig<'_>, e: &mut Encoder<'_>) -> Option<()>
 mod tests {
     #[test]
     fn transport_bssid_accepts_catalog_text_and_binary() {
+        use fval::wire::op;
         // Tagged request-field maps, matching the generated catalog wire type.
-        let text = b"\xa1\x03\x71aa:BB:02:03:04:05";
-        let binary = b"\xa1\x03\x46\xaa\xbb\x02\x03\x04\x05";
+        let mut text = vec![op::TAGGED, 3, 0x80 | 17];
+        text.extend_from_slice(b"aa:BB:02:03:04:05");
+        text.push(op::BREAK);
+        let binary = [op::TAGGED, 3, 0x86, 0xaa, 0xbb, 2, 3, 4, 5, op::BREAK];
         for encoded in [text.as_slice(), binary.as_slice()] {
             assert_eq!(super::decode_transport_config(encoded).unwrap().bssid,
                 Some([0xaa, 0xbb, 2, 3, 4, 5]));
         }
         assert!(crate::transport_profile::parse_bssid_text(b"aa-bb-02-03-04-05").is_none());
         assert!(crate::transport_profile::parse_bssid_text(b"aa:gg:02:03:04:05").is_none());
-        assert!(super::decode_transport_config(b"\xa1\x03\x45abcde").is_none());
-        assert!(super::decode_transport_config(b"\xa1\x03\x66abcdef").is_none());
+        assert!(super::decode_transport_config(&[op::TAGGED, 3, 0x85, b'a', b'b', b'c', b'd', b'e', op::BREAK]).is_none());
+        assert!(super::decode_transport_config(&[op::TAGGED, 3, 0x87, b'a', b'b', b'c', b'd', b'e', b'f', b'g', op::BREAK]).is_none());
     }
     use super::*;
     #[test]
@@ -309,12 +291,11 @@ mod tests {
             &mut wire,
         )
         .unwrap();
-        // The raw 0x43 bytes header makes this unambiguously a CBOR byte
-        // string, not a text string which would reject the 0xff byte.
+        // The raw 0x83 bytes header carries binary bytes without UTF-8 checks.
         assert!(
             wire[..used]
                 .windows(4)
-                .any(|window| window == [0x43, 0, 0xff, 1])
+                .any(|window| window == [0x83, 0, 0xff, 1])
         );
         assert_eq!(
             decode_request(&wire[..used]),
@@ -363,21 +344,37 @@ mod tests {
         // fields map.  This must decode identically to `encode_request` so
         // the stream handler is not formatter- or bearer-dependent.
         let wire = [
-            0xa3,
+            fval::wire::op::TAGGED,
             1,
             CONTROL_COMPONENT as u8,
             2,
             SETTINGS_LIST as u8,
             3,
             7,
+            fval::wire::op::BREAK,
         ];
         assert_eq!(decode_request(&wire), Some(Request::SettingsList));
     }
 
     #[test]
     fn directed_control_is_not_executed_locally() {
+        use fval::wire::op;
         // {component: 1, method: settings.list, fields: {}, to: "e7"}
-        let wire = [0xa4, 1, 1, 2, 3, 5, 0xa0, 9, 0x62, b'e', b'7'];
+        let wire = [
+            op::TAGGED,
+            1,
+            1,
+            2,
+            3,
+            5,
+            op::TAGGED,
+            op::BREAK,
+            9,
+            0x82,
+            b'e',
+            b'7',
+            op::BREAK,
+        ];
         assert_eq!(decode_request(&wire), None);
     }
 

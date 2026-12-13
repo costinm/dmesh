@@ -16,7 +16,19 @@ cd "$REPO"
 
 cfg="$REPO/.cargo/config.toml"
 hook_src="$REPO/scripts/pre-commit.sh"
-UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
+UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|mesh-cel|fval|frpc|fval-schema|fval-convert|fval-gen|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
+
+resolve_fval() {
+    local dir="${DMESH_FVAL_DIR:-${FVAL_DIR:-}}"
+    if [ -z "$dir" ] && [ -f "$REPO/../fval/crates/fval/Cargo.toml" ]; then
+        dir="$REPO/../fval"
+    fi
+    if [ -n "$dir" ] && [ -f "$dir/crates/fval/Cargo.toml" ]; then
+        (cd "$dir" && pwd -P)
+        return 0
+    fi
+    return 1
+}
 
 resolve_sibling() {
     local dir="${DMESH_SSH_MESH_DIR:-}"
@@ -24,14 +36,14 @@ resolve_sibling() {
         local candidate
         for candidate in "$REPO/../rust/ssh-mesh" "$REPO/../ssh-mesh"; do
             if [ -f "$candidate/crates/ssh-mesh/Cargo.toml" ] \
-                && [ -f "$candidate/crates/mesh-api/Cargo.toml" ]; then
+                && [ -f "$candidate/crates/mesh/Cargo.toml" ]; then
                 dir="$candidate"
                 break
             fi
         done
     fi
     if [ -n "$dir" ] && [ -f "$dir/crates/ssh-mesh/Cargo.toml" ] \
-        && [ -f "$dir/crates/mesh-api/Cargo.toml" ]; then
+        && [ -f "$dir/crates/mesh/Cargo.toml" ]; then
         (cd "$dir" && pwd -P)
         return 0
     fi
@@ -119,21 +131,31 @@ on)
         echo "dev-mode: no ssh-mesh sibling checkout found; set DMESH_SSH_MESH_DIR" >&2
         exit 1
     }
+    fval_dir="$(resolve_fval)" || {
+        echo "dev-mode: no fval sibling checkout found; set DMESH_FVAL_DIR or FVAL_DIR" >&2
+        exit 1
+    }
     remove_block
     mkdir -p "$REPO/.cargo"
     url="${SSH_MESH_GIT_URL:-https://github.com/costinm/ssh-mesh}"
+    fval_url="${FVAL_GIT_URL:-https://github.com/costinm/fval}"
     cat >> "$cfg" <<EOF
 # BEGIN LOCAL DEV OVERRIDE
 [patch."$url"]
 ssh-mesh = { path = "$dir/crates/ssh-mesh" }
 mesh = { path = "$dir/crates/mesh" }
-mesh-api = { path = "$dir/crates/mesh-api" }
-micro-cel = { path = "$dir/crates/cel" }
 quic-base = { path = "$dir/crates/quic-base" }
 quic-mux = { path = "$dir/crates/quic-mux" }
 quic-link = { path = "$dir/crates/quic-link" }
 quic-relay = { path = "$dir/crates/quic-relay" }
 quic-tools = { path = "$dir/crates/quic-tools" }
+
+[patch."$fval_url"]
+fval = { path = "$fval_dir/crates/fval" }
+frpc = { path = "$fval_dir/crates/frpc" }
+fval-schema = { path = "$fval_dir/crates/fval-schema" }
+fval-convert = { path = "$fval_dir/crates/fval-convert" }
+micro-cel = { path = "$fval_dir/crates/cel" }
 # END LOCAL DEV OVERRIDE
 EOF
     hd="$(hooks_dir || true)"
@@ -147,7 +169,7 @@ EOF
             echo "dev-mode: note: leaving the existing hook at $h untouched" >&2
         fi
     fi
-    echo "dev-mode: local dev ON (sibling: $dir)"
+    echo "dev-mode: local dev ON (ssh-mesh: $dir, fval: $fval_dir)"
     ;;
 off)
     remove_block
@@ -168,9 +190,14 @@ status)
         echo "pre-commit hook: not installed"
     fi
     if dir="$(resolve_sibling)"; then
-        echo "sibling: $dir"
+        echo "ssh-mesh sibling: $dir"
     else
-        echo "sibling: none"
+        echo "ssh-mesh sibling: none"
+    fi
+    if fval_dir="$(resolve_fval)"; then
+        echo "fval sibling: $fval_dir"
+    else
+        echo "fval sibling: none"
     fi
     if [ -f "$REPO/Cargo.lock" ] && ! lock_has_dev_artifacts "$REPO/Cargo.lock"; then
         echo "lockfiles: local-dev artifacts in Cargo.lock"

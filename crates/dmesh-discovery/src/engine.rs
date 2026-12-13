@@ -199,7 +199,7 @@ impl Engine {
                 }
             };
         }
-        let Some(record) = mesh_api::envelope::decode(bytes) else {
+        let Some(record) = frpc::envelope::decode(bytes) else {
             return Received::Ignored;
         };
         let reply_id = record.id;
@@ -232,9 +232,9 @@ impl Engine {
         payload: &[u8],
     ) -> Received {
         // A sender that supplies an identity must prove it: the key hash is
-        // its device id and the signature covers the canonical fields. An
+        // its device id and the signature covers the received field bytes. An
         // announce with no key is the compatibility form for older devices.
-        if !announce::verify_identity(announce) {
+        if announce.has_identity() && !announce::verify_identity(payload) {
             return Received::Rejected;
         }
         if announce.device_id() == &self.device_id()[..announce.device_id().len()] {
@@ -277,7 +277,7 @@ impl Engine {
     /// directed-discovery waiter.
     pub fn observe_crawled(&self, via: &[u8], row: &crate::discovery_nodes::Observation<'_>) -> bool {
         let Some(announce)=announce::decode_announce(row.record) else {return false};
-        if !announce.has_identity() || !announce::verify_identity(announce) || via.len()!=8 {return false;}
+        if !announce.has_identity() || !announce::verify_identity(row.record) || via.len()!=8 {return false;}
         if announce.device_id()==&self.device_id()[..announce.device_id().len()] {return false;}
         let key=hex(announce.device_id());
         let mut inventory=self.inventory.write().unwrap_or_else(|e|e.into_inner());

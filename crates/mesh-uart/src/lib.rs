@@ -439,26 +439,22 @@ fn is_discovery_nodes_record(record: &TaggedRecord) -> bool {
 /// - `8`: `rssi` (signed dBm)
 /// - `11`: `via_now` (`true` -> `"now"`, `false` -> `"nan"`)
 fn decode_nan_report_observation(raw: &[u8]) -> Option<Value> {
-    use mesh::mesh_api::cbor::Decoder as ApiDecoder;
-    let mut d = ApiDecoder::new(raw);
-    let (major, count) = d.head()?;
-    if major != 5 {
-        return None;
-    }
+    let mut d = fval::wire::Decoder::new(raw);
+    d.begin_tagged_or_map().ok()?;
     let mut kind: Option<u64> = None;
     let mut peer: Option<[u8; 6]> = None;
     let mut record: Option<Vec<u8>> = None;
     let mut rssi: Option<i64> = None;
     let mut via_now = false;
-    for _ in 0..count {
-        let key = d.uint()?;
+    while !d.at_container_end() {
+        let key = d.uint().ok()?;
         match key {
-            1 => kind = Some(d.uint()?),
-            6 => peer = d.bytes_ref()?.try_into().ok(),
-            7 => record = Some(d.bytes_ref()?.to_vec()),
-            8 => rssi = Some(d.int()?),
-            11 => via_now = d.boolean()?,
-            _ => d.skip()?,
+            1 => kind = Some(d.uint().ok()?),
+            6 => peer = d.bytes().ok()?.try_into().ok(),
+            7 => record = Some(d.bytes().ok()?.to_vec()),
+            8 => rssi = Some(d.int().ok()?),
+            11 => via_now = d.bool().ok()?,
+            _ => d.skip().ok()?,
         }
     }
     let kind = kind?;
@@ -717,7 +713,7 @@ pub async fn serve_seqpacket_connection(
     Ok(())
 }
 
-/// Accept loop for `.sock.cbor` `SOCK_SEQPACKET` listeners backed by [`UartService`].
+/// Accept loop for `.sock.fval` `SOCK_SEQPACKET` listeners backed by [`UartService`].
 pub async fn serve_seqpacket_listener(
     listener: UnixSeqpacketListener,
     handler: Arc<UartService>,
@@ -822,7 +818,7 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let sock_path = dir.path().join("uart.sock.cbor");
+        let sock_path = dir.path().join("uart.sock.fval");
         let listener = UnixSeqpacketListener::bind(&sock_path).unwrap();
         let service = Arc::new(UartService::new(Some(tty_path.clone()), None));
         let server_task = tokio::spawn(serve_seqpacket_listener(listener, service));
@@ -908,19 +904,19 @@ mod tests {
 
                         // Encode a mod_nan Report map `{1:4, 6:<mac>, 7:<record>, 8:-41, 11:true}`.
                         let mut rbuf = [0u8; 128];
-                        let mut enc = mesh::mesh_api::cbor::Encoder::new(&mut rbuf);
-                        enc.map(5).unwrap();
+                        let mut enc = fval::wire::Encoder::from_slice(&mut rbuf);
+                        enc.begin_tagged().unwrap();
                         enc.uint(1).unwrap();
                         enc.uint(4).unwrap();
                         enc.uint(6).unwrap();
-                        enc.bytes_value(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01])
-                            .unwrap();
+                        enc.bytes(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01]).unwrap();
                         enc.uint(7).unwrap();
-                        enc.bytes_value(&[0xde, 0xad, 0xbe, 0xef]).unwrap();
+                        enc.bytes(&[0xde, 0xad, 0xbe, 0xef]).unwrap();
                         enc.uint(8).unwrap();
                         enc.int(-41).unwrap();
                         enc.uint(11).unwrap();
-                        enc.boolean(true).unwrap();
+                        enc.bool(true).unwrap();
+                        enc.end().unwrap();
                         let rlen = enc.len();
                         master
                             .write_all(&uart_codec::encode_port_record(
@@ -937,7 +933,7 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let sock_path = dir.path().join("uart.sock.cbor");
+        let sock_path = dir.path().join("uart.sock.fval");
         let listener = UnixSeqpacketListener::bind(&sock_path).unwrap();
         let service = Arc::new(UartService::new(None, None));
         let server_task = tokio::spawn(serve_seqpacket_listener(listener, service));

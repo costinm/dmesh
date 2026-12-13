@@ -58,18 +58,13 @@ pub enum NowClass {
     Discovery,
 }
 
-/// Classify a NOW action payload by its first bytes, as the firmware does: the QUIC
-/// fixed bit is the fast path, except for the NOW-sync header that shares it.
-/// Nothing is decoded here: a payload is the bearer's (QUIC), the NAN engine's
-/// (sync) or the discovery observer's.
+/// Classify a NOW action payload by delegating to the portable ESP-NOW classifier.
 pub fn classify_now_payload(payload: &[u8]) -> NowClass {
-    const QUIC_FIXED_BIT: u8 = 0x40;
-    if payload.first() == Some(&QUIC_FIXED_BIT) && crate::parse_now_sync_body(payload).is_some() {
-        NowClass::Sync
-    } else if payload.first().is_some_and(|first| first & QUIC_FIXED_BIT != 0) {
-        NowClass::Quic
-    } else {
-        NowClass::Discovery
+    match crate::raw_wifi::classify_espnow_payload(payload) {
+        crate::raw_wifi::EspNowPayloadClass::NowSync => NowClass::Sync,
+        crate::raw_wifi::EspNowPayloadClass::QuicDatagram => NowClass::Quic,
+        crate::raw_wifi::EspNowPayloadClass::TaggedControl
+        | crate::raw_wifi::EspNowPayloadClass::Unrecognized => NowClass::Discovery,
     }
 }
 
@@ -1593,8 +1588,16 @@ mod tests {
     fn now_payloads_split_into_sync_quic_and_discovery() {
         // QUIC fixed bit set: an opaque datagram.
         assert_eq!(classify_now_payload(&[0x41, 1, 2, 3]), NowClass::Quic);
-        // A discovery payload has the fixed bit clear; rawnan does not decode it.
-        assert_eq!(classify_now_payload(&[0xa1, 0x01, 0x02]), NowClass::Discovery);
+        // Short QUIC v1 Retry-like long header (< 23 bytes, invalid FVAL) stays QUIC.
+        assert_eq!(
+            classify_now_payload(&[0xf0, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0xaa]),
+            NowClass::Quic
+        );
+        // A discovery payload starts with valid fval TAGGED/MAP.
+        assert_eq!(
+            classify_now_payload(&[fval::wire::op::TAGGED, 0x01, 0x02, fval::wire::op::BREAK]),
+            NowClass::Discovery
+        );
         assert_eq!(classify_now_payload(&[]), NowClass::Discovery);
     }
 

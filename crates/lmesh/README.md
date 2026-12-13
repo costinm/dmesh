@@ -75,7 +75,7 @@ the Linux `lmesh` daemon owns the Wi-Fi bearer and raw-NAN monitor. The
 longer provides a second daemon.
 
 Local service requests use tagged CBOR with numeric IDs from the
-[root API](../../API.md) over the UDS `/run/mesh/lmesh/mesh.sock.cbor`. lmesh
+[root API](../../API.md) over the UDS `/run/mesh/lmesh/mesh.sock.fval`. lmesh
 does not serve HTTP; an ssh-mesh forwarder to the UDS (planned) provides the
 HTTP/JSON edge, authentication and certificates.
 

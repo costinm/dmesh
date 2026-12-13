@@ -1,10 +1,8 @@
 //! Private node control provisioning record carried only by a verified local bearer.
 //! A public NAN invitation opens a short window but never carries credentials.
 
-use mesh_api::{
-    cbor::{Decoder, Encoder},
-    envelope::{self as tagged, Name, Record},
-};
+use fval::wire::{Decoder, Encoder};
+use frpc::envelope::{self as tagged, Name, Record};
 
 pub const COMPONENT: u64 = 210;
 pub const INSTALL: u64 = 1;
@@ -21,22 +19,24 @@ pub fn encode_install(id: u64, install: Install<'_>, out: &mut [u8]) -> Option<u
     if !valid_install(install) {
         return None;
     }
-    let mut e = Encoder::new(out);
-    e.map(4)?;
-    e.uint(1)?;
-    e.uint(COMPONENT)?;
-    e.uint(2)?;
-    e.uint(INSTALL)?;
-    e.uint(3)?;
-    e.uint(id)?;
-    e.uint(5)?;
-    e.map(3)?;
-    e.uint(1)?;
-    e.text_value(install.name.as_bytes())?;
-    e.uint(2)?;
-    e.bytes_value(install.root_public_key)?;
-    e.uint(3)?;
-    e.bytes_value(install.secret)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(INSTALL).ok()?;
+    e.uint(3).ok()?;
+    e.uint(id).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.bytes(install.name.as_bytes()).ok()?;
+    e.uint(2).ok()?;
+    e.bytes(install.root_public_key).ok()?;
+    e.uint(3).ok()?;
+    e.bytes(install.secret).ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -53,20 +53,19 @@ pub fn decode_install(record: Record<'_>) -> Option<Install<'_>> {
         return None;
     }
     let mut d = Decoder::new(record.fields?);
-    let (major, count) = d.head()?;
-    if major != 5 || count != 3 {
-        return None;
-    }
+    d.begin_tagged_or_map().ok()?;
     let (mut name, mut root, mut secret) = (None, None, None);
-    for _ in 0..count {
-        match d.uint()? {
-            1 if name.is_none() => name = Some(core::str::from_utf8(d.text_ref()?).ok()?),
-            2 if root.is_none() => root = Some(d.bytes_ref()?),
-            3 if secret.is_none() => secret = Some(d.bytes_ref()?),
+    let mut count = 0u8;
+    while !d.at_container_end() {
+        count += 1;
+        match d.uint().ok()? {
+            1 if name.is_none() => name = Some(core::str::from_utf8(d.bytes().ok()?).ok()?),
+            2 if root.is_none() => root = Some(d.bytes().ok()?),
+            3 if secret.is_none() => secret = Some(d.bytes().ok()?),
             _ => return None,
         }
     }
-    if !d.is_finished() {
+    if count != 3 || !d.is_finished() {
         return None;
     }
     let install = Install {

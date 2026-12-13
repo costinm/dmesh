@@ -463,11 +463,11 @@ mod tests {
         let source = [1, 1, 1, 1, 1, 1];
         let target = [2, 2, 2, 2, 2, 2];
         let tagged = [
-            0xa4, 1, 4, 2, 8, 9, 0x46, 2, 2, 2, 2, 2, 2, 10, 0x42, 0, 0xff,
+            0xf4, 1, 4, 2, 8, 9, 0x86, 2, 2, 2, 2, 2, 2, 10, 0x82, 0, 0xff, 0xff,
         ];
         let data = build_nan_followup("command_cbor", &source, &target, &tagged).unwrap();
         let parsed = parse_nan_followup(&data).unwrap();
         assert_eq!(parsed["msg_type"], "command_cbor");
-        assert_eq!(parsed["payload"], "a40104020809460202020202020a4200ff");
+        assert_eq!(parsed["payload"], "f40104020809860202020202020a8200ffff");
     }
 }

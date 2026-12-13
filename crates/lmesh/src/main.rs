@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
-use mesh_api::link::{LinkName, PeerL2Address};
-use mesh_api::pool::{DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD};
-use quic_base::XipLazyPool;
+use frpc::link::{LinkName, PeerAddr};
+use frpc::pool::{DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD};
+use quic_base::LazyPool;
 use quic_link::{AssocConfig, ConnectionId, LinkId, LinkProfile, TokioAssocDriver};
 use quic_mux::{TokioMux, TokioMuxConfig};
 
@@ -33,7 +33,7 @@ async fn run() -> Result<()> {
 
     // The raw Wi-Fi bearer (open AP + monitor, NOW and NAN) is `rawnan`'s; it is
     // started from the configured WLAN once the service runs.
-    let (mut espnow, radio, observer, wlan_configured) = radio::create::<XipLazyPool>();
+    let (mut espnow, radio, observer, wlan_configured) = radio::create::<LazyPool>();
     let now_peer = espnow.target_peer();
     let mut now_driver = TokioAssocDriver::new(AssocConfig::default(), 64);
     let now_profile =
@@ -41,7 +41,7 @@ async fn run() -> Result<()> {
     now_driver
         .add_link_with(
             LinkId(1),
-            PeerL2Address::new(1).expect("non-zero peer"),
+            PeerAddr::new(1).expect("non-zero peer"),
             now_profile,
             |pool, ingress| {
                 espnow.attach(pool, ingress);
@@ -71,7 +71,7 @@ async fn run() -> Result<()> {
         ble_driver
             .add_link_with(
                 LinkId(1),
-                PeerL2Address::new(1).expect("non-zero peer"),
+                PeerAddr::new(1).expect("non-zero peer"),
                 ble_profile,
                 |pool, ingress| {
                     coc.attach(pool, ingress);
@@ -106,7 +106,7 @@ async fn run() -> Result<()> {
             LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, peer_cid).with_encryption(false);
         uart_driver.add_link_with(
             LinkId(1),
-            PeerL2Address::new(1).expect("non-zero peer"),
+            PeerAddr::new(1).expect("non-zero peer"),
             uart_profile,
             |pool, ingress| {
                 uart.attach(pool, DEFAULT_HEADROOM, ingress)?;

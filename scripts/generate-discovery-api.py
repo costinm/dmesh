@@ -2,7 +2,7 @@
 """Regenerate the discovery family without regenerating unrelated platform APIs.
 
 The full harness currently references the retired firmware abi/API.md transport
-source. This subset generator consumes the same root API.md and mesh-api-gen;
+source. This subset generator consumes the same root API.md and fval-gen;
 it preserves other families until that separate transport migration is resolved.
 """
 import json
@@ -27,13 +27,29 @@ source = (root / 'API.md').read_text()
 source = '# `discovery` API (6)' + source.split('# `discovery` API (6)', 1)[1].split('# `telemetry` API (7)', 1)[0]
 generator = os.environ.get('DMESH_API_GEN')
 if not generator:
-    candidate = Path(os.environ.get('DMESH_SSH_MESH_DIR', '/ws/rust/ssh-mesh')) / 'target/x86_64-unknown-linux-musl/debug/mesh-api-gen'
-    if candidate.is_file():
-        generator = str(candidate)
+    fval_root = Path(os.environ.get('DMESH_FVAL_DIR') or os.environ.get('FVAL_DIR') or (root.parent / 'fval'))
+    for rel in ('target/release/fval-gen', 'target/debug/fval-gen'):
+        candidate = fval_root / rel
+        if candidate.is_file():
+            generator = str(candidate)
+            break
+if not generator:
+    generator = shutil.which('fval-gen')
+if not generator:
+    ssh_mesh_root = Path(os.environ.get('DMESH_SSH_MESH_DIR', '/ws/rust/ssh-mesh'))
+    for rel in (
+        'target/x86_64-unknown-linux-musl/release/fval-gen',
+        'target/x86_64-unknown-linux-musl/debug/fval-gen',
+        'target/x86_64-unknown-linux-musl/debug/mesh-api-gen',
+    ):
+        candidate = ssh_mesh_root / rel
+        if candidate.is_file():
+            generator = str(candidate)
+            break
 if not generator:
     generator = shutil.which('mesh-api-gen')
 if not generator:
-    raise SystemExit('mesh-api-gen is required; source env.sh or set DMESH_API_GEN')
+    raise SystemExit('fval-gen is required; source env.sh or set DMESH_API_GEN')
 (root / 'target').mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=root / 'target', prefix='discovery-api-') as temp:
     directory = Path(temp)
@@ -50,8 +66,8 @@ with tempfile.TemporaryDirectory(dir=root / 'target', prefix='discovery-api-') a
             if old['name'] in by_name:
                 old.update(by_name[old['name']])
         output(path, json.dumps(catalog, indent=2) + '\n')
-    cbor_args = [generator, '--api', str(directory / 'API.md'),
-                 '--out-api-cbor-dir', str(root / 'android/app-dmesh/src/main/assets/schemas')]
+    fval_args = [generator, '--api', str(directory / 'API.md'),
+                 '--out-schema-fval-dir', str(root / 'android/app-dmesh/src/main/assets/schemas')]
     if check:
-        cbor_args.insert(1, '--check')
-    subprocess.run(cbor_args, check=True)
+        fval_args.insert(1, '--check')
+    subprocess.run(fval_args, check=True)

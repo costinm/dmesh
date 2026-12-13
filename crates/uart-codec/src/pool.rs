@@ -1,7 +1,7 @@
 //! Pool-backed PPP decoding shared by host and firmware UART adapters.
 
 use alloc::vec::Vec;
-use mesh_api::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
+use frpc::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
 
 use crate::{
     PACKET_MARKER, WAKE_MARKER,
@@ -22,7 +22,7 @@ pub enum PooledFrame<P> {
 }
 
 /// Incremental PPP decoder which writes marked packets directly into the
-/// shared `mesh-api` packet pool. Unmarked records are retained separately for
+/// shared `frpc` packet pool. Unmarked records are retained separately for
 /// boot/crash or application-specific sideband handling.
 pub struct PooledDecoder<P: PacketPool> {
     pool: P,
@@ -215,8 +215,8 @@ mod tests {
     use super::*;
     use crate::codec::encode_payload;
 
-    static POOL: mesh_api::pool::StaticPacketPool<1, 128> =
-        mesh_api::pool::StaticPacketPool::with_geometry(0, 128);
+    static POOL: frpc::pool::StaticPool<1, 128> =
+        frpc::pool::StaticPool::with_geometry(0, 128);
 
     #[test]
     fn exact_wake_marker_is_not_admitted_as_quic() {

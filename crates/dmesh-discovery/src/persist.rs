@@ -33,7 +33,11 @@ pub fn record_of(device: &Device) -> Option<DeviceRecord> {
     if !device.authenticated {
         return None;
     }
-    DeviceRecord::from_announce(device.announce.as_ref()?, stable_mac(device))
+    DeviceRecord::from_announce(
+        device.announce.as_ref()?,
+        device.record.as_deref()?,
+        stable_mac(device),
+    )
 }
 
 /// Merge every authenticated device into `store`. Returns how many files were written.
@@ -63,12 +67,15 @@ mod tests {
         announce.set_device_name("light1");
         announce.device_class = class;
         identity.sign(&mut announce).unwrap();
+        let mut wire = [0u8; 384];
+        let used = announce::encode(announce, &mut wire).unwrap();
         let mut observation = DiscoveryObservation::new(10, OBSERVATION_ALL_FIELDS);
         observation.observe(11, DiscoveryPacketKind::ActivePublish, peer, None, None, None, b"a");
         Device {
             id: "d".into(),
             announce: Some(announce),
-            record: None, crawled_via: BTreeMap::new(),
+            record: Some(wire[..used].to_vec()),
+            crawled_via: BTreeMap::new(),
             facts: None,
             authenticated,
             first_seen_ms: 1,

@@ -1,6 +1,6 @@
 //! DMesh transport profile: the desired bearer state shared by firmware, Android and host (`TransportProfile`), its tagged-CBOR
 //! field codec (wire tags in `docs/transport-cbor.md`, frozen), the mode rules. Hardware state and protocol policy belong to owners.
-pub use mesh_api::cbor;
+use fval::wire::{Decoder, Encoder};
 mod codec;
 pub use codec::*;
 pub mod store;
@@ -42,9 +42,8 @@ fn valid_power(v: i32) -> Option<()> { (-40..=30).contains(&v).then_some(()) }
 fn valid_sf(v: u8) -> Option<()> { (v == 0 || (5..=12).contains(&v)).then_some(()) }
 fn valid_cr(v: u8) -> Option<()> { (v == 0 || (5..=8).contains(&v)).then_some(()) }
 
-fn read_bytes<'a>(d: &mut cbor::Decoder<'a>) -> Option<&'a [u8]> {
-    let saved = d.position();
-    d.text_ref().or_else(|| { d.set_position(saved); d.bytes_ref() })
+fn read_bytes<'a>(d: &mut Decoder<'a>) -> Option<&'a [u8]> {
+    d.bytes().ok()
 }
 pub fn parse_bssid_text(text: &[u8]) -> Option<[u8; 6]> {
     if text.len() != 17 { return None; }
@@ -56,11 +55,10 @@ pub fn parse_bssid_text(text: &[u8]) -> Option<[u8; 6]> {
     }
     Some(mac)
 }
-fn read_mac(d: &mut cbor::Decoder<'_>) -> Option<[u8; 6]> {
-    let saved = d.position();
-    if let Some(bytes) = d.bytes_ref() { return bytes.try_into().ok(); }
-    d.set_position(saved);
-    parse_bssid_text(d.text_ref()?)
+fn read_mac(d: &mut Decoder<'_>) -> Option<[u8; 6]> {
+    let raw = d.bytes().ok()?;
+    if raw.len() == 6 { return raw.try_into().ok(); }
+    parse_bssid_text(raw)
 }
 
 /// A partial desired-state request. Decoding does not mutate a profile or
@@ -75,19 +73,20 @@ pub enum RequestEffect { Applied, LeaseRenewed }
 
 pub fn decode_request(input: &[u8]) -> Option<TransportRequest<'_>> {
     let config = decode_config(input)?;
-    let mut d = cbor::Decoder::new(input);
-    let (_, count) = d.head()?;
+    let mut d = Decoder::new(input);
+    d.begin_tagged_or_map().ok()?;
     let mut mode = None;
-    for _ in 0..count {
-        if d.uint()? == 1 { mode = Some(transport_kind(d.uint()?)?); } else { d.skip()?; }
+    while !d.at_container_end() {
+        if d.uint().ok()? == 1 { mode = Some(transport_kind(d.uint().ok()?)?); } else { d.skip().ok()?; }
     }
     Some(TransportRequest { mode, config })
 }
 pub fn encode_request(request: TransportRequest<'_>, out: &mut [u8]) -> Option<usize> {
-    let mut e = cbor::Encoder::new(out);
-    e.map(field_count(request.config) + u64::from(request.mode.is_some()))?;
-    if let Some(kind) = request.mode { e.uint(1)?; e.uint(u64::from(mode(Some(kind))))?; }
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    if let Some(kind) = request.mode { e.uint(1).ok()?; e.uint(u64::from(mode(Some(kind)))).ok()?; }
     encode_config_into(request.config, &mut e)?;
+    e.end().ok()?;
     Some(e.len())
 }
 /// Common request semantics. Products validate routing/wake metadata before
@@ -313,7 +312,8 @@ mod tests {
     use super::*;
     #[test]
     fn decoding_keeps_partial_fields_and_metadata() {
-        let request = decode_request(&[0xa2, 0x18, 27, 0x63, b'w', b'l', b'0', 0x18, 28, 1]).unwrap();
+        use fval::wire::op;
+        let request = decode_request(&[op::TAGGED, 27, 0x83, b'w', b'l', b'0', 28, 1, op::BREAK]).unwrap();
         assert_eq!(request.mode, None); assert_eq!(request.config.iface, Some(&b"wl0"[..]));
         assert_eq!(request.config.uart_mode, Some(1));
     }
@@ -347,7 +347,12 @@ mod tests {
     }
     #[test]
     fn explicit_uart_fields_win_in_either_map_order() {
-        for wire in [&[0xa3, 18, 9, 0x18, 28, 1, 0x18, 29, 0x19, 0x25, 0x80][..], &[0xa3, 0x18, 29, 0x19, 0x25, 0x80, 0x18, 28, 1, 18, 9]] {
+        use fval::wire::op;
+        // 9600 = 0x2580 -> 0xe1 0x80 0x25 (LE u16). Note out-of-order integer keys use MAP (0xF3).
+        for wire in [
+            &[op::TAGGED, 18, 9, 28, 1, 29, 0xe1, 0x80, 0x25, op::BREAK][..],
+            &[op::MAP, 29, 0xe1, 0x80, 0x25, 28, 1, 18, 9, op::BREAK],
+        ] {
             let request = decode_request(wire).unwrap(); let mut p = TransportProfile::new();
             apply_request(request, &mut p).unwrap(); assert_eq!((p.uart, p.uart_mode, p.uart_baud), (9, 1, 9600));
         }
@@ -359,11 +364,22 @@ mod tests {
             ap_ssid: Some(b"guest"), ap_passphrase: Some(b"guestpass"),
             uart_mode: Some(1), uart_port: Some(3), radio_mode: Some(2), radio_tx_power: Some(-10), ..Default::default() }, &mut p).unwrap();
         let mut wire = [0;768]; let len = encode_request(TransportRequest { mode: Some(TransportKind::Sta), config: p.config().unwrap() }, &mut wire).unwrap();
+        let decoded = decode_request(&wire[..len]).unwrap();
+        assert_eq!(decoded.mode, Some(TransportKind::Sta));
+        assert_eq!(decoded.config.ssid, Some(&b"mesh"[..]));
+        assert_eq!(decoded.config.radio_tx_power, Some(-10));
+        assert!(fval::wire::Decoder::new(&wire[..len]).validate_value().is_ok());
         assert_eq!(&wire[..len], include_bytes!("../../tests/data/transport-profile.cbor"));
     }
     #[test]
     fn malformed_fields_are_rejected_before_mutation() {
-        for wire in [&[0xa1, 18, 0x19, 1, 1][..], &[0xa2, 18, 1, 18, 9], &[0xa1, 28, 3], &[0xa1, 2, 0x65, b'a']] { assert!(decode_request(wire).is_none()); }
+        use fval::wire::op;
+        for wire in [
+            &[op::TAGGED, 18, 0xe1, 1, 1, op::BREAK][..],
+            &[op::MAP, 18, 1, 18, 9, op::BREAK],
+            &[op::TAGGED, 28, 3, op::BREAK],
+            &[op::TAGGED, 2, 0x80 | 65, op::BREAK],
+        ] { assert!(decode_request(wire).is_none()); }
         let mut p = TransportProfile::new(); let before = p;
         assert!(apply_config(TransportConfig { ssid: Some(&[b'x'; 34]), ..Default::default() }, &mut p).is_none()); assert_eq!(p, before);
     }

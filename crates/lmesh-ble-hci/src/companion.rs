@@ -7,7 +7,7 @@ use std::time::Duration;
 use dmesh_discovery::controller::{self, ControllerLink, PairRequest};
 use dmesh_discovery::device_record::DeviceStore;
 use quic_link::{
-    AssocConfig, ConnectionId, LinkId, LinkProfile, PeerL2Address, TokioAssocDriver,
+    AssocConfig, ConnectionId, LinkId, LinkProfile, PeerAddr, TokioAssocDriver,
 };
 use quic_mux::{TokioMux, TokioMuxConfig};
 
@@ -66,7 +66,7 @@ impl BleCompanion {
         let profile = LinkProfile::udp_datagram(1, COC_PACKET_MAX, peer_cid);
         let _ = driver.add_link_with(
             LinkId(1),
-            PeerL2Address::new(1).ok_or("peer address")?,
+            PeerAddr::new(1).ok_or("peer address")?,
             profile,
             |pool, ingress| {
                 bearer.attach(pool, ingress);

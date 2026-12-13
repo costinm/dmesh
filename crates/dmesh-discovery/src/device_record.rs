@@ -220,9 +220,10 @@ impl DeviceRecord {
     /// the caller correlated to the announce (an announce does not carry one). Everything dynamic in
     /// the announce (uptime, endpoints, NAN visibility) is left out; it stays in RAM. `None` when the
     /// announce has no valid signed identity: an unproven node gets no record.
-    pub fn from_announce(announce: &crate::announce::Announce, mac: Option<[u8; 6]>) -> Option<Self> {
+    pub fn from_announce(announce: &crate::announce::Announce, packet: &[u8], mac: Option<[u8; 6]>) -> Option<Self> {
         if !announce.has_identity()
-            || !crate::announce::verify_identity(*announce)
+            || crate::announce::decode_announce(packet).as_ref() != Some(announce)
+            || !crate::announce::verify_identity(packet)
             || announce.public_key().len() != 33
         {
             return None;
@@ -603,8 +604,8 @@ impl DeviceStore {
 
     /// Record what a signed announce says about its sender (see [`DeviceRecord::from_announce`]);
     /// `Ok(false)` when the announce proves no identity or nothing changed.
-    pub fn observe_announce(&self, announce: &crate::announce::Announce, mac: Option<[u8; 6]>) -> Result<bool, String> {
-        match DeviceRecord::from_announce(announce, mac) {
+    pub fn observe_announce(&self, announce: &crate::announce::Announce, packet: &[u8], mac: Option<[u8; 6]>) -> Result<bool, String> {
+        match DeviceRecord::from_announce(announce, packet, mac) {
             Some(record) => self.observe(&record),
             None => Ok(false),
         }

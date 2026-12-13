@@ -22,8 +22,8 @@ use std::{
 
 use dmesh_discovery::controller::{self, ControllerLink, PairRequest, Paired};
 use dmesh_discovery::device_record::DeviceStore;
-use mesh_api::link::{LinkName, PeerL2Address};
-use mesh_api::pool::{DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD};
+use frpc::link::{LinkName, PeerAddr};
+use frpc::pool::{DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD};
 use quic_link::{AssocConfig, ConnectionId, LinkId, LinkProfile, TokioAssocDriver};
 use quic_mux::{TokioMux, TokioMuxConfig};
 
@@ -139,7 +139,7 @@ impl UartCompanion {
         driver
             .add_link_with(
                 LinkId(1),
-                PeerL2Address::new(1).unwrap(),
+                PeerAddr::new(1).unwrap(),
                 profile,
                 |pool, ingress| {
                     bearer.attach(pool, DEFAULT_HEADROOM, ingress)?;
@@ -198,8 +198,8 @@ mod tests {
     use dmesh_discovery::announce::{self, Announce};
     use dmesh_discovery::device_record::DeviceRecord;
     use dmesh_discovery::provision;
-    use mesh_api::envelope as tagged;
-    use std::{boxed::Box, vec, vec::Vec, string::ToString, borrow::ToOwned, format, future::Future};
+    use frpc::envelope as tagged;
+    use std::{borrow::ToOwned, format, future::Future, string::ToString, vec, vec::Vec};
 
     use dmesh_discovery::{Engine, NoFacts, P256Identity};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -231,7 +231,11 @@ mod tests {
                     provision::COMPONENT,
                     provision::INSTALL,
                     id,
-                    if self.accept { &[0xf5] } else { &[0xf4] },
+                    if self.accept {
+                        &[fval::wire::op::TRUE]
+                    } else {
+                        &[fval::wire::op::FALSE]
+                    },
                     &mut out,
                 )
             } else if provision::is_unpair(record) {
@@ -240,7 +244,7 @@ mod tests {
                     provision::COMPONENT,
                     provision::UNPAIR,
                     id,
-                    &[0xf5],
+                    &[fval::wire::op::TRUE],
                     &mut out,
                 )
             } else {
@@ -338,7 +342,7 @@ mod tests {
                     driver
                         .add_link_with(
                             LinkId(1),
-                            PeerL2Address::new(1).unwrap(),
+                            PeerAddr::new(1).unwrap(),
                             profile,
                             |pool, ingress| {
                                 bearer.attach(pool, DEFAULT_HEADROOM, ingress)?;

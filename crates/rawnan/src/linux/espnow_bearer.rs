@@ -1,4 +1,4 @@
-//! Host ESP-NOW action-frame adapter over [`mesh_api::link::PacketLink`].
+//! Host ESP-NOW action-frame adapter over [`frpc::link::PacketLink`].
 //!
 //! NOW synchronization and discovery remain raw radio operations. Every other
 //! ESP-NOW payload is an opaque packet; the ESP-NOW envelope itself is
@@ -10,10 +10,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use mesh_api::link::{
-    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkTxOutcome, PacketLink, PeerL2Address,
+use frpc::link::{
+    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkSecurity, LinkTxOutcome, PacketLink, PeerAddr,
 };
-use mesh_api::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
+use frpc::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
 
 /// Type-erased receive side retained by the raw NAN monitor.
 pub trait EspNowIngress: Send + Sync {
@@ -111,8 +111,7 @@ impl<P: PacketPool + 'static> EspNowBearer<P> {
                     max_packet_size: DEFAULT_MAX_PAYLOAD,
                     prefix_required: 0,
                     suffix_required: 0,
-                    requires_packet_encryption: true,
-                    secure_link: false,
+                    security: LinkSecurity::EncryptionRequired,
                     nominal_bitrate_bps: 6_000_000,
                     local_mac: None,
                 },
@@ -131,17 +130,17 @@ impl<P: PacketPool + 'static> EspNowBearer<P> {
     }
 
     /// Shared peer MAC slot used when `PacketLink::send_packet` receives the
-    /// placeholder `PeerL2Address(1)` from a single-link initiator session.
+    /// placeholder `PeerAddr(1)` from a single-link initiator session.
     pub fn target_peer(&self) -> Arc<AtomicU64> {
         self.shared.target_peer.clone()
     }
 
-    fn effective_peer(&self, peer: PeerL2Address) -> [u8; 6] {
+    fn effective_peer(&self, peer: PeerAddr) -> [u8; 6] {
         let resolved = if peer.get() > 1 {
             peer
         } else {
             let target = self.shared.target_peer.load(Ordering::Relaxed);
-            PeerL2Address::new(target).unwrap_or(peer)
+            PeerAddr::new(target).unwrap_or(peer)
         };
         address_peer(resolved)
     }
@@ -157,7 +156,7 @@ where
 
     fn send_packet(
         &mut self,
-        peer: PeerL2Address,
+        peer: PeerAddr,
         packet: P::Packet,
     ) -> Result<LinkTxOutcome, P::Packet> {
         let dest = self.effective_peer(peer);
@@ -173,29 +172,27 @@ where
 }
 
 /// Stable link-local address derived from the immediate peer MAC.
-pub fn peer_address(peer: [u8; 6]) -> PeerL2Address {
-    let value = peer
-        .into_iter()
-        .fold(0_u64, |value, octet| (value << 8) | u64::from(octet));
-    PeerL2Address::new(value.max(1)).unwrap()
+pub fn peer_address(peer: [u8; 6]) -> PeerAddr {
+    PeerAddr::from_mac(peer)
 }
 
-fn address_peer(address: PeerL2Address) -> [u8; 6] {
-    let bytes = address.get().to_be_bytes();
-    bytes[2..].try_into().unwrap()
+fn address_peer(address: PeerAddr) -> [u8; 6] {
+    address
+        .to_mac()
+        .unwrap_or_else(|| address.get().to_be_bytes()[2..].try_into().unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{EspNowBearer, address_peer, peer_address};
-    use mesh_api::link::{LinkIngress, LinkMeta};
-    use mesh_api::pool::{DEFAULT_SLOT_SIZE, PacketPool as _, StaticPacketLease, StaticPacketPool};
+    use frpc::link::{LinkIngress, LinkMeta};
+    use frpc::pool::{DEFAULT_SLOT_SIZE, StaticPacketLease, StaticPool};
     use std::sync::{Arc, Mutex};
     use std::vec::Vec;
 
-    type StaticPool = StaticPacketPool<4, DEFAULT_SLOT_SIZE>;
-    type TestPool = &'static StaticPool;
-    static POOL: StaticPool = StaticPacketPool::new();
+    type TestStaticPool = StaticPool<4, DEFAULT_SLOT_SIZE>;
+    type TestPool = &'static TestStaticPool;
+    static POOL: TestStaticPool = StaticPool::new();
 
     struct HoldIngress(Mutex<Vec<(LinkMeta, StaticPacketLease<'static, 4, DEFAULT_SLOT_SIZE>)>>);
     impl LinkIngress<StaticPacketLease<'static, 4, DEFAULT_SLOT_SIZE>> for HoldIngress {
@@ -220,7 +217,7 @@ mod tests {
     #[test]
     fn action_payload_is_parsed_in_the_node_pool_and_can_be_consumed_in_place() {
         let source = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
-        let control = [0xa3, 1, 6, 2, 1, 3, 1];
+        let control = [0xf4, 1, 6, 2, 1, 3, 1, 0xff];
         let quic = [0x40, 0x01, 0x02, 0x03];
         let frame =
             crate::espnow::build_action_frame([0xff; 6], source, [0xff; 6], &control).unwrap();
@@ -252,7 +249,7 @@ mod tests {
         assert_eq!((&POOL).available(), available_before_quic - 1);
         assert_eq!(hold.0.lock().unwrap().len(), 1);
         assert_eq!(
-            bearer.effective_peer(mesh_api::link::PeerL2Address::new(1).unwrap()),
+            bearer.effective_peer(frpc::link::PeerAddr::new(1).unwrap()),
             source
         );
     }

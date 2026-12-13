@@ -298,7 +298,7 @@ impl Radio {
     /// then call [`Self::start`].
     pub fn new<P>(config: RadioConfig, observer: Arc<dyn Observer>) -> (EspNowBearer<P>, Self)
     where
-        P: mesh_api::pool::PacketPool + Send + Sync + 'static,
+        P: frpc::pool::PacketPool + Send + Sync + 'static,
         P::Packet: Send + 'static,
     {
         let (bearer, ingress) = EspNowBearer::<P>::new(config.iface.clone());
@@ -701,7 +701,7 @@ mod tests {
         }
     }
 
-    type TestPool = &'static mesh_api::pool::StaticPacketPool<4, { mesh_api::pool::DEFAULT_SLOT_SIZE }>;
+    type TestPool = &'static frpc::pool::StaticPool<4, { frpc::pool::DEFAULT_SLOT_SIZE }>;
 
     fn radio() -> Radio {
         Radio::new::<TestPool>(RadioConfig::for_interface("wlan0"), Arc::new(Quiet)).1

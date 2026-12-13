@@ -292,6 +292,21 @@ public class MeshNode implements AutoCloseable {
         return radioMessageText("radio.nan.parse_followup", "", followup, -1);
     }
 
+    /** Build one canonical Part 1 directed NAN discovery request ({1:6, 2:2, 3:id, 5:{}}). */
+    public static byte[] buildNanDiscover(long id) {
+        return radioMessage("radio.nan.build_discover", "id=" + Long.toUnsignedString(id),
+                new byte[0], -1);
+    }
+
+    /** Return true when {@code value} is a Part 1 {@code announce.discovery} request envelope. */
+    public static boolean isNanDiscoveryRequest(byte[] value) {
+        if (value == null || value.length == 0) {
+            return false;
+        }
+        byte[] result = radioMessage("radio.nan.is_discovery_request", "", value, -1);
+        return result != null && result.length > 0 && result[0] != 0;
+    }
+
     /**
      * Build one DMesh NAN Follow-up carrying a targeted STA activation.
      *

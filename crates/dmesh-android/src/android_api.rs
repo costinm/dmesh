@@ -1,7 +1,7 @@
 //! Wire types, CBOR encoders, and local method/stream dispatch for Android.
 //!
 //! Android exposes its platform-owned services and shared mesh methods directly
-//! over `mesh`, `mesh-api`, `dmesh-discovery`, and `quic-tools`.
+//! over `mesh`, `frpc`, `dmesh-discovery`, and `quic-tools`.
 
 use std::future::Future;
 use std::io;
@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mesh::tagged::{NameOrTag, TaggedFields, TaggedRecord};
 use mesh::wire::TaggedRecordHandler;
-use mesh_api::cbor::{Decoder, Encoder};
-use mesh_api::envelope::{
+use fval::wire::{Decoder, Encoder, SliceSink, op};
+use frpc::envelope::{
     Name, Record, decode as decode_envelope, encode_error_header, encode_numeric_error,
     encode_numeric_response,
 };
@@ -176,16 +176,18 @@ pub fn encode_telemetry_request(method: u64, id: u64, out: &mut [u8]) -> Option<
     if !TELEMETRY_METHODS.contains(&method) {
         return None;
     }
-    let mut e = Encoder::new(out);
-    e.map(4)?;
-    e.uint(1)?;
-    e.uint(TELEMETRY_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(method)?;
-    e.uint(3)?;
-    e.uint(id)?;
-    e.uint(5)?;
-    e.map(0)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(TELEMETRY_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
+    e.uint(3).ok()?;
+    e.uint(id).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -206,8 +208,8 @@ pub fn decode_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)>
     };
     if let Some(fields) = record.fields {
         let mut d = Decoder::new(fields);
-        let (major, count) = d.head()?;
-        if major != 5 || count != 0 || !d.is_finished() {
+        d.begin_tagged_or_map().ok()?;
+        if !d.at_container_end() || !d.is_finished() {
             return None;
         }
     }
@@ -216,43 +218,37 @@ pub fn decode_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)>
 
 /// Encode the optional portable battery snapshot (`telemetry.battery`, `7/6`).
 pub fn encode_battery_status(state: BatteryState, out: &mut [u8]) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    let count = usize::from(state.battery_percent.is_some())
-        + usize::from(state.charging.is_some())
-        + usize::from(state.power_save.is_some())
-        + usize::from(state.idle.is_some())
-        + usize::from(state.idle_ms.is_some())
-        + usize::from(state.total_idle_ms.is_some())
-        + usize::from(state.charging_ms.is_some());
-    e.map(count as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
     if let Some(value) = state.battery_percent {
-        e.uint(1)?;
-        e.uint(value as u64)?;
+        e.uint(1).ok()?;
+        e.uint(value as u64).ok()?;
     }
     if let Some(value) = state.charging {
-        e.uint(2)?;
-        e.boolean(value)?;
+        e.uint(2).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = state.power_save {
-        e.uint(3)?;
-        e.boolean(value)?;
+        e.uint(3).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = state.idle {
-        e.uint(4)?;
-        e.boolean(value)?;
+        e.uint(4).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = state.idle_ms {
-        e.uint(5)?;
-        e.uint(value)?;
+        e.uint(5).ok()?;
+        e.uint(value).ok()?;
     }
     if let Some(value) = state.total_idle_ms {
-        e.uint(6)?;
-        e.uint(value)?;
+        e.uint(6).ok()?;
+        e.uint(value).ok()?;
     }
     if let Some(value) = state.charging_ms {
-        e.uint(7)?;
-        e.uint(value)?;
+        e.uint(7).ok()?;
+        e.uint(value).ok()?;
     }
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -268,33 +264,29 @@ pub struct NanStatus<'a> {
 
 /// Encode `NanStatus` as a numeric-tagged CBOR map.
 pub fn encode_nan_status(status: NanStatus<'_>, out: &mut [u8]) -> Option<usize> {
-    let count = usize::from(status.active.is_some())
-        + usize::from(status.cluster_id.is_some())
-        + usize::from(status.sync_id.is_some())
-        + usize::from(status.publishing.is_some())
-        + usize::from(status.publish_pending.is_some());
-    let mut e = Encoder::new(out);
-    e.map(count as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
     if let Some(value) = status.active {
-        e.uint(1)?;
-        e.boolean(value)?;
+        e.uint(1).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = status.cluster_id {
-        e.uint(2)?;
-        e.bytes_value(value)?;
+        e.uint(2).ok()?;
+        e.bytes(value).ok()?;
     }
     if let Some(value) = status.sync_id {
-        e.uint(3)?;
-        e.bytes_value(value)?;
+        e.uint(3).ok()?;
+        e.bytes(value).ok()?;
     }
     if let Some(value) = status.publishing {
-        e.uint(4)?;
-        e.boolean(value)?;
+        e.uint(4).ok()?;
+        e.bool(value).ok()?;
     }
     if let Some(value) = status.publish_pending {
-        e.uint(5)?;
-        e.boolean(value)?;
+        e.uint(5).ok()?;
+        e.bool(value).ok()?;
     }
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -314,22 +306,23 @@ pub fn encode_device_status_response(id: u64, status: DeviceStatus<'_>) -> Optio
         return None;
     }
     let mut result = [0u8; 224];
-    let mut encoder = Encoder::new(&mut result);
-    encoder.map(7)?;
-    encoder.text_value(b"status")?;
-    encoder.text_value(b"ok")?;
-    encoder.text_value(b"role")?;
-    encoder.text_value(b"main")?;
-    encoder.text_value(b"uptime_secs")?;
-    encoder.uint(status.uptime_secs)?;
-    encoder.text_value(b"sta_enabled")?;
-    encoder.boolean(status.sta_enabled)?;
-    encoder.text_value(b"sta_associated")?;
-    encoder.boolean(status.sta_associated)?;
-    encoder.text_value(b"sta_bssid")?;
-    encoder.text_value(status.sta_bssid)?;
-    encoder.text_value(b"sta_ipv4")?;
-    encoder.text_value(status.sta_ipv4)?;
+    let mut encoder = Encoder::from_slice(&mut result);
+    encoder.begin_map().ok()?;
+    encoder.bytes(b"status").ok()?;
+    encoder.bytes(b"ok").ok()?;
+    encoder.bytes(b"role").ok()?;
+    encoder.bytes(b"main").ok()?;
+    encoder.bytes(b"uptime_secs").ok()?;
+    encoder.uint(status.uptime_secs).ok()?;
+    encoder.bytes(b"sta_enabled").ok()?;
+    encoder.bool(status.sta_enabled).ok()?;
+    encoder.bytes(b"sta_associated").ok()?;
+    encoder.bool(status.sta_associated).ok()?;
+    encoder.bytes(b"sta_bssid").ok()?;
+    encoder.bytes(status.sta_bssid).ok()?;
+    encoder.bytes(b"sta_ipv4").ok()?;
+    encoder.bytes(status.sta_ipv4).ok()?;
+    encoder.end().ok()?;
     let result_len = encoder.len();
 
     let mut response = [0u8; 288];
@@ -345,37 +338,39 @@ pub fn encode_device_status_response(id: u64, status: DeviceStatus<'_>) -> Optio
 
 /// Encode a host JSON value as a CBOR value with text object keys.
 pub fn encode_json_value(value: &Value, out: &mut [u8]) -> Option<usize> {
-    fn encode(encoder: &mut Encoder<'_>, value: &Value) -> Option<()> {
+    fn encode(encoder: &mut Encoder<SliceSink<'_>>, value: &Value) -> Option<()> {
         match value {
-            Value::Null => encoder.encoded_value(&[0xf6]),
-            Value::Bool(value) => encoder.bool(*value),
+            Value::Null => encoder.none().ok(),
+            Value::Bool(value) => encoder.bool(*value).ok(),
             Value::Number(number) => {
                 if let Some(value) = number.as_u64() {
-                    encoder.uint(value)
+                    encoder.uint(value).ok()
                 } else {
-                    encoder.int(number.as_i64()?)
+                    encoder.int(number.as_i64()?).ok()
                 }
             }
-            Value::String(value) => encoder.text_value(value.as_bytes()),
+            Value::String(value) => encoder.bytes(value.as_bytes()).ok(),
             Value::Array(items) => {
-                encoder.array(items.len() as u64)?;
+                encoder.begin_list().ok()?;
                 for item in items {
                     encode(encoder, item)?;
                 }
+                encoder.end().ok()?;
                 Some(())
             }
             Value::Object(fields) => {
-                encoder.map(fields.len() as u64)?;
+                encoder.begin_map().ok()?;
                 for (key, item) in fields {
-                    encoder.text_value(key.as_bytes())?;
+                    encoder.bytes(key.as_bytes()).ok()?;
                     encode(encoder, item)?;
                 }
+                encoder.end().ok()?;
                 Some(())
             }
         }
     }
 
-    let mut encoder = Encoder::new(out);
+    let mut encoder = Encoder::from_slice(out);
     encode(&mut encoder, value)?;
     Some(encoder.len())
 }
@@ -427,34 +422,35 @@ pub struct TelemetryQuicResponse {
 
 impl TelemetryQuicResponse {
     pub fn encode_cbor(&self, out: &mut [u8]) -> Option<usize> {
-        let mut encoder = Encoder::new(out);
-        encoder.map(13)?;
-        encoder.uint(1)?;
-        encoder.uint(self.live_associations)?;
-        encoder.uint(2)?;
-        encoder.uint(self.received_packets)?;
-        encoder.uint(3)?;
-        encoder.uint(self.sent_packets)?;
-        encoder.uint(4)?;
-        encoder.uint(self.received_stream_packets)?;
-        encoder.uint(5)?;
-        encoder.uint(self.received_control_packets)?;
-        encoder.uint(6)?;
-        encoder.uint(self.sent_stream_packets)?;
-        encoder.uint(7)?;
-        encoder.uint(self.sent_control_packets)?;
-        encoder.uint(8)?;
-        encoder.uint(self.duplicate_packets)?;
-        encoder.uint(9)?;
-        encoder.uint(self.out_of_order_packets)?;
-        encoder.uint(10)?;
-        encoder.uint(self.inferred_missing_packets)?;
-        encoder.uint(11)?;
-        encoder.uint(self.retransmitted_packets)?;
-        encoder.uint(12)?;
-        encoder.uint(self.loss_events)?;
-        encoder.uint(13)?;
-        encoder.uint(self.submission_failures)?;
+        let mut encoder = Encoder::from_slice(out);
+        encoder.begin_tagged().ok()?;
+        encoder.uint(1).ok()?;
+        encoder.uint(self.live_associations).ok()?;
+        encoder.uint(2).ok()?;
+        encoder.uint(self.received_packets).ok()?;
+        encoder.uint(3).ok()?;
+        encoder.uint(self.sent_packets).ok()?;
+        encoder.uint(4).ok()?;
+        encoder.uint(self.received_stream_packets).ok()?;
+        encoder.uint(5).ok()?;
+        encoder.uint(self.received_control_packets).ok()?;
+        encoder.uint(6).ok()?;
+        encoder.uint(self.sent_stream_packets).ok()?;
+        encoder.uint(7).ok()?;
+        encoder.uint(self.sent_control_packets).ok()?;
+        encoder.uint(8).ok()?;
+        encoder.uint(self.duplicate_packets).ok()?;
+        encoder.uint(9).ok()?;
+        encoder.uint(self.out_of_order_packets).ok()?;
+        encoder.uint(10).ok()?;
+        encoder.uint(self.inferred_missing_packets).ok()?;
+        encoder.uint(11).ok()?;
+        encoder.uint(self.retransmitted_packets).ok()?;
+        encoder.uint(12).ok()?;
+        encoder.uint(self.loss_events).ok()?;
+        encoder.uint(13).ok()?;
+        encoder.uint(self.submission_failures).ok()?;
+        encoder.end().ok()?;
         Some(encoder.len())
     }
 }
@@ -512,91 +508,80 @@ impl TaggedFields for QuicAssociation {
 }
 
 impl QuicAssociation {
-    pub fn encode_cbor_into(&self, e: &mut Encoder<'_>) -> Option<()> {
-        let count = u64::from(self.association.is_some())
-            + u64::from(self.bearer.is_some())
-            + u64::from(self.peer.is_some())
-            + u64::from(self.received_packets.is_some())
-            + u64::from(self.sent_packets.is_some())
-            + u64::from(self.retransmitted_packets.is_some())
-            + u64::from(self.loss_events.is_some())
-            + u64::from(self.submission_failures.is_some())
-            + u64::from(self.bytes_in_flight.is_some())
-            + u64::from(self.peer_max_data.is_some())
-            + u64::from(self.peer_sent_data.is_some())
-            + u64::from(self.largest_acked_by_peer.is_some())
-            + u64::from(self.streams_local_active.is_some())
-            + u64::from(self.streams_peer_active.is_some());
-        e.map(count)?;
+    pub fn encode_cbor_into(&self, e: &mut Encoder<SliceSink<'_>>) -> Option<()> {
+        e.begin_tagged().ok()?;
         if let Some(v) = self.association {
-            e.uint(1)?;
-            e.uint(v)?;
+            e.uint(1).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = &self.bearer {
-            e.uint(2)?;
-            e.text_value(v.as_bytes())?;
+            e.uint(2).ok()?;
+            e.bytes(v.as_bytes()).ok()?;
         }
         if let Some(v) = &self.peer {
-            e.uint(3)?;
-            e.text_value(v.as_bytes())?;
+            e.uint(3).ok()?;
+            e.bytes(v.as_bytes()).ok()?;
         }
         if let Some(v) = self.received_packets {
-            e.uint(4)?;
-            e.uint(v)?;
+            e.uint(4).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.sent_packets {
-            e.uint(5)?;
-            e.uint(v)?;
+            e.uint(5).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.retransmitted_packets {
-            e.uint(6)?;
-            e.uint(v)?;
+            e.uint(6).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.loss_events {
-            e.uint(7)?;
-            e.uint(v)?;
+            e.uint(7).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.submission_failures {
-            e.uint(8)?;
-            e.uint(v)?;
+            e.uint(8).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.bytes_in_flight {
-            e.uint(9)?;
-            e.uint(v)?;
+            e.uint(9).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.peer_max_data {
-            e.uint(10)?;
-            e.uint(v)?;
+            e.uint(10).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.peer_sent_data {
-            e.uint(11)?;
-            e.uint(v)?;
+            e.uint(11).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.largest_acked_by_peer {
-            e.uint(12)?;
-            e.uint(u64::from(v))?;
+            e.uint(12).ok()?;
+            e.uint(u64::from(v)).ok()?;
         }
         if let Some(v) = self.streams_local_active {
-            e.uint(13)?;
-            e.uint(v)?;
+            e.uint(13).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.streams_peer_active {
-            e.uint(14)?;
-            e.uint(v)?;
+            e.uint(14).ok()?;
+            e.uint(v).ok()?;
         }
+        e.end().ok()?;
         Some(())
     }
 }
 
 pub fn encode_quic_associations_response(associations: &[QuicAssociation]) -> Vec<u8> {
     grow_encode(|out| {
-        let mut e = Encoder::new(out);
-        e.map(1)?;
-        e.uint(1)?;
-        e.array(associations.len() as u64)?;
+        let mut e = Encoder::from_slice(out);
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.begin_list().ok()?;
         for assoc in associations {
             assoc.encode_cbor_into(&mut e)?;
         }
+        e.end().ok()?;
+        e.end().ok()?;
         Some(e.len())
     })
 }
@@ -642,71 +627,64 @@ impl TaggedFields for BearerCounters {
 }
 
 impl BearerCounters {
-    pub fn encode_cbor_into(&self, e: &mut Encoder<'_>) -> Option<()> {
-        let count = u64::from(self.name.is_some())
-            + u64::from(self.state.is_some())
-            + u64::from(self.tx_submitted.is_some())
-            + u64::from(self.tx_accepted.is_some())
-            + u64::from(self.tx_failed.is_some())
-            + u64::from(self.tx_busy.is_some())
-            + u64::from(self.rx_packets.is_some())
-            + u64::from(self.rx_rejected.is_some())
-            + u64::from(self.rx_dropped.is_some())
-            + u64::from(self.queue_depth.is_some());
-        e.map(count)?;
+    pub fn encode_cbor_into(&self, e: &mut Encoder<SliceSink<'_>>) -> Option<()> {
+        e.begin_tagged().ok()?;
         if let Some(v) = &self.name {
-            e.uint(1)?;
-            e.text_value(v.as_bytes())?;
+            e.uint(1).ok()?;
+            e.bytes(v.as_bytes()).ok()?;
         }
         if let Some(v) = self.state {
-            e.uint(2)?;
-            e.uint(u64::from(v))?;
+            e.uint(2).ok()?;
+            e.uint(u64::from(v)).ok()?;
         }
         if let Some(v) = self.tx_submitted {
-            e.uint(3)?;
-            e.uint(v)?;
+            e.uint(3).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.tx_accepted {
-            e.uint(4)?;
-            e.uint(v)?;
+            e.uint(4).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.tx_failed {
-            e.uint(5)?;
-            e.uint(v)?;
+            e.uint(5).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.tx_busy {
-            e.uint(6)?;
-            e.uint(v)?;
+            e.uint(6).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.rx_packets {
-            e.uint(7)?;
-            e.uint(v)?;
+            e.uint(7).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.rx_rejected {
-            e.uint(8)?;
-            e.uint(v)?;
+            e.uint(8).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.rx_dropped {
-            e.uint(9)?;
-            e.uint(v)?;
+            e.uint(9).ok()?;
+            e.uint(v).ok()?;
         }
         if let Some(v) = self.queue_depth {
-            e.uint(10)?;
-            e.uint(u64::from(v))?;
+            e.uint(10).ok()?;
+            e.uint(u64::from(v)).ok()?;
         }
+        e.end().ok()?;
         Some(())
     }
 }
 
 pub fn encode_bearers_response(bearers: &[BearerCounters]) -> Vec<u8> {
     grow_encode(|out| {
-        let mut e = Encoder::new(out);
-        e.map(1)?;
-        e.uint(1)?;
-        e.array(bearers.len() as u64)?;
+        let mut e = Encoder::from_slice(out);
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.begin_list().ok()?;
         for bearer in bearers {
             bearer.encode_cbor_into(&mut e)?;
         }
+        e.end().ok()?;
+        e.end().ok()?;
         Some(e.len())
     })
 }
@@ -714,10 +692,11 @@ pub fn encode_bearers_response(bearers: &[BearerCounters]) -> Vec<u8> {
 /// Encode `telemetry.memory` (`7/10`) with `process_rss_bytes` (tag `12`).
 pub fn encode_memory_response(process_rss_bytes: u64) -> Vec<u8> {
     let mut out = [0u8; 24];
-    let mut e = Encoder::new(&mut out);
-    e.map(1).expect("memory buffer");
+    let mut e = Encoder::from_slice(&mut out);
+    e.begin_tagged().expect("memory buffer");
     e.uint(12).expect("memory buffer");
     e.uint(process_rss_bytes).expect("memory buffer");
+    e.end().expect("memory buffer");
     let used = e.len();
     out[..used].to_vec()
 }
@@ -736,12 +715,13 @@ impl TaggedFields for StatusTextResponse {
 impl StatusTextResponse {
     pub fn encode_cbor(&self) -> Vec<u8> {
         grow_encode(|out| {
-            let mut e = Encoder::new(out);
-            e.map(u64::from(self.status_text.is_some()))?;
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
             if let Some(text) = &self.status_text {
-                e.uint(1)?;
-                e.text_value(text.as_bytes())?;
+                e.uint(1).ok()?;
+                e.bytes(text.as_bytes()).ok()?;
             }
+            e.end().ok()?;
             Some(e.len())
         })
     }
@@ -766,21 +746,18 @@ impl TaggedFields for RadioHistoryRequest {
 impl RadioHistoryRequest {
     pub fn decode_cbor(input: &[u8]) -> Result<Self, String> {
         let mut d = Decoder::new(input);
-        let (major, count) = d.head().ok_or("not a CBOR map")?;
-        if major != 5 {
-            return Err("not a CBOR map".to_owned());
-        }
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
         let mut out = Self::default();
-        for _ in 0..count {
-            let tag = d.uint().ok_or("invalid field tag")?;
+        while !d.at_container_end() {
+            let tag = d.uint().map_err(|_| "invalid field tag")?;
             match tag {
-                1 => out.limit = Some(d.uint().ok_or("invalid unsigned integer")?),
-                2 => out.since_ms = Some(d.uint().ok_or("invalid unsigned integer")?),
+                1 => out.limit = Some(d.uint().map_err(|_| "invalid unsigned integer")?),
+                2 => out.since_ms = Some(d.uint().map_err(|_| "invalid unsigned integer")?),
                 3 => {
-                    let bytes = d.text_ref().ok_or("invalid text")?.to_vec();
+                    let bytes = d.bytes().map_err(|_| "invalid text")?.to_vec();
                     out.keys = Some(String::from_utf8(bytes).map_err(|_| "invalid UTF-8")?);
                 }
-                _ => d.skip().ok_or("invalid value")?,
+                _ => d.skip().map_err(|_| "invalid value")?,
             }
         }
         Ok(out)
@@ -810,22 +787,25 @@ pub fn encode_radio_history_value(history: &Value) -> Result<Vec<u8>, String> {
         .unwrap_or((events.len() + followups.len()) as u64);
 
     Ok(grow_encode(|out| {
-        let mut e = Encoder::new(out);
-        e.map(4)?;
-        e.uint(1)?;
-        e.array(events.len() as u64)?;
+        let mut e = Encoder::from_slice(out);
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.begin_list().ok()?;
         for item in &events {
-            e.encoded_value(item)?;
+            e.encoded_value(item).ok()?;
         }
-        e.uint(2)?;
-        e.array(followups.len() as u64)?;
+        e.end().ok()?;
+        e.uint(2).ok()?;
+        e.begin_list().ok()?;
         for item in &followups {
-            e.encoded_value(item)?;
+            e.encoded_value(item).ok()?;
         }
-        e.uint(3)?;
-        e.encoded_value(&ble_scan)?;
-        e.uint(4)?;
-        e.uint(count)?;
+        e.end().ok()?;
+        e.uint(3).ok()?;
+        e.encoded_value(&ble_scan).ok()?;
+        e.uint(4).ok()?;
+        e.uint(count).ok()?;
+        e.end().ok()?;
         Some(e.len())
     }))
 }
@@ -835,57 +815,54 @@ pub fn decode_companion_pair_cbor(
     input: &[u8],
 ) -> Result<dmesh_discovery::controller::PairInput, String> {
     let mut d = Decoder::new(input);
-    let (major, count) = d.head().ok_or("not a CBOR map")?;
-    if major != 5 {
-        return Err("not a CBOR map".to_owned());
-    }
+    d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
     let mut out = dmesh_discovery::controller::PairInput::default();
-    for _ in 0..count {
-        let tag = d.uint().ok_or("invalid field tag")?;
+    while !d.at_container_end() {
+        let tag = d.uint().map_err(|_| "invalid field tag")?;
         match tag {
             1 => {
                 out.kind = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
             2 => {
                 out.id = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
             3 => {
                 out.vip6 = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
             4 => {
                 out.baud = Some(
-                    u32::try_from(d.uint().ok_or("invalid unsigned integer")?)
+                    u32::try_from(d.uint().map_err(|_| "invalid unsigned integer")?)
                         .map_err(|_| "baud out of range")?,
                 );
             }
             5 => {
                 out.psm = Some(
-                    u16::try_from(d.uint().ok_or("invalid unsigned integer")?)
+                    u16::try_from(d.uint().map_err(|_| "invalid unsigned integer")?)
                         .map_err(|_| "psm out of range")?,
                 );
             }
             6 => {
                 out.name = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
             7 => {
                 out.root_public_key_b64 = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
-            _ => d.skip().ok_or("invalid value")?,
+            _ => d.skip().map_err(|_| "invalid value")?,
         }
     }
     Ok(out)
@@ -896,27 +873,24 @@ pub fn decode_companion_unpair_cbor(
     input: &[u8],
 ) -> Result<dmesh_discovery::controller::UnpairInput, String> {
     let mut d = Decoder::new(input);
-    let (major, count) = d.head().ok_or("not a CBOR map")?;
-    if major != 5 {
-        return Err("not a CBOR map".to_owned());
-    }
+    d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
     let mut out = dmesh_discovery::controller::UnpairInput::default();
-    for _ in 0..count {
-        let tag = d.uint().ok_or("invalid field tag")?;
+    while !d.at_container_end() {
+        let tag = d.uint().map_err(|_| "invalid field tag")?;
         match tag {
             1 => {
                 out.kind = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
             2 => {
                 out.id = Some(
-                    String::from_utf8(d.text_ref().ok_or("invalid text")?.to_vec())
+                    String::from_utf8(d.bytes().map_err(|_| "invalid text")?.to_vec())
                         .map_err(|_| "invalid UTF-8")?,
                 );
             }
-            _ => d.skip().ok_or("invalid value")?,
+            _ => d.skip().map_err(|_| "invalid value")?,
         }
     }
     Ok(out)
@@ -1141,18 +1115,18 @@ impl AndroidRouter {
         methods.sort_by_key(|m| (m.component, m.method));
         methods.dedup_by_key(|m| (m.component, m.method));
         let names: Vec<String> = methods.iter().map(Method::wire_name).collect();
-        let capacity = 9
+        let capacity = 2
             + names
                 .iter()
-                .map(|name| 1 + 9 + 9 + 9 + name.len())
+                .map(|name| 2 + 9 + 9 + 9 + name.len())
                 .sum::<usize>();
         let mut output = vec![0u8; capacity];
-        let mut encoder = Encoder::new(&mut output);
+        let mut encoder = Encoder::from_slice(&mut output);
         encoder
-            .array(methods.len() as u64)
+            .begin_list()
             .expect("service catalog capacity");
         for (method, name) in methods.iter().zip(&names) {
-            encoder.array(3).expect("service catalog capacity");
+            encoder.begin_list().expect("service catalog capacity");
             encoder
                 .uint(method.component)
                 .expect("service catalog capacity");
@@ -1160,9 +1134,11 @@ impl AndroidRouter {
                 .uint(method.method)
                 .expect("service catalog capacity");
             encoder
-                .text_value(name.as_bytes())
+                .bytes(name.as_bytes())
                 .expect("service catalog capacity");
+            encoder.end().expect("service catalog capacity");
         }
+        encoder.end().expect("service catalog capacity");
         let used = encoder.len();
         output.truncate(used);
         output
@@ -1379,11 +1355,11 @@ pub fn register_companion_local_only(
             Box::pin(async move {
                 let record = decode_envelope(&request)?;
                 let id = record.id?;
-                let outcome = match decode_companion_pair_cbor(record.fields.unwrap_or(&[0xa0])) {
+                let outcome = match decode_companion_pair_cbor(record.fields.unwrap_or(&[op::TAGGED, op::BREAK])) {
                     Ok(input) => controllers
                         .pair_input(&input)
                         .await
-                        .map(|()| vec![0xa0]),
+                        .map(|()| vec![op::TAGGED, op::BREAK]),
                     Err(err) => Err(format!("invalid request: {err}")),
                 };
                 encode_result_or_error(
@@ -1403,11 +1379,11 @@ pub fn register_companion_local_only(
             Box::pin(async move {
                 let record = decode_envelope(&request)?;
                 let id = record.id?;
-                let outcome = match decode_companion_unpair_cbor(record.fields.unwrap_or(&[0xa0])) {
+                let outcome = match decode_companion_unpair_cbor(record.fields.unwrap_or(&[op::TAGGED, op::BREAK])) {
                     Ok(input) => controllers
                         .unpair_input(&input)
                         .await
-                        .map(|()| vec![0xa0]),
+                        .map(|()| vec![op::TAGGED, op::BREAK]),
                     Err(err) => Err(format!("invalid request: {err}")),
                 };
                 encode_result_or_error(
@@ -1500,7 +1476,7 @@ mod tests {
             server_router.serve_stream(server, false).await.unwrap();
         });
         let mut req_buf = [0u8; 64];
-        let req_len = mesh_api::envelope::encode_numeric_empty_request(
+        let req_len = frpc::envelope::encode_numeric_empty_request(
             methods::STATUS_TEXT.component,
             methods::STATUS_TEXT.method,
             11,
@@ -1518,7 +1494,14 @@ mod tests {
         // Service catalog (`9/2`) lists registered methods sorted by (component, method).
         let catalog = router.encode_service_catalog();
         let mut d = Decoder::new(&catalog);
-        assert_eq!(d.head(), Some((4, 4)));
+        d.begin_list().unwrap();
+        let mut catalog_count = 0usize;
+        while !d.at_container_end() {
+            d.skip().unwrap();
+            catalog_count += 1;
+        }
+        assert_eq!(catalog_count, 4);
+        assert!(d.is_finished());
     }
 
     #[test]
@@ -1531,16 +1514,20 @@ mod tests {
         });
         let encoded = encode_radio_history_value(&history).unwrap();
         let mut d = Decoder::new(&encoded);
-        assert_eq!(d.head(), Some((5, 4)));
-        assert_eq!(d.uint(), Some(1));
-        assert_eq!(d.head(), Some((4, 1)));
+        d.begin_tagged_or_map().unwrap();
+        assert_eq!(d.uint().ok(), Some(1));
+        d.begin_list().unwrap();
+        assert!(!d.at_container_end());
         d.skip().unwrap();
-        assert_eq!(d.uint(), Some(2));
-        assert_eq!(d.head(), Some((4, 0)));
-        assert_eq!(d.uint(), Some(3));
+        assert!(d.at_container_end());
+        assert_eq!(d.uint().ok(), Some(2));
+        d.begin_list().unwrap();
+        assert!(d.at_container_end());
+        assert_eq!(d.uint().ok(), Some(3));
         d.skip().unwrap();
-        assert_eq!(d.uint(), Some(4));
-        assert_eq!(d.uint(), Some(1));
+        assert_eq!(d.uint().ok(), Some(4));
+        assert_eq!(d.uint().ok(), Some(1));
+        assert!(d.at_container_end());
         assert!(d.is_finished());
 
         let mut quic_buf = [0u8; 128];
@@ -1552,9 +1539,9 @@ mod tests {
         };
         let used = quic.encode_cbor(&mut quic_buf).unwrap();
         let mut qd = Decoder::new(&quic_buf[..used]);
-        assert_eq!(qd.head(), Some((5, 13)));
-        assert_eq!(qd.uint(), Some(1));
-        assert_eq!(qd.uint(), Some(2));
+        qd.begin_tagged_or_map().unwrap();
+        assert_eq!(qd.uint().ok(), Some(1));
+        assert_eq!(qd.uint().ok(), Some(2));
 
         let assocs = encode_quic_associations_response(&[QuicAssociation {
             association: Some(1),
@@ -1562,9 +1549,10 @@ mod tests {
             ..Default::default()
         }]);
         let mut ad = Decoder::new(&assocs);
-        assert_eq!(ad.head(), Some((5, 1)));
-        assert_eq!(ad.uint(), Some(1));
-        assert_eq!(ad.head(), Some((4, 1)));
+        ad.begin_tagged_or_map().unwrap();
+        assert_eq!(ad.uint().ok(), Some(1));
+        ad.begin_list().unwrap();
+        assert!(!ad.at_container_end());
 
         let bearers = encode_bearers_response(&[BearerCounters {
             name: Some("usb".to_owned()),
@@ -1572,14 +1560,17 @@ mod tests {
             ..Default::default()
         }]);
         let mut bd = Decoder::new(&bearers);
-        assert_eq!(bd.head(), Some((5, 1)));
-        assert_eq!(bd.uint(), Some(1));
-        assert_eq!(bd.head(), Some((4, 1)));
+        bd.begin_tagged_or_map().unwrap();
+        assert_eq!(bd.uint().ok(), Some(1));
+        bd.begin_list().unwrap();
+        assert!(!bd.at_container_end());
 
         let mem = encode_memory_response(4096);
         let mut md = Decoder::new(&mem);
-        assert_eq!(md.head(), Some((5, 1)));
-        assert_eq!(md.uint(), Some(12));
-        assert_eq!(md.uint(), Some(4096));
+        md.begin_tagged_or_map().unwrap();
+        assert_eq!(md.uint().ok(), Some(12));
+        assert_eq!(md.uint().ok(), Some(4096));
+        assert!(md.at_container_end());
+        assert!(md.is_finished());
     }
 }

@@ -8,10 +8,8 @@
 //! outside the announce body. Platform key storage and signing implementations
 //! remain outside this bearer-neutral module.
 
-use mesh_api::{
-    cbor::{Decoder, Encoder},
-    envelope::{Name, Record, decode},
-};
+use fval::wire::{Decoder, Encoder};
+use frpc::envelope::{Name, Record, decode};
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use sha2::{Digest, Sha256};
@@ -104,9 +102,48 @@ impl<const N: usize> Default for ServiceInfoHandoff<N> {
     }
 }
 
-/// Verify a host-observed signed identity before promoting it to ownership.
+/// Construct announce signing bytes `{1: 6, 2: kind, 5: <fields without tag 6>}`
+/// directly from received field bytes, requiring `TAGGED` (`0xF4`) and strictly
+/// ascending unique tags (`> 0`).
+pub fn signing_bytes_from_fields(kind: u64, fields: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut d = Decoder::new(fields);
+    d.begin_tagged().ok()?;
+    let mut prev_tag: Option<u64> = None;
+    let mut sig_span: Option<(usize, usize)> = None;
+    while !d.consume_break() {
+        let start = d.position();
+        let tag = d.uint().ok()?;
+        if tag == 0 || prev_tag.is_some_and(|p| tag <= p) {
+            return None;
+        }
+        prev_tag = Some(tag);
+        d.validate_value().ok()?;
+        let end = d.position();
+        if tag == FIELD_SIGNATURE {
+            sig_span = Some((start, end));
+        }
+    }
+    if !d.is_finished() {
+        return None;
+    }
+    let (sig_start, sig_end) = sig_span?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(kind).ok()?;
+    e.uint(5).ok()?;
+    e.raw(&fields[..sig_start]).ok()?;
+    e.raw(&fields[sig_end..]).ok()?;
+    e.end().ok()?;
+    Some(e.len())
+}
+
+/// Verify a host-observed signed identity directly from received `fields` bytes
+/// before promoting it to ownership.
 #[cfg(feature = "std")]
-pub fn verify_identity(announce: Announce) -> bool {
+pub fn verify_identity_fields(announce: Announce, fields: &[u8]) -> bool {
     use p256::ecdsa::signature::Verifier;
     use p256::ecdsa::{Signature, VerifyingKey};
 
@@ -123,11 +160,26 @@ pub fn verify_identity(announce: Announce) -> bool {
     let Ok(key) = VerifyingKey::from_sec1_bytes(announce.public_key()) else {
         return false;
     };
-    let mut signed = [0u8; 384];
-    let Some(used) = signing_bytes(announce, &mut signed) else {
+    let mut signed = alloc::vec![0u8; fields.len() + 32];
+    let Some(used) = signing_bytes_from_fields(announce.kind, fields, &mut signed) else {
         return false;
     };
     key.verify(&signed[..used], &signature).is_ok()
+}
+
+/// Verify a host-observed signed identity directly from the received wire packet.
+#[cfg(feature = "std")]
+pub fn verify_identity(packet: &[u8]) -> bool {
+    let Some(record) = decode(packet) else {
+        return false;
+    };
+    let Some(fields) = record.fields else {
+        return false;
+    };
+    let Some(announce) = decode_record(record) else {
+        return false;
+    };
+    verify_identity_fields(announce, fields)
 }
 
 /// Tagged component reserved for one-way presence records.
@@ -691,16 +743,18 @@ pub fn encode(announce: Announce, out: &mut [u8]) -> Option<usize> {
 /// paths. A valid response is a signed [`ANNOUNCE_DISCOVERY`] record with this
 /// request ID, encoded by [`encode_discovery_response`].
 pub fn encode_discovery_request(id: u64, out: &mut [u8]) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(4)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(ANNOUNCE_DISCOVERY)?;
-    e.uint(3)?;
-    e.uint(id)?;
-    e.uint(5)?;
-    e.map(0)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(ANNOUNCE_DISCOVERY).ok()?;
+    e.uint(3).ok()?;
+    e.uint(id).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -715,7 +769,8 @@ pub fn discovery_request_id(packet: &[u8]) -> Option<u64> {
     }
     let id = record.id?;
     let mut fields = Decoder::new(record.fields?);
-    if !matches!(fields.head(), Some((5, 0))) || !fields.is_finished() {
+    fields.begin_tagged_or_map().ok()?;
+    if !fields.at_container_end() || !fields.is_finished() {
         return None;
     }
     Some(id)
@@ -763,28 +818,30 @@ pub fn encode_with_discovery_facts(
         _ => return None,
     };
     let fields = record.fields?;
-    let mut e = Encoder::new(out);
-    e.map(if record.id.is_some() { 5 } else { 4 })?;
-    e.uint(1)?;
-    e.uint(component)?;
-    e.uint(2)?;
-    e.uint(method)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(component).ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
     if let Some(id) = record.id {
-        e.uint(3)?;
-        e.uint(id)?;
+        e.uint(3).ok()?;
+        e.uint(id).ok()?;
     }
-    e.uint(5)?;
-    e.encoded_value(fields)?;
-    e.uint(11)?;
-    e.map(2 + u64::from(facts.nan_cluster_suffix.is_some()))?;
+    e.uint(5).ok()?;
+    e.encoded_value(fields).ok()?;
+    e.uint(11).ok()?;
+    e.begin_tagged().ok()?;
     if let Some(suffix) = facts.nan_cluster_suffix {
-        e.uint(1)?;
-        e.bytes_value(&suffix)?;
+        e.uint(1).ok()?;
+        e.bytes(&suffix).ok()?;
     }
-    e.uint(2)?;
-    e.uint(u64::from(facts.nan_service_observations))?;
-    e.uint(3)?;
-    e.uint(u64::from(facts.nan_visible_nodes))?;
+    e.uint(2).ok()?;
+    e.uint(u64::from(facts.nan_service_observations)).ok()?;
+    e.uint(3).ok()?;
+    e.uint(u64::from(facts.nan_visible_nodes)).ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -793,24 +850,21 @@ pub fn encode_with_discovery_facts(
 pub fn discovery_facts(record: Record<'_>) -> Option<DiscoveryFacts> {
     let encoded = record.extensions?;
     let mut d = Decoder::new(encoded);
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
-        return None;
-    }
+    d.begin_tagged_or_map().ok()?;
     let mut facts = DiscoveryFacts::default();
     let mut services = false;
     let mut nodes = false;
-    for _ in 0..count {
-        match d.uint()? {
+    while !d.at_container_end() {
+        match d.uint().ok()? {
             1 if facts.nan_cluster_suffix.is_none() => {
-                facts.nan_cluster_suffix = Some(d.bytes_ref()?.try_into().ok()?);
+                facts.nan_cluster_suffix = Some(d.bytes().ok()?.try_into().ok()?);
             }
             2 if !services => {
-                facts.nan_service_observations = u16::try_from(d.uint()?).ok()?;
+                facts.nan_service_observations = u16::try_from(d.uint().ok()?).ok()?;
                 services = true;
             }
             3 if !nodes => {
-                facts.nan_visible_nodes = u16::try_from(d.uint()?).ok()?;
+                facts.nan_visible_nodes = u16::try_from(d.uint().ok()?).ok()?;
                 nodes = true;
             }
             _ => return None,
@@ -865,82 +919,72 @@ fn encode_inner(
         return None;
     }
     let has_signature = include_signature && supplied_signature;
-    let mut e = Encoder::new(out);
-    e.map(if id.is_some() { 4 } else { 3 })?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(announce.kind)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(announce.kind).ok()?;
     if let Some(id) = id {
-        e.uint(3)?;
-        e.uint(id)?;
+        e.uint(3).ok()?;
+        e.uint(id).ok()?;
     }
-    e.uint(5)?;
+    e.uint(5).ok()?;
     let has_descriptor =
         announce.device_class != DEVICE_CLASS_UNKNOWN || announce.probe_capabilities != 0;
-    e.map(
-        2 + u64::from(has_key)
-            + u64::from(has_signature)
-            + 2 * u64::from(has_descriptor)
-            + u64::from(has_name)
-            + u64::from(has_domain)
-            + u64::from(has_network_name)
-            + u64::from(has_wifi_channel)
-            + u64::from(has_sta_link_local_v6)
-            + u64::from(has_udp_port)
-            + u64::from(has_udp_link_local_v6)
-            + u64::from(announce.recovery),
-    )?;
-    e.uint(FIELD_DEVICE_ID)?;
-    e.bytes_value(device_id)?;
-    e.uint(FIELD_UPTIME_SECS)?;
-    e.uint(u64::from(announce.uptime_secs))?;
-    if has_descriptor {
-        e.uint(FIELD_DEVICE_CLASS)?;
-        e.uint(u64::from(announce.device_class))?;
-        e.uint(FIELD_PROBE_CAPABILITIES)?;
-        e.uint(u64::from(announce.probe_capabilities))?;
-    }
+    e.begin_tagged().ok()?;
+    e.uint(FIELD_DEVICE_ID).ok()?;
+    e.bytes(device_id).ok()?;
+    e.uint(FIELD_UPTIME_SECS).ok()?;
+    e.uint(u64::from(announce.uptime_secs)).ok()?;
     if has_key {
-        e.uint(FIELD_PUBLIC_KEY)?;
-        e.bytes_value(announce.public_key())?;
+        e.uint(FIELD_PUBLIC_KEY).ok()?;
+        e.bytes(announce.public_key()).ok()?;
     }
     if has_signature {
-        e.uint(FIELD_SIGNATURE)?;
-        e.bytes_value(announce.signature())?;
+        e.uint(FIELD_SIGNATURE).ok()?;
+        e.bytes(announce.signature()).ok()?;
+    }
+    if has_descriptor {
+        e.uint(FIELD_DEVICE_CLASS).ok()?;
+        e.uint(u64::from(announce.device_class)).ok()?;
+        e.uint(FIELD_PROBE_CAPABILITIES).ok()?;
+        e.uint(u64::from(announce.probe_capabilities)).ok()?;
     }
     if has_name {
-        e.uint(FIELD_DEVICE_NAME)?;
-        e.bytes_value(announce.device_name().expect("checked above").as_bytes())?;
-    }
-    if has_domain {
-        e.uint(FIELD_DEVICE_DOMAIN)?;
-        e.bytes_value(announce.device_domain().expect("checked above").as_bytes())?;
+        e.uint(FIELD_DEVICE_NAME).ok()?;
+        e.bytes(announce.device_name().expect("checked above").as_bytes()).ok()?;
     }
     if has_network_name {
-        e.uint(FIELD_NETWORK_NAME)?;
-        e.bytes_value(announce.network_name().expect("checked above").as_bytes())?;
-    }
-    if has_wifi_channel {
-        e.uint(FIELD_WIFI_CHANNEL)?;
-        e.uint(u64::from(announce.wifi_channel))?;
+        e.uint(FIELD_NETWORK_NAME).ok()?;
+        e.bytes(announce.network_name().expect("checked above").as_bytes()).ok()?;
     }
     if has_sta_link_local_v6 {
-        e.uint(FIELD_STA_LINK_LOCAL_V6)?;
-        e.bytes_value(&announce.sta_link_local_v6)?;
+        e.uint(FIELD_STA_LINK_LOCAL_V6).ok()?;
+        e.bytes(&announce.sta_link_local_v6).ok()?;
+    }
+    if has_wifi_channel {
+        e.uint(FIELD_WIFI_CHANNEL).ok()?;
+        e.uint(u64::from(announce.wifi_channel)).ok()?;
     }
     if has_udp_port {
-        e.uint(FIELD_UDP_PORT)?;
-        e.uint(u64::from(announce.udp_port))?;
+        e.uint(FIELD_UDP_PORT).ok()?;
+        e.uint(u64::from(announce.udp_port)).ok()?;
     }
     if has_udp_link_local_v6 {
-        e.uint(FIELD_UDP_LINK_LOCAL_V6)?;
-        e.bytes_value(&announce.udp_link_local_v6)?;
+        e.uint(FIELD_UDP_LINK_LOCAL_V6).ok()?;
+        e.bytes(&announce.udp_link_local_v6).ok()?;
+    }
+    if has_domain {
+        e.uint(FIELD_DEVICE_DOMAIN).ok()?;
+        e.bytes(announce.device_domain().expect("checked above").as_bytes()).ok()?;
     }
     if announce.recovery {
-        e.uint(FIELD_RECOVERY)?;
-        e.boolean(true)?;
+        e.uint(FIELD_RECOVERY).ok()?;
+        e.bool(true).ok()?;
     }
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -989,7 +1033,7 @@ fn is_empty_observation_request(packet: &[u8], method: u64) -> bool {
         return record.params.is_none();
     };
     let mut fields = Decoder::new(fields);
-    matches!(fields.head(), Some((5, 0))) && fields.is_finished()
+    fields.begin_tagged_or_map().is_ok() && fields.at_container_end() && fields.is_finished()
 }
 
 /// Encode the empty, bearer-neutral observation-list request.
@@ -1025,18 +1069,20 @@ fn encode_nan_target_request(
     id: u64,
     out: &mut [u8],
 ) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(4)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(method)?;
-    e.uint(3)?;
-    e.uint(id)?;
-    e.uint(5)?;
-    e.map(1)?;
-    e.uint(1)?;
-    e.bytes_value(&target)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
+    e.uint(3).ok()?;
+    e.uint(id).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.bytes(&target).ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -1057,20 +1103,22 @@ fn decode_nan_target_request(record: Record<'_>, method: u64) -> Option<[u8; 6]>
         return None;
     }
     let mut d = Decoder::new(record.fields?);
-    if d.head()? != (5, 1) || d.uint()? != 1 {
-        return None;
+    d.begin_tagged_or_map().ok()?;
+    let mut target = None;
+    while !d.at_container_end() {
+        match d.uint().ok()? {
+            1 if target.is_none() => {
+                let raw = d.bytes().ok()?;
+                target = Some(if raw.len() == 6 {
+                    raw.try_into().ok()?
+                } else {
+                    parse_mac_text(core::str::from_utf8(raw).ok()?)?
+                });
+            }
+            _ => return None,
+        }
     }
-    let value_start = d.position();
-    let target = if let Some(target) = d.bytes_ref().and_then(|value| value.try_into().ok()) {
-        target
-    } else {
-        // JSON/HTTP adapters have no byte-string scalar. Accept their
-        // canonical MAC spelling at this boundary; binary CBOR remains the
-        // preferred on-air/control representation.
-        d.set_position(value_start);
-        parse_mac_text(core::str::from_utf8(d.text_ref()?).ok()?)?
-    };
-    d.is_finished().then_some(target)
+    d.is_finished().then_some(target?)
 }
 
 fn parse_mac_text(value: &str) -> Option<[u8; 6]> {
@@ -1086,44 +1134,50 @@ fn parse_mac_text(value: &str) -> Option<[u8; 6]> {
 }
 
 fn encode_empty_observation_request(method: u64, out: &mut [u8]) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(3)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(method)?;
-    e.uint(5)?;
-    e.map(0)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
 /// Encode typed cache entries without allocating a per-bearer response.
 pub fn encode_observed_response(entries: &[ObservedAnnounce<'_>], out: &mut [u8]) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(3)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(ANNOUNCE_OBSERVED)?;
-    e.uint(5)?;
-    e.map(1)?;
-    e.uint(1)?;
-    e.array(entries.len() as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(ANNOUNCE_OBSERVED).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.begin_list().ok()?;
     for entry in entries {
-        e.map(6)?;
-        e.uint(1)?;
-        e.bytes_value(entry.device_id)?;
-        e.uint(2)?;
-        e.bytes_value(&entry.source_mac)?;
-        e.uint(3)?;
-        e.bytes_value(entry.source_ip)?;
-        e.uint(4)?;
-        e.uint(u64::from(entry.uptime_secs))?;
-        e.uint(7)?;
-        e.uint(u64::from(entry.kind))?;
-        e.uint(8)?;
-        e.uint(u64::from(entry.last_seen_ms))?;
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.bytes(entry.device_id).ok()?;
+        e.uint(2).ok()?;
+        e.bytes(&entry.source_mac).ok()?;
+        e.uint(3).ok()?;
+        e.bytes(entry.source_ip).ok()?;
+        e.uint(4).ok()?;
+        e.uint(u64::from(entry.uptime_secs)).ok()?;
+        e.uint(7).ok()?;
+        e.uint(u64::from(entry.kind)).ok()?;
+        e.uint(8).ok()?;
+        e.uint(u64::from(entry.last_seen_ms)).ok()?;
+        e.end().ok()?;
     }
+    e.end().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -1133,33 +1187,37 @@ pub fn encode_followups_observed_response(
     entries: &[ObservedFollowup],
     out: &mut [u8],
 ) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(3)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(ANNOUNCE_FOLLOWUPS_OBSERVED)?;
-    e.uint(5)?;
-    e.map(1)?;
-    e.uint(1)?;
-    e.array(entries.len() as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(ANNOUNCE_FOLLOWUPS_OBSERVED).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.begin_list().ok()?;
     for entry in entries {
-        e.map(7)?;
-        e.uint(1)?;
-        e.bytes_value(&entry.source)?;
-        e.uint(2)?;
-        e.bytes_value(&entry.target)?;
-        e.uint(3)?;
-        e.uint(u64::from(entry.msg_type))?;
-        e.uint(4)?;
-        e.uint(u64::from(entry.seq))?;
-        e.uint(5)?;
-        e.uint(u64::from(entry.payload_len))?;
-        e.uint(6)?;
-        e.uint(u64::from(entry.payload_hash))?;
-        e.uint(7)?;
-        e.uint(u64::from(entry.last_seen_ms))?;
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.bytes(&entry.source).ok()?;
+        e.uint(2).ok()?;
+        e.bytes(&entry.target).ok()?;
+        e.uint(3).ok()?;
+        e.uint(u64::from(entry.msg_type)).ok()?;
+        e.uint(4).ok()?;
+        e.uint(u64::from(entry.seq)).ok()?;
+        e.uint(5).ok()?;
+        e.uint(u64::from(entry.payload_len)).ok()?;
+        e.uint(6).ok()?;
+        e.uint(u64::from(entry.payload_hash)).ok()?;
+        e.uint(7).ok()?;
+        e.uint(u64::from(entry.last_seen_ms)).ok()?;
+        e.end().ok()?;
     }
+    e.end().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -1170,113 +1228,106 @@ pub fn encode_devices_observed_response(
     entries: &[ObservedDevice<'_>],
     out: &mut [u8],
 ) -> Option<usize> {
-    let mut e = Encoder::new(out);
-    e.map(3)?;
-    e.uint(1)?;
-    e.uint(ANNOUNCE_COMPONENT)?;
-    e.uint(2)?;
-    e.uint(ANNOUNCE_DEVICES_OBSERVED)?;
-    e.uint(5)?;
-    e.map(1)?;
-    e.uint(1)?;
-    e.array(entries.len() as u64)?;
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
+    e.uint(2).ok()?;
+    e.uint(ANNOUNCE_DEVICES_OBSERVED).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.uint(1).ok()?;
+    e.begin_list().ok()?;
     for entry in entries {
-        let optional = u64::from(entry.bssid.is_some())
-            + u64::from(entry.channel.is_some())
-            + u64::from(entry.bearer.is_some())
-            + u64::from(entry.rssi_dbm.is_some())
-            + u64::from(entry.name.is_some())
-            + u64::from(entry.vip6.is_some())
-            + u64::from(entry.device_class.is_some())
-            + u64::from(entry.probe_capabilities.is_some())
-            + u64::from(entry.authenticated.is_some())
-            + u64::from(entry.uptime_secs.is_some())
-            + u64::from(entry.udp_endpoint.is_some())
-            + u64::from(entry.network_name.is_some());
-        e.map(13 + optional)?;
-        e.uint(1)?;
-        e.bytes_value(entry.device_id)?;
+        e.begin_tagged().ok()?;
+        e.uint(1).ok()?;
+        e.bytes(entry.device_id).ok()?;
         // The receiver-local peer MAC is needed to merge observations from
         // several devices when the peer has not yet supplied a signed
         // identity hint. It is observation metadata, never an identity claim.
-        e.uint(2)?;
-        e.bytes_value(&entry.peer)?;
+        e.uint(2).ok()?;
+        e.bytes(&entry.peer).ok()?;
         if let Some(bssid) = entry.bssid {
-            e.uint(3)?;
-            e.bytes_value(&bssid)?;
+            e.uint(3).ok()?;
+            e.bytes(&bssid).ok()?;
         }
-        if let Some(channel) = entry.channel {
-            e.uint(15)?;
-            e.uint(u64::from(channel))?;
-        }
-        e.uint(4)?;
-        e.uint(u64::from(entry.available_fields))?;
-        e.uint(5)?;
-        e.uint(u64::from(entry.first_seen_ms))?;
-        e.uint(6)?;
-        e.uint(u64::from(entry.last_seen_ms))?;
-        e.uint(7)?;
-        e.uint(u64::from(entry.packets))?;
-        e.uint(8)?;
-        e.uint(u64::from(entry.active_publish_rx))?;
-        e.uint(9)?;
-        e.uint(u64::from(entry.active_subscribe_rx))?;
-        e.uint(10)?;
-        e.uint(u64::from(entry.followup_rx))?;
-        e.uint(11)?;
-        e.uint(u64::from(entry.last_kind))?;
-        e.uint(12)?;
-        e.uint(u64::from(entry.last_payload_len))?;
-        e.uint(13)?;
-        e.uint(u64::from(entry.last_payload_hash))?;
+        e.uint(4).ok()?;
+        e.uint(u64::from(entry.available_fields)).ok()?;
+        e.uint(5).ok()?;
+        e.uint(u64::from(entry.first_seen_ms)).ok()?;
+        e.uint(6).ok()?;
+        e.uint(u64::from(entry.last_seen_ms)).ok()?;
+        e.uint(7).ok()?;
+        e.uint(u64::from(entry.packets)).ok()?;
+        e.uint(8).ok()?;
+        e.uint(u64::from(entry.active_publish_rx)).ok()?;
+        e.uint(9).ok()?;
+        e.uint(u64::from(entry.active_subscribe_rx)).ok()?;
+        e.uint(10).ok()?;
+        e.uint(u64::from(entry.followup_rx)).ok()?;
+        e.uint(11).ok()?;
+        e.uint(u64::from(entry.last_kind)).ok()?;
+        e.uint(12).ok()?;
+        e.uint(u64::from(entry.last_payload_len)).ok()?;
+        e.uint(13).ok()?;
+        e.uint(u64::from(entry.last_payload_hash)).ok()?;
         // Keep this explicit rather than requiring a UI to know which bit
         // definitions a particular firmware image supports.  The native
         // peer itself remains deliberately absent.
-        e.uint(14)?;
+        e.uint(14).ok()?;
         e.uint(u64::from(
             crate::discovery::OBSERVATION_ALL_FIELDS & !entry.available_fields,
-        ))?;
+        ))
+        .ok()?;
+        if let Some(channel) = entry.channel {
+            e.uint(15).ok()?;
+            e.uint(u64::from(channel)).ok()?;
+        }
         if let Some(bearer) = entry.bearer {
-            e.uint(16)?;
-            e.text_value(bearer.as_bytes())?;
+            e.uint(16).ok()?;
+            e.bytes(bearer.as_bytes()).ok()?;
         }
         if let Some(rssi) = entry.rssi_dbm {
-            e.uint(17)?;
-            e.int(i64::from(rssi))?;
+            e.uint(17).ok()?;
+            e.int(i64::from(rssi)).ok()?;
         }
         if let Some(name) = entry.name {
-            e.uint(18)?;
-            e.text_value(name.as_bytes())?;
+            e.uint(18).ok()?;
+            e.bytes(name.as_bytes()).ok()?;
         }
         if let Some(vip6) = entry.vip6 {
-            e.uint(19)?;
-            e.bytes_value(&vip6)?;
+            e.uint(19).ok()?;
+            e.bytes(&vip6).ok()?;
         }
         if let Some(class) = entry.device_class {
-            e.uint(20)?;
-            e.uint(u64::from(class))?;
+            e.uint(20).ok()?;
+            e.uint(u64::from(class)).ok()?;
         }
         if let Some(capabilities) = entry.probe_capabilities {
-            e.uint(21)?;
-            e.uint(u64::from(capabilities))?;
+            e.uint(21).ok()?;
+            e.uint(u64::from(capabilities)).ok()?;
         }
         if let Some(authenticated) = entry.authenticated {
-            e.uint(22)?;
-            e.bool(authenticated)?;
+            e.uint(22).ok()?;
+            e.bool(authenticated).ok()?;
         }
         if let Some(uptime) = entry.uptime_secs {
-            e.uint(23)?;
-            e.uint(u64::from(uptime))?;
+            e.uint(23).ok()?;
+            e.uint(u64::from(uptime)).ok()?;
         }
         if let Some(endpoint) = entry.udp_endpoint {
-            e.uint(24)?;
-            e.text_value(endpoint.as_bytes())?;
+            e.uint(24).ok()?;
+            e.bytes(endpoint.as_bytes()).ok()?;
         }
         if let Some(network) = entry.network_name {
-            e.uint(25)?;
-            e.text_value(network.as_bytes())?;
+            e.uint(25).ok()?;
+            e.bytes(network.as_bytes()).ok()?;
         }
+        e.end().ok()?;
     }
+    e.end().ok()?;
+    e.end().ok()?;
+    e.end().ok()?;
     Some(e.len())
 }
 
@@ -1290,56 +1341,51 @@ pub fn decode_devices_observed_response(packet: &[u8]) -> Option<Vec<ObservedDev
         return None;
     }
     let mut result = Decoder::new(record.result?);
-    if result.head()? != (5, 1) || result.uint()? != 1 {
+    result.begin_tagged_or_map().ok()?;
+    if result.uint().ok()? != 1 {
         return None;
     }
-    let (major, count) = result.head()?;
-    if major != 4 {
-        return None;
-    }
+    result.begin_list().ok()?;
     let mut devices = Vec::new();
-    for _ in 0..count {
-        let (major, fields) = result.head()?;
-        if major != 5 {
-            return None;
-        }
+    while !result.at_container_end() {
+        result.begin_tagged_or_map().ok()?;
         let mut device = ObservedDeviceOwned::default();
-        for _ in 0..fields {
-            match result.uint()? {
-                1 => device.device_id.extend_from_slice(result.bytes_ref()?),
+        while !result.at_container_end() {
+            match result.uint().ok()? {
+                1 => device.device_id.extend_from_slice(result.bytes().ok()?),
                 2 => {
-                    let peer: [u8; 6] = result.bytes_ref()?.try_into().ok()?;
+                    let peer: [u8; 6] = result.bytes().ok()?.try_into().ok()?;
                     device.peer = (peer != [0; 6]).then_some(peer);
                 }
-                3 => device.bssid = Some(result.bytes_ref()?.try_into().ok()?),
-                4 => device.available_fields = u32::try_from(result.uint()?).ok()?,
-                5 => device.first_seen_ms = u32::try_from(result.uint()?).ok()?,
-                6 => device.last_seen_ms = u32::try_from(result.uint()?).ok()?,
-                7 => device.packets = u32::try_from(result.uint()?).ok()?,
-                8 => device.active_publish_rx = u32::try_from(result.uint()?).ok()?,
-                9 => device.active_subscribe_rx = u32::try_from(result.uint()?).ok()?,
-                10 => device.followup_rx = u32::try_from(result.uint()?).ok()?,
-                11 => device.last_kind = u8::try_from(result.uint()?).ok()?,
-                12 => device.last_payload_len = u16::try_from(result.uint()?).ok()?,
-                13 => device.last_payload_hash = u32::try_from(result.uint()?).ok()?,
-                14 => device.unavailable_fields = u32::try_from(result.uint()?).ok()?,
-                15 => device.channel = Some(u8::try_from(result.uint()?).ok()?),
-                16 => device.bearer = Some(String::from_utf8(result.text_ref()?.to_vec()).ok()?),
-                17 => device.rssi_dbm = Some(i16::try_from(result.int()?).ok()?),
-                18 => device.name = Some(String::from_utf8(result.text_ref()?.to_vec()).ok()?),
-                19 => device.vip6 = Some(result.bytes_ref()?.try_into().ok()?),
-                20 => device.device_class = Some(u8::try_from(result.uint()?).ok()?),
-                21 => device.probe_capabilities = Some(u16::try_from(result.uint()?).ok()?),
-                22 => device.authenticated = Some(result.bool()?),
-                23 => device.uptime_secs = Some(u32::try_from(result.uint()?).ok()?),
-                24 => device.udp_endpoint = Some(String::from_utf8(result.text_ref()?.to_vec()).ok()?),
-                25 => device.network_name = Some(String::from_utf8(result.text_ref()?.to_vec()).ok()?),
-                _ => result.skip()?,
+                3 => device.bssid = Some(result.bytes().ok()?.try_into().ok()?),
+                4 => device.available_fields = u32::try_from(result.uint().ok()?).ok()?,
+                5 => device.first_seen_ms = u32::try_from(result.uint().ok()?).ok()?,
+                6 => device.last_seen_ms = u32::try_from(result.uint().ok()?).ok()?,
+                7 => device.packets = u32::try_from(result.uint().ok()?).ok()?,
+                8 => device.active_publish_rx = u32::try_from(result.uint().ok()?).ok()?,
+                9 => device.active_subscribe_rx = u32::try_from(result.uint().ok()?).ok()?,
+                10 => device.followup_rx = u32::try_from(result.uint().ok()?).ok()?,
+                11 => device.last_kind = u8::try_from(result.uint().ok()?).ok()?,
+                12 => device.last_payload_len = u16::try_from(result.uint().ok()?).ok()?,
+                13 => device.last_payload_hash = u32::try_from(result.uint().ok()?).ok()?,
+                14 => device.unavailable_fields = u32::try_from(result.uint().ok()?).ok()?,
+                15 => device.channel = Some(u8::try_from(result.uint().ok()?).ok()?),
+                16 => device.bearer = Some(String::from_utf8(result.bytes().ok()?.to_vec()).ok()?),
+                17 => device.rssi_dbm = Some(i16::try_from(result.int().ok()?).ok()?),
+                18 => device.name = Some(String::from_utf8(result.bytes().ok()?.to_vec()).ok()?),
+                19 => device.vip6 = Some(result.bytes().ok()?.try_into().ok()?),
+                20 => device.device_class = Some(u8::try_from(result.uint().ok()?).ok()?),
+                21 => device.probe_capabilities = Some(u16::try_from(result.uint().ok()?).ok()?),
+                22 => device.authenticated = Some(result.bool().ok()?),
+                23 => device.uptime_secs = Some(u32::try_from(result.uint().ok()?).ok()?),
+                24 => device.udp_endpoint = Some(String::from_utf8(result.bytes().ok()?.to_vec()).ok()?),
+                25 => device.network_name = Some(String::from_utf8(result.bytes().ok()?.to_vec()).ok()?),
+                _ => result.skip().ok()?,
             }
         }
         devices.push(device);
     }
-    result.is_finished().then_some(devices)
+    (result.at_container_end() && result.is_finished()).then_some(devices)
 }
 
 pub fn decode_record(record: Record<'_>) -> Option<Announce> {
@@ -1357,10 +1403,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
         _ => return None,
     };
     let mut d = Decoder::new(record.fields?);
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
-        return None;
-    }
+    d.begin_tagged_or_map().ok()?;
     let mut announce = Announce {
         kind,
         device_id: [0; MAX_DEVICE_ID],
@@ -1386,23 +1429,29 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
         udp_link_local_v6_present: false,
         recovery: false,
     };
-    for _ in 0..count {
-        match d.uint()? {
+    let mut prev_tag: Option<u64> = None;
+    while !d.consume_break() {
+        let tag = d.uint().ok()?;
+        if tag == 0 || prev_tag.is_some_and(|p| tag <= p) {
+            return None;
+        }
+        prev_tag = Some(tag);
+        match tag {
             FIELD_DEVICE_ID => {
-                let id = d.bytes_ref()?;
+                let id = d.bytes().ok()?;
                 if id.is_empty() || id.len() > MAX_DEVICE_ID {
                     return None;
                 }
                 announce.device_id[..id.len()].copy_from_slice(id);
                 announce.device_id_len = id.len() as u8;
             }
-            FIELD_UPTIME_SECS => announce.uptime_secs = u32::try_from(d.uint()?).ok()?,
-            FIELD_DEVICE_CLASS => announce.device_class = u8::try_from(d.uint()?).ok()?,
+            FIELD_UPTIME_SECS => announce.uptime_secs = u32::try_from(d.uint().ok()?).ok()?,
+            FIELD_DEVICE_CLASS => announce.device_class = u8::try_from(d.uint().ok()?).ok()?,
             FIELD_PROBE_CAPABILITIES => {
-                announce.probe_capabilities = u16::try_from(d.uint()?).ok()?
+                announce.probe_capabilities = u16::try_from(d.uint().ok()?).ok()?
             }
             FIELD_PUBLIC_KEY => {
-                let key = d.bytes_ref()?;
+                let key = d.bytes().ok()?;
                 if key.is_empty() || key.len() > MAX_PUBLIC_KEY || !announce.public_key().is_empty()
                 {
                     return None;
@@ -1411,7 +1460,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 announce.public_key_len = key.len() as u8;
             }
             FIELD_SIGNATURE => {
-                let signature = d.bytes_ref()?;
+                let signature = d.bytes().ok()?;
                 if signature.len() != SIGNATURE_LEN || !announce.signature().is_empty() {
                     return None;
                 }
@@ -1419,7 +1468,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 announce.signature_len = SIGNATURE_LEN as u8;
             }
             FIELD_DEVICE_NAME => {
-                let name = d.bytes_ref()?;
+                let name = d.bytes().ok()?;
                 if name.is_empty()
                     || name.len() > MAX_DEVICE_NAME
                     || core::str::from_utf8(name).is_err()
@@ -1431,7 +1480,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 announce.device_name_len = name.len() as u8;
             }
             FIELD_DEVICE_DOMAIN => {
-                let domain = d.bytes_ref()?;
+                let domain = d.bytes().ok()?;
                 if domain.is_empty()
                     || domain.len() > MAX_DEVICE_DOMAIN
                     || core::str::from_utf8(domain).is_err()
@@ -1443,7 +1492,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 announce.device_domain_len = domain.len() as u8;
             }
             FIELD_NETWORK_NAME => {
-                let name = d.bytes_ref()?;
+                let name = d.bytes().ok()?;
                 if name.is_empty()
                     || name.len() > MAX_NETWORK_NAME
                     || core::str::from_utf8(name).is_err()
@@ -1458,14 +1507,14 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 if announce.wifi_channel != 0 {
                     return None;
                 }
-                let channel = u8::try_from(d.uint()?).ok()?;
+                let channel = u8::try_from(d.uint().ok()?).ok()?;
                 if !(1..=13).contains(&channel) {
                     return None;
                 }
                 announce.wifi_channel = channel;
             }
             FIELD_STA_LINK_LOCAL_V6 => {
-                let address: [u8; 16] = d.bytes_ref()?.try_into().ok()?;
+                let address: [u8; 16] = d.bytes().ok()?.try_into().ok()?;
                 if announce.sta_link_local_v6_present {
                     return None;
                 }
@@ -1475,7 +1524,7 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 if announce.udp_port != 0 {
                     return None;
                 }
-                let port = u16::try_from(d.uint()?).ok()?;
+                let port = u16::try_from(d.uint().ok()?).ok()?;
                 if port == 0 {
                     return None;
                 }
@@ -1485,16 +1534,16 @@ pub fn decode_record(record: Record<'_>) -> Option<Announce> {
                 if announce.udp_link_local_v6_present {
                     return None;
                 }
-                let address: [u8; 16] = d.bytes_ref()?.try_into().ok()?;
+                let address: [u8; 16] = d.bytes().ok()?.try_into().ok()?;
                 announce.set_udp_link_local_v6(address);
             }
             FIELD_RECOVERY => {
-                if announce.recovery || !d.boolean()? {
+                if announce.recovery || !d.bool().ok()? {
                     return None;
                 }
                 announce.recovery = true;
             }
-            _ => d.skip()?,
+            _ => d.validate_value().ok()?,
         }
     }
     (announce.device_id_len != 0
@@ -1737,12 +1786,12 @@ mod tests {
         let entries = [entry; 10];
         let mut direct = [0; 1_100];
         let direct_len = encode_devices_observed_response(&entries, &mut direct).unwrap();
-        let fields = mesh_api::envelope::decode(&direct[..direct_len])
+        let fields = frpc::envelope::decode(&direct[..direct_len])
             .unwrap()
             .fields
             .unwrap();
         let mut response = [0; 1_100];
-        let response_len = mesh_api::envelope::encode_numeric_response(
+        let response_len = frpc::envelope::encode_numeric_response(
             ANNOUNCE_COMPONENT,
             ANNOUNCE_DEVICES_OBSERVED,
             7,
@@ -1781,9 +1830,9 @@ mod tests {
         };
         let mut direct = [0; 600];
         let used = encode_devices_observed_response(&[row, plain], &mut direct).unwrap();
-        let fields = mesh_api::envelope::decode(&direct[..used]).unwrap().fields.unwrap();
+        let fields = frpc::envelope::decode(&direct[..used]).unwrap().fields.unwrap();
         let mut response = [0; 700];
-        let len = mesh_api::envelope::encode_numeric_response(
+        let len = frpc::envelope::encode_numeric_response(
             ANNOUNCE_COMPONENT,
             ANNOUNCE_DEVICES_OBSERVED,
             3,
@@ -1814,7 +1863,7 @@ mod tests {
         let target = [0xd8, 0xa0, 0x1d, 0x4c, 0x5e, 0x1c];
         let mut wire = [0; 48];
         let used = encode_nan_wakeup_request(target, 7, &mut wire).unwrap();
-        let record = mesh_api::envelope::decode(&wire[..used]).unwrap();
+        let record = frpc::envelope::decode(&wire[..used]).unwrap();
         assert_eq!(record.id, Some(7));
         assert_eq!(decode_nan_wakeup_request(record), Some(target));
     }
@@ -1862,5 +1911,158 @@ mod tests {
         assert_eq!(Some(address), virtual_ip6(key));
         assert_eq!(virtual_ip6(&[]), None);
         assert_eq!(identity_hint(&[]), None);
+    }
+
+    #[test]
+    fn signature_verification_covers_raw_fields_with_unknown_fields_and_ascending_tags() {
+        use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+        let key = SigningKey::from(p256::SecretKey::from_slice(&[9; 32]).unwrap());
+        let pub_bytes = key.verifying_key().to_sec1_point(true);
+        let pub_slice = pub_bytes.as_bytes();
+        let digest = Sha256::digest(pub_slice);
+        let dev_id = &digest[..16];
+
+        let mut unsigned_buf = [0u8; 256];
+        let mut e = Encoder::from_slice(&mut unsigned_buf);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.begin_tagged().unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.uint(FIELD_UPTIME_SECS).unwrap();
+        e.uint(7).unwrap();
+        e.uint(FIELD_PUBLIC_KEY).unwrap();
+        e.bytes(pub_slice).unwrap();
+        e.uint(99).unwrap();
+        e.bytes(b"extra").unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let ulen = e.len();
+        let sig: Signature = key.sign(&unsigned_buf[..ulen]);
+
+        let mut signed_buf = [0u8; 320];
+        let mut e = Encoder::from_slice(&mut signed_buf);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.begin_tagged().unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.uint(FIELD_UPTIME_SECS).unwrap();
+        e.uint(7).unwrap();
+        e.uint(FIELD_PUBLIC_KEY).unwrap();
+        e.bytes(pub_slice).unwrap();
+        e.uint(FIELD_SIGNATURE).unwrap();
+        e.bytes(&sig.to_bytes()).unwrap();
+        e.uint(99).unwrap();
+        e.bytes(b"extra").unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let slen = e.len();
+        assert!(verify_identity(&signed_buf[..slen]));
+
+        // MAP (0xF3) inner container must fail signed verification even if signature matches.
+        let mut map_buf = [0u8; 320];
+        let mut e = Encoder::from_slice(&mut map_buf);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.begin_map().unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.uint(FIELD_UPTIME_SECS).unwrap();
+        e.uint(7).unwrap();
+        e.uint(FIELD_PUBLIC_KEY).unwrap();
+        e.bytes(pub_slice).unwrap();
+        e.uint(FIELD_SIGNATURE).unwrap();
+        e.bytes(&sig.to_bytes()).unwrap();
+        e.uint(99).unwrap();
+        e.bytes(b"extra").unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let mlen = e.len();
+        assert!(!verify_identity(&map_buf[..mlen]));
+
+        // Out-of-order tags fail decode_announce and verify_identity.
+        let mut ooo = [0u8; 128];
+        let mut e = Encoder::from_slice(&mut ooo);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.begin_tagged().unwrap();
+        e.uint(FIELD_UPTIME_SECS).unwrap();
+        e.uint(7).unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let ooo_len = e.len();
+        assert!(decode_announce(&ooo[..ooo_len]).is_none());
+        assert!(!verify_identity(&ooo[..ooo_len]));
+
+        // Duplicate tags fail decode_announce and verify_identity.
+        let mut dup = [0u8; 128];
+        let mut e = Encoder::from_slice(&mut dup);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.begin_tagged().unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.uint(FIELD_DEVICE_ID).unwrap();
+        e.bytes(dev_id).unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let dup_len = e.len();
+        assert!(decode_announce(&dup[..dup_len]).is_none());
+
+        // Injecting unsigned field 99 into an already-signed announce breaks verification.
+        let mut announce = Announce::discovery(
+            dev_id.try_into().unwrap(),
+            16,
+            7,
+        );
+        assert!(announce.set_public_key(pub_slice));
+        let mut sbytes = [0u8; 256];
+        let sn = signing_bytes(announce, &mut sbytes).unwrap();
+        let ssig: Signature = key.sign(&sbytes[..sn]);
+        assert!(announce.set_signature(&ssig.to_bytes()));
+        let mut base = [0u8; 256];
+        let bn = encode(announce, &mut base).unwrap();
+        assert!(verify_identity(&base[..bn]));
+        let brec = decode(&base[..bn]).unwrap();
+        let bf = brec.fields.unwrap();
+        let mut injected = [0u8; 320];
+        let mut e = Encoder::from_slice(&mut injected);
+        e.begin_tagged().unwrap();
+        e.uint(1).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
+        e.uint(2).unwrap();
+        e.uint(ANNOUNCE_DISCOVERY).unwrap();
+        e.uint(5).unwrap();
+        e.raw(&bf[..bf.len() - 1]).unwrap();
+        e.uint(99).unwrap();
+        e.bytes(b"tamper").unwrap();
+        e.end().unwrap();
+        e.end().unwrap();
+        let ilen = e.len();
+        assert!(decode_announce(&injected[..ilen]).is_some());
+        assert!(!verify_identity(&injected[..ilen]));
     }
 }

@@ -22,6 +22,7 @@ pub struct MulticastDiscoveryPeer {
     pub peer: std::net::SocketAddr,
     pub announce: crate::announce::Announce,
     pub facts: Option<crate::announce::DiscoveryFacts>,
+    pub record: Vec<u8>,
 }
 
 /// Send one tagged discovery request on every local IPv6 multicast scope and
@@ -79,7 +80,7 @@ pub fn discover_multicast_ipv6() -> Result<Vec<MulticastDiscoveryPeer>, String> 
         let Ok((used, source)) = socket.recv_from(&mut input) else {
             continue;
         };
-        let Some(record) = mesh_api::envelope::decode(&input[..used]) else {
+        let Some(record) = frpc::envelope::decode(&input[..used]) else {
             continue;
         };
         if record.id != Some(request_id) {
@@ -100,6 +101,7 @@ pub fn discover_multicast_ipv6() -> Result<Vec<MulticastDiscoveryPeer>, String> 
             peer,
             announce,
             facts,
+            record: input[..used].to_vec(),
         });
     }
     Ok(peers)
@@ -117,9 +119,9 @@ pub fn multicast_service_endpoint(mut source: std::net::SocketAddr, announce: &c
     source
 }
 
-/// Exchange one raw discovery record with an already known UDP endpoint.
-/// The endpoint commonly uses the service port (`3339` on ESP), but the
-/// payload remains discovery protocol data and never enters QUIC.
+/// Exchange one raw discovery record with an already known UDP discovery endpoint.
+/// Directed raw discovery targets the discovery UDP port (`5227`,
+/// [`crate::udp::MULTICAST_PORT`]) and never enters the QUIC UDP port (`3339`).
 #[cfg(feature = "std")]
 pub fn discover_udp(
     peer: std::net::SocketAddr,
@@ -152,7 +154,7 @@ pub fn discover_udp(
             "directed discovery response came from unexpected peer {source}"
         ));
     }
-    let record = mesh_api::envelope::decode(&response[..used])
+    let record = frpc::envelope::decode(&response[..used])
         .ok_or_else(|| "directed discovery response is not tagged CBOR".to_owned())?;
     if record.id != Some(request_id) {
         return Err("directed discovery response has the wrong request ID".to_owned());

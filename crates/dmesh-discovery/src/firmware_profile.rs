@@ -5,7 +5,8 @@
 //! supplies persistence and applies the resulting profile to its radio.
 
 use crate::control::{self, TransportConfig, TransportKind};
-use mesh_api::{cbor::Encoder, envelope as tagged};
+use fval::wire::Encoder;
+use frpc::envelope as tagged;
 
 /// Stable `lmesh-wifi` event destination until an event handler selects a
 /// different endpoint. This is not the raw UDP6 bearer port (3339), and it
@@ -202,10 +203,11 @@ pub fn encode_profile_control_response(
     let id = record.id?;
     if let Some(request) = control::decode_record(record) {
         let mut result = [0u8; 80];
-        let mut encoder = Encoder::new(&mut result);
+        let mut encoder = Encoder::from_slice(&mut result);
         let _ = profile;
         let _ = request;
-        encoder.map(0)?;
+        encoder.begin_tagged().ok()?;
+        encoder.end().ok()?;
         let used = encoder.len();
         drop(encoder);
         return tagged::encode_numeric_response(

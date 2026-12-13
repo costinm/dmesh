@@ -283,7 +283,7 @@ fn update_battery_state(payload: &[u8]) -> anyhow::Result<Value> {
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_battery_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     let (method, id) = crate::android_api::decode_telemetry_request_record(record)?;
     if method != crate::android_api::BATTERY_METHOD {
         return None;
@@ -292,7 +292,7 @@ pub(crate) fn android_battery_response(request: &[u8]) -> Option<Vec<u8>> {
     let mut result = [0u8; 128];
     let used = crate::android_api::encode_battery_status(state, &mut result)?;
     let mut response = [0u8; 160];
-    let size = mesh_api::envelope::encode_numeric_response(
+    let size = frpc::envelope::encode_numeric_response(
         crate::android_api::TELEMETRY_COMPONENT,
         method,
         id,
@@ -309,7 +309,7 @@ pub(crate) fn android_telemetry_response(request: &[u8]) -> Option<Vec<u8>> {
         encode_nan_status,
     };
 
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     let (method, id) = decode_telemetry_request_record(record)?;
     let mut result = [0u8; 128];
     let used = match method {
@@ -329,7 +329,7 @@ pub(crate) fn android_telemetry_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
     let mut response = [0u8; 160];
-    let size = mesh_api::envelope::encode_numeric_response(
+    let size = frpc::envelope::encode_numeric_response(
         TELEMETRY_COMPONENT,
         method,
         id,
@@ -361,7 +361,7 @@ fn android_quic_metrics_handler(
     _timeout_ms: Option<u64>,
 ) -> crate::android_api::UnaryReply {
     Box::pin(async move {
-        let record = mesh_api::envelope::decode(&request)?;
+        let record = frpc::envelope::decode(&request)?;
         let (method, id) = crate::android_api::decode_telemetry_request_record(record)?;
         if method != crate::android_api::QUIC_METRICS_METHOD {
             return None;
@@ -370,7 +370,7 @@ fn android_quic_metrics_handler(
         let mut result = [0u8; crate::android_api::TELEMETRY_RESPONSE_MAX_BYTES];
         let used = telemetry.encode_cbor(&mut result)?;
         let mut response = [0u8; 640];
-        let size = mesh_api::envelope::encode_numeric_response(
+        let size = frpc::envelope::encode_numeric_response(
             crate::android_api::TELEMETRY_COMPONENT,
             method,
             id,
@@ -408,12 +408,12 @@ fn android_json_response(
     method: u64,
     result: &Value,
 ) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     let id = record.id?;
     let mut encoded = [0u8; 1400];
     let used = crate::android_api::encode_json_value(result, &mut encoded)?;
     let mut response = [0u8; 1500];
-    let size = mesh_api::envelope::encode_numeric_response(
+    let size = frpc::envelope::encode_numeric_response(
         component,
         method,
         id,
@@ -427,19 +427,19 @@ fn android_json_response(
 /// role deliberately does not implement.
 #[cfg(target_os = "android")]
 fn android_numeric_error(request: &[u8], message: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     let component = match record.component? {
-        mesh_api::envelope::Name::Tag(value) => value,
+        frpc::envelope::Name::Tag(value) => value,
         _ => return None,
     };
     let method = match record.method? {
-        mesh_api::envelope::Name::Tag(value) => value,
+        frpc::envelope::Name::Tag(value) => value,
         _ => return None,
     };
     let id = record.id?;
     let mut response = [0u8; 160];
     let size =
-        mesh_api::envelope::encode_numeric_error(component, method, id, message, &mut response)?;
+        frpc::envelope::encode_numeric_error(component, method, id, message, &mut response)?;
     Some(response[..size].to_vec())
 }
 
@@ -448,11 +448,11 @@ fn android_numeric_error(request: &[u8], message: &[u8]) -> Option<Vec<u8>> {
 /// conservatively: fields without a retained observation stay unavailable.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_diag_status_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
-    let mesh_api::envelope::Name::Tag(component) = record.component? else {
+    let record = frpc::envelope::decode(request)?;
+    let frpc::envelope::Name::Tag(component) = record.component? else {
         return None;
     };
-    let mesh_api::envelope::Name::Tag(method) = record.method? else {
+    let frpc::envelope::Name::Tag(method) = record.method? else {
         return None;
     };
     if component != crate::android_api::DIAGNOSTIC_COMPONENT
@@ -475,11 +475,11 @@ pub(crate) fn android_diag_status_response(request: &[u8]) -> Option<Vec<u8>> {
 /// Shared component-9 `services`: the built-in tagged service catalog.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_services_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
-    let mesh_api::envelope::Name::Tag(component) = record.component? else {
+    let record = frpc::envelope::decode(request)?;
+    let frpc::envelope::Name::Tag(component) = record.component? else {
         return None;
     };
-    let mesh_api::envelope::Name::Tag(method) = record.method? else {
+    let frpc::envelope::Name::Tag(method) = record.method? else {
         return None;
     };
     if component != crate::android_api::DIAGNOSTIC_COMPONENT
@@ -490,7 +490,7 @@ pub(crate) fn android_services_response(request: &[u8]) -> Option<Vec<u8>> {
     let id = record.id?;
     let catalog = crate::android_api::global_router().encode_service_catalog();
     let mut response = vec![0u8; catalog.len() + 64];
-    let size = mesh_api::envelope::encode_numeric_response(
+    let size = frpc::envelope::encode_numeric_response(
         crate::android_api::DIAGNOSTIC_COMPONENT,
         method,
         id,
@@ -521,11 +521,11 @@ pub(crate) fn android_identity_response(request: &[u8]) -> Option<Vec<u8>> {
 /// adapter keeps its own command names; the numeric surface projects them.
 #[cfg(target_os = "android")]
 pub(crate) fn android_ble_component_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
-    let mesh_api::envelope::Name::Tag(component) = record.component? else {
+    let record = frpc::envelope::decode(request)?;
+    let frpc::envelope::Name::Tag(component) = record.component? else {
         return None;
     };
-    let mesh_api::envelope::Name::Tag(method) = record.method? else {
+    let frpc::envelope::Name::Tag(method) = record.method? else {
         return None;
     };
     if component != crate::android_api::BLE_COMPONENT {
@@ -534,17 +534,18 @@ pub(crate) fn android_ble_component_response(request: &[u8]) -> Option<Vec<u8>> 
     let fields = record.fields;
     let field_uint = |tag: u64| -> Option<u64> {
         let fields = fields?;
-        let mut decoder = mesh_api::cbor::Decoder::new(fields);
-        let (major, count) = decoder.head()?;
-        if major != 5 {
-            return None;
-        }
-        for _ in 0..count {
-            let key = decoder.uint()?;
+        let mut decoder = fval::wire::Decoder::new(fields);
+        decoder.begin_tagged_or_map().ok()?;
+        while !decoder.at_container_end() {
+            let key = decoder.uint().ok()?;
             if key == tag {
-                return decoder.uint_or_text();
+                return match decoder.next().ok()? {
+                    fval::wire::Token::Uint(v) => Some(v),
+                    fval::wire::Token::Bytes(b) => core::str::from_utf8(b).ok()?.parse::<u64>().ok(),
+                    _ => None,
+                };
             }
-            decoder.skip()?;
+            decoder.skip().ok()?;
         }
         None
     };
@@ -604,7 +605,7 @@ fn update_local_networks(payload: &[u8]) -> anyhow::Result<usize> {
 /// Android's UI can still read its local JSON inventory.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn android_discovery_nodes_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     if record.to.is_some()
         || record.id.is_none()
         || !dmesh_discovery::announce::is_devices_observed_request(request)
@@ -630,9 +631,9 @@ impl crate::android_api::StreamMethodHandler for AndroidDiscoveryNodes {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + 'a>> {
         Box::pin(async move {
             use tokio::io::AsyncWriteExt;
-            let Some(record) = mesh_api::envelope::decode(raw_header) else {
+            let Some(record) = frpc::envelope::decode(raw_header) else {
                 stream
-                    .write_all(&mesh_api::envelope::encode_error_header(
+                    .write_all(&frpc::envelope::encode_error_header(
                         None,
                         b"invalid request header",
                     ))
@@ -693,14 +694,14 @@ impl crate::android_api::StreamMethodHandler for AndroidDiscoveryNodes {
 /// only calls the Wi-Fi Aware API through the already-installed callback.
 #[cfg(target_os = "android")]
 pub(crate) fn android_discovery_active_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     if record.to.is_some()
         || record.component
-            != Some(mesh_api::envelope::Name::Tag(
+            != Some(frpc::envelope::Name::Tag(
                 dmesh_discovery::announce::ANNOUNCE_COMPONENT,
             ))
         || record.method
-            != Some(mesh_api::envelope::Name::Tag(
+            != Some(frpc::envelope::Name::Tag(
                 dmesh_discovery::announce::ANNOUNCE_DISCOVERY_ACTIVE,
             ))
         || record.id.is_none()
@@ -716,11 +717,16 @@ pub(crate) fn android_discovery_active_response(request: &[u8]) -> Option<Vec<u8
         return None;
     }
     let mut response = [0u8; 32];
-    let used = mesh_api::envelope::encode_numeric_response(
+    let used = frpc::envelope::encode_numeric_response(
         dmesh_discovery::announce::ANNOUNCE_COMPONENT,
         dmesh_discovery::announce::ANNOUNCE_DISCOVERY_ACTIVE,
         record.id?,
-        &[0xa1, 1, 0xf5],
+        &[
+            fval::wire::op::TAGGED,
+            1,
+            fval::wire::op::TRUE,
+            fval::wire::op::BREAK,
+        ],
         &mut response,
     )?;
     Some(response[..used].to_vec())
@@ -741,7 +747,7 @@ fn schedule_android_discovery_active() -> Option<()> {
 /// HTTP callers, while Rust retains validation and request correlation.
 #[cfg(target_os = "android")]
 pub(crate) fn android_nan_wakeup_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = mesh_api::envelope::decode(request)?;
+    let record = frpc::envelope::decode(request)?;
     let id = record.id?;
     let target = dmesh_discovery::announce::decode_nan_wakeup_request(record)?;
     let target = target
@@ -763,11 +769,16 @@ pub(crate) fn android_nan_wakeup_response(request: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut response = [0u8; 32];
-    let used = mesh_api::envelope::encode_numeric_response(
+    let used = frpc::envelope::encode_numeric_response(
         dmesh_discovery::announce::ANNOUNCE_COMPONENT,
         dmesh_discovery::announce::ANNOUNCE_NAN_WAKEUP,
         id,
-        &[0xa1, 1, 0xf5],
+        &[
+            fval::wire::op::TAGGED,
+            1,
+            fval::wire::op::TRUE,
+            fval::wire::op::BREAK,
+        ],
         &mut response,
     )?;
     Some(response[..used].to_vec())
@@ -899,7 +910,7 @@ pub(crate) fn register_android_methods() {
             methods::TELEMETRY_QUIC_ASSOCIATIONS,
             AsyncUnaryFn::new(|request, _timeout_ms| {
                 Box::pin(async move {
-                    let record = mesh_api::envelope::decode(&request)?;
+                    let record = frpc::envelope::decode(&request)?;
                     let id = record.id?;
                     let outcome = android_node_rows()
                         .await
@@ -917,7 +928,7 @@ pub(crate) fn register_android_methods() {
             methods::TELEMETRY_BEARERS,
             AsyncUnaryFn::new(|request, _timeout_ms| {
                 Box::pin(async move {
-                    let record = mesh_api::envelope::decode(&request)?;
+                    let record = frpc::envelope::decode(&request)?;
                     let id = record.id?;
                     let outcome = android_node_rows()
                         .await
@@ -937,7 +948,7 @@ pub(crate) fn register_android_methods() {
             methods::TELEMETRY_MEMORY,
             AsyncUnaryFn::new(|request, _timeout_ms| {
                 Box::pin(async move {
-                    let record = mesh_api::envelope::decode(&request)?;
+                    let record = frpc::envelope::decode(&request)?;
                     let id = record.id?;
                     let outcome =
                         dmesh_discovery::process_rss_bytes().map(encode_memory_response);
@@ -963,7 +974,7 @@ pub(crate) fn register_android_methods() {
             methods::STATUS_TEXT,
             AsyncUnaryFn::new(|request, _timeout_ms| {
                 Box::pin(async move {
-                    let record = mesh_api::envelope::decode(&request)?;
+                    let record = frpc::envelope::decode(&request)?;
                     let id = record.id?;
                     encode_result_or_error(
                         methods::STATUS_TEXT.component,
@@ -978,10 +989,13 @@ pub(crate) fn register_android_methods() {
             methods::RADIO_HISTORY,
             AsyncUnaryFn::new(|request, _timeout_ms| {
                 Box::pin(async move {
-                    let record = mesh_api::envelope::decode(&request)?;
+                    let record = frpc::envelope::decode(&request)?;
                     let id = record.id?;
                     let outcome = RadioHistoryRequest::decode_cbor(
-                        record.fields.unwrap_or(&[0xa0]),
+                        record.fields.unwrap_or(&[
+                            fval::wire::op::TAGGED,
+                            fval::wire::op::BREAK,
+                        ]),
                     )
                     .map_err(|err| format!("invalid request: {err}"))
                     .and_then(radio_history_response);
@@ -1210,13 +1224,13 @@ impl crate::usb_service::UsbBackend for AndroidUsbBackend {
             .request("usb", &request[..len])
             .await
             .map_err(anyhow::Error::msg)?;
-        let record = mesh_api::envelope::decode(&response)
+        let record = frpc::envelope::decode(&response)
             .context("USB discovery response is not tagged CBOR")?;
         anyhow::ensure!(record.id == Some(id), "USB discovery reply ID differs");
         let announce = dmesh_discovery::announce::decode_announce(&response)
             .context("USB peer did not return a discovery announcement")?;
         anyhow::ensure!(
-            announce.has_identity() && dmesh_discovery::announce::verify_identity(announce),
+            announce.has_identity() && dmesh_discovery::announce::verify_identity(&response),
             "USB discovery identity signature is invalid"
         );
         let vip6 = dmesh_discovery::announce::virtual_ip6(announce.public_key())
@@ -2686,6 +2700,35 @@ fn radio_message(method: &str, args: &str, payload: &[u8], _fd: i32) -> anyhow::
             }
             json!({"status": "ok"}).to_string().into_bytes()
         }
+        "radio.nan.build_discover" => {
+            let id = cmd
+                .data
+                .get("req_id")
+                .or(cmd.id.as_ref())
+                .map(|raw| raw.parse::<u64>())
+                .transpose()
+                .map_err(|err| anyhow::anyhow!("invalid id: {err}"))?
+                .unwrap_or(0);
+            let mut out = [0u8; 32];
+            let used = dmesh_discovery::announce::encode_discovery_request(id, &mut out)
+                .ok_or_else(|| anyhow::anyhow!("encode NAN discovery request"))?;
+            out[..used].to_vec()
+        }
+        "radio.nan.is_discovery_request" => {
+            let matched = frpc::envelope::decode(payload).is_some_and(|record| {
+                record.component
+                    == Some(frpc::envelope::Name::Tag(
+                        dmesh_discovery::announce::ANNOUNCE_COMPONENT,
+                    ))
+                    && record.method
+                        == Some(frpc::envelope::Name::Tag(
+                            dmesh_discovery::announce::ANNOUNCE_DISCOVERY,
+                        ))
+                    && record.result.is_none()
+                    && record.error.is_none()
+            });
+            vec![u8::from(matched)]
+        }
         "radio.nan.build_followup" => {
             let msg_type = cmd
                 .data
@@ -4121,14 +4164,13 @@ mod tests {
     #[test]
     fn local_network_snapshot_is_bounded_and_rust_owned() {
         local_networks().lock().unwrap().networks.clear();
-        let mut snapshot = [0u8; 512];
-        let mut cbor = mesh_api::cbor::Encoder::new(&mut snapshot);
-        cbor.map(1).unwrap();
-        cbor.text_value(b"networks").unwrap();
-        cbor.array(1).unwrap();
-        cbor.map(11).unwrap();
-        cbor.text_value(b"interface").unwrap();
-        cbor.text_value(b"wlan0").unwrap();
+        let mut flat = fval::flat::Builder::new_vec();
+        flat.begin_map().unwrap();
+        flat.bytes(b"networks").unwrap();
+        flat.begin_list().unwrap();
+        flat.begin_map().unwrap();
+        flat.bytes(b"interface").unwrap();
+        flat.bytes(b"wlan0").unwrap();
         for key in [
             b"up".as_slice(),
             b"multicast",
@@ -4136,11 +4178,11 @@ mod tests {
             b"internet",
             b"validated",
         ] {
-            cbor.text_value(key).unwrap();
-            cbor.boolean(true).unwrap();
+            flat.bytes(key).unwrap();
+            flat.bool(true).unwrap();
         }
-        cbor.text_value(b"metered").unwrap();
-        cbor.boolean(false).unwrap();
+        flat.bytes(b"metered").unwrap();
+        flat.bool(false).unwrap();
         for (key, values) in [
             (
                 b"addresses".as_slice(),
@@ -4150,15 +4192,18 @@ mod tests {
             (b"gateways".as_slice(), &[b"192.0.2.1".as_slice()][..]),
             (b"transports".as_slice(), &[b"wifi".as_slice()][..]),
         ] {
-            cbor.text_value(key).unwrap();
-            cbor.array(values.len() as u64).unwrap();
+            flat.bytes(key).unwrap();
+            flat.begin_list().unwrap();
             for value in values {
-                cbor.text_value(value).unwrap();
+                flat.bytes(value).unwrap();
             }
+            flat.end().unwrap();
         }
-        let length = cbor.len();
-        let update =
-            radio_message("radio.local_networks.update", "", &snapshot[..length], -1).unwrap();
+        flat.end().unwrap();
+        flat.end().unwrap();
+        flat.end().unwrap();
+        let snapshot = flat.finish_vec().unwrap();
+        let update = radio_message("radio.local_networks.update", "", &snapshot, -1).unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&update).unwrap()["interfaces"],
             1
@@ -4314,23 +4359,23 @@ mod tests {
 
     #[test]
     fn private_battery_cbor_update_reaches_shared_telemetry() {
-        use mesh_api::cbor::Encoder;
+        use fval::flat::Builder;
 
         // Power state is process-global; tests that reset it must serialize.
         let _guard = RADIO_STATE_TEST_LOCK.lock().unwrap();
         *power_state().lock().unwrap() = crate::power::PowerState::default();
-        let mut record = [0u8; 128];
-        let mut encoder = Encoder::new(&mut record);
-        encoder.map(3).unwrap();
-        encoder.text_value(b"battery_percent").unwrap();
-        encoder.uint(83).unwrap();
-        encoder.text_value(b"charging").unwrap();
-        encoder.boolean(true).unwrap();
-        encoder.text_value(b"idle_ms").unwrap();
-        encoder.uint(700).unwrap();
-        let used = encoder.len();
+        let mut flat = Builder::new_vec();
+        flat.begin_map().unwrap();
+        flat.bytes(b"battery_percent").unwrap();
+        flat.u64(83).unwrap();
+        flat.bytes(b"charging").unwrap();
+        flat.bool(true).unwrap();
+        flat.bytes(b"idle_ms").unwrap();
+        flat.u64(700).unwrap();
+        flat.end().unwrap();
+        let record = flat.finish_vec().unwrap();
 
-        radio_message("battery.state.update", "", &record[..used], -1).unwrap();
+        radio_message("battery.state.update", "", &record, -1).unwrap();
         let status: Value =
             serde_json::from_slice(&radio_message("telemetry.battery", "", &[], -1).unwrap())
                 .unwrap();
@@ -4338,6 +4383,43 @@ mod tests {
         assert_eq!(status["charging"], true);
         assert_eq!(status["idle_ms"], 700);
         assert!(radio_message("battery.state.update", "", b"{}", -1).is_err());
+    }
+
+    #[test]
+    fn radio_message_builds_and_recognizes_nan_discover() {
+        let req = radio_message("radio.nan.build_discover", "id=42", &[], -1).unwrap();
+        assert_eq!(
+            dmesh_discovery::announce::discovery_request_id(&req),
+            Some(42)
+        );
+        assert_eq!(
+            radio_message("radio.nan.is_discovery_request", "", &req, -1).unwrap(),
+            vec![1]
+        );
+        assert_eq!(
+            radio_message("radio.nan.is_discovery_request", "", b"not-wire", -1).unwrap(),
+            vec![0]
+        );
+        // Responses carry result (key 6) and must not match as discovery requests.
+        let mut resp = [0u8; 32];
+        let mut enc = fval::wire::Encoder::from_slice(&mut resp);
+        enc.begin_tagged().unwrap();
+        enc.uint(1).unwrap();
+        enc.uint(dmesh_discovery::announce::ANNOUNCE_COMPONENT)
+            .unwrap();
+        enc.uint(2).unwrap();
+        enc.uint(dmesh_discovery::announce::ANNOUNCE_DISCOVERY)
+            .unwrap();
+        enc.uint(3).unwrap();
+        enc.uint(42).unwrap();
+        enc.uint(6).unwrap();
+        enc.bool(true).unwrap();
+        enc.end().unwrap();
+        let resp_len = enc.len();
+        assert_eq!(
+            radio_message("radio.nan.is_discovery_request", "", &resp[..resp_len], -1).unwrap(),
+            vec![0]
+        );
     }
 
     #[test]
@@ -4350,14 +4432,15 @@ mod tests {
         )
         .unwrap();
         let response = android_telemetry_response(&request[..used]).unwrap();
-        let record = mesh_api::envelope::decode(&response).unwrap();
+        let record = frpc::envelope::decode(&response).unwrap();
         assert_eq!(record.id, Some(17));
-        let mut result = mesh_api::cbor::Decoder::new(record.result.unwrap());
-        assert_eq!(result.head(), Some((5, 2)));
-        assert_eq!(result.uint(), Some(1));
-        assert!(result.boolean().is_some());
-        assert_eq!(result.uint(), Some(4));
-        assert!(result.boolean().is_some());
+        let mut result = fval::wire::Decoder::new(record.result.unwrap());
+        result.begin_tagged_or_map().unwrap();
+        assert_eq!(result.uint().ok(), Some(1));
+        assert!(result.bool().is_ok());
+        assert_eq!(result.uint().ok(), Some(4));
+        assert!(result.bool().is_ok());
+        assert!(result.at_container_end());
     }
 
     #[test]
@@ -4386,7 +4469,12 @@ mod tests {
         let followup = radio_message(
             "radio.nan.build_followup",
             "msg_type=command_cbor device_id=010101010101 target_id=020202020202",
-            &[0xa1, 1, 1],
+            &[
+                fval::wire::op::TAGGED,
+                1,
+                1,
+                fval::wire::op::BREAK,
+            ],
             -1,
         )
         .unwrap();
@@ -4744,7 +4832,7 @@ mod tests {
         let original=wire[..used].to_vec();
 
         let mut request = [0u8; 32];
-        let used = mesh_api::envelope::encode_numeric_empty_request(
+        let used = frpc::envelope::encode_numeric_empty_request(
             dmesh_discovery::announce::ANNOUNCE_COMPONENT,
             dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED,
             9,
@@ -4752,7 +4840,7 @@ mod tests {
         )
         .unwrap();
         let response = android_discovery_nodes_response(&request[..used]).expect("response");
-        let mut decoder=mesh_api::cbor::Decoder::new(&response);
+        let mut decoder=fval::wire::Decoder::new(&response);
         decoder.skip().unwrap();
         let mut rows=Vec::new();
         while !decoder.is_finished() {
@@ -4816,7 +4904,7 @@ mod tests {
         );
 
         let mut req = [0u8; 32];
-        let len = mesh_api::envelope::encode_numeric_empty_request(
+        let len = frpc::envelope::encode_numeric_empty_request(
             crate::android_api::TELEMETRY_COMPONENT,
             crate::android_api::BATTERY_METHOD,
             11,
@@ -4825,7 +4913,7 @@ mod tests {
         .unwrap();
         let battery_bytes = android_battery_response(&req[..len]).expect("battery response");
 
-        let len = mesh_api::envelope::encode_numeric_empty_request(
+        let len = frpc::envelope::encode_numeric_empty_request(
             crate::android_api::DIAGNOSTIC_COMPONENT,
             crate::android_api::DIAGNOSTIC_STATUS_METHOD,
             12,
@@ -4834,7 +4922,7 @@ mod tests {
         .unwrap();
         let diag_bytes = android_diag_status_response(&req[..len]).expect("diag status");
 
-        let len = mesh_api::envelope::encode_numeric_empty_request(
+        let len = frpc::envelope::encode_numeric_empty_request(
             crate::android_api::DIAGNOSTIC_COMPONENT,
             crate::android_api::DIAGNOSTIC_SERVICES_METHOD,
             13,
@@ -4843,7 +4931,7 @@ mod tests {
         .unwrap();
         let services_bytes = android_services_response(&req[..len]).expect("services catalog");
 
-        let len = mesh_api::envelope::encode_numeric_empty_request(
+        let len = frpc::envelope::encode_numeric_empty_request(
             crate::android_api::TELEMETRY_COMPONENT,
             crate::android_api::DEVICE_METHOD,
             14,
@@ -4859,7 +4947,7 @@ mod tests {
         })
         .expect("radio history");
 
-        let len = mesh_api::envelope::encode_numeric_empty_request(
+        let len = frpc::envelope::encode_numeric_empty_request(
             dmesh_discovery::announce::ANNOUNCE_COMPONENT,
             dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED,
             15,
@@ -4868,31 +4956,28 @@ mod tests {
         .unwrap();
         let observed_req = req[..len].to_vec();
 
-        let battery_env = mesh_api::envelope::decode(&battery_bytes).unwrap();
+        let battery_env = frpc::envelope::decode(&battery_bytes).unwrap();
         assert_eq!(battery_env.id, Some(11));
         assert!(battery_env.error.is_none());
 
-        let diag_env = mesh_api::envelope::decode(&diag_bytes).unwrap();
+        let diag_env = frpc::envelope::decode(&diag_bytes).unwrap();
         assert_eq!(diag_env.id, Some(12));
         assert!(diag_env.error.is_none());
 
-        let services_env = mesh_api::envelope::decode(&services_bytes).unwrap();
+        let services_env = frpc::envelope::decode(&services_bytes).unwrap();
         assert_eq!(services_env.id, Some(13));
         assert!(services_env.error.is_none());
 
-        let identity_env = mesh_api::envelope::decode(&identity_bytes).unwrap();
+        let identity_env = frpc::envelope::decode(&identity_bytes).unwrap();
         assert_eq!(identity_env.id, Some(14));
         assert!(identity_env.error.is_none());
-        let mut id_dec = mesh_api::cbor::Decoder::new(identity_env.result.unwrap());
-        let (major, count) = id_dec.head().unwrap();
-        assert_eq!(major, 5);
+        let mut id_dec = fval::wire::Decoder::new(identity_env.result.unwrap());
+        id_dec.begin_tagged_or_map().unwrap();
         let mut found_role = false;
-        let mut text_buf = [0u8; 64];
-        for _ in 0..count {
-            let key_len = id_dec.text(&mut text_buf).unwrap();
-            if &text_buf[..key_len] == b"role" {
-                let val_len = id_dec.text(&mut text_buf).unwrap();
-                assert_eq!(&text_buf[..val_len], b"android");
+        while !id_dec.at_container_end() {
+            let key = id_dec.bytes().unwrap();
+            if key == b"role" {
+                assert_eq!(id_dec.bytes().unwrap(), b"android");
                 found_role = true;
             } else {
                 id_dec.skip().unwrap();
@@ -4900,10 +4985,16 @@ mod tests {
         }
         assert!(found_role);
 
-        let mut hist_dec = mesh_api::cbor::Decoder::new(&history_bytes);
-        let (hist_major, hist_count) = hist_dec.head().unwrap();
-        assert_eq!(hist_major, 5);
+        let mut hist_dec = fval::wire::Decoder::new(&history_bytes);
+        hist_dec.begin_tagged_or_map().unwrap();
+        let mut hist_count = 0usize;
+        while !hist_dec.at_container_end() {
+            let _ = hist_dec.uint().unwrap();
+            hist_dec.skip().unwrap();
+            hist_count += 1;
+        }
         assert_eq!(hist_count, 4);
+        assert!(hist_dec.is_finished());
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4928,7 +5019,7 @@ mod tests {
             streamed
         });
 
-        let mut decoder = mesh_api::cbor::Decoder::new(&streamed);
+        let mut decoder = fval::wire::Decoder::new(&streamed);
         decoder.skip().unwrap();
         let mut rows = Vec::new();
         while !decoder.is_finished() {

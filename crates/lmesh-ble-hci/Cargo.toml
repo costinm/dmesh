@@ -9,7 +9,7 @@ anyhow = "1.0"
 libc = "0.2"
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 async-trait = "0.1"
-mesh-api = { workspace = true, features = ["host-pools"] }
+frpc = { workspace = true, features = ["alloc"] }
 quic-base = { workspace = true, features = ["std"] }
 quic-link = { workspace = true, features = ["tokio"] }
 quic-mux = { workspace = true, features = ["tokio"] }

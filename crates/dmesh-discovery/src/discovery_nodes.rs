@@ -1,11 +1,9 @@
 //! `discovery.nodes`: a correlated response header followed by a CBOR sequence
 //! of original announcement records and unsigned receiver metadata, then FIN.
-use mesh_api::{
-    cbor::{Decoder, Encoder},
-    envelope as tagged,
-};
+use fval::wire::{Decoder, Encoder, op};
+use frpc::envelope as tagged;
 
-pub const END: &[u8] = &[0xa1, 0, 0];
+pub const END: &[u8] = &[op::MAP, 0, 0, op::BREAK];
 pub const MAX_DURATION_MS: u32 = 300_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -29,13 +27,10 @@ impl Options {
             return Some(options);
         };
         let mut d = Decoder::new(fields);
-        let (major, count) = d.head()?;
-        if major != 5 {
-            return None;
-        }
+        d.begin_tagged_or_map().ok()?;
         let mut seen = 0u8;
-        for _ in 0..count {
-            let key = d.uint()?;
+        while !d.at_container_end() {
+            let key = d.uint().ok()?;
             if (1..=3).contains(&key) {
                 let bit = 1 << key;
                 if seen & bit != 0 {
@@ -45,26 +40,29 @@ impl Options {
             }
             match key {
                 1 => {
-                    options.duration_ms = u32::try_from(d.uint()?).ok()?;
+                    options.duration_ms = u32::try_from(d.uint().ok()?).ok()?;
                     if options.duration_ms > MAX_DURATION_MS {
                         return None;
                     }
                 }
-                2 => options.retained = d.boolean()?,
-                3 => options.active = d.boolean()?,
-                _ => d.skip()?,
+                2 => options.retained = d.bool().ok()?,
+                3 => options.active = d.bool().ok()?,
+                _ => d.skip().ok()?,
             }
         }
         d.is_finished().then_some(options)
     }
 }
 pub fn header(id: u64, out: &mut [u8]) -> Option<usize> {
-    tagged::encode_numeric_response(6, 9, id, &[0xa1, 1, 1], out)
+    tagged::encode_numeric_response(6, 9, id, &[op::TAGGED, 1, 1, op::BREAK], out)
 }
 pub fn is_header(record: tagged::Record<'_>) -> bool {
     record.component == Some(tagged::Name::Tag(6))
         && record.method == Some(tagged::Name::Tag(9))
-        && record.result == Some(&[0xa1, 1, 1][..])
+        && matches!(
+            record.result,
+            Some(&[op::TAGGED, 1, 1, op::BREAK]) | Some(&[op::MAP, 1, 1, op::BREAK])
+        )
         && record.error.is_none()
 }
 
@@ -114,68 +112,58 @@ impl<'a> Observation<'a> {
         {
             return None;
         }
-        let mut e = Encoder::new(out);
-        let count = 5
-            + usize::from(self.peer.is_some())
-            + usize::from(self.rssi_dbm.is_some())
-            + usize::from(self.channel.is_some())
-            + usize::from(self.received_us.is_some())
-            + usize::from(self.last_seen_ms.is_some())
-            + usize::from(self.age_ms.is_some())
-            + usize::from(self.via.is_some());
-        e.map(count as u64)?;
-        e.uint(0)?;
-        e.uint(1)?;
+        let mut e = Encoder::from_slice(out);
+        e.begin_map().ok()?;
+        e.uint(0).ok()?;
+        e.uint(1).ok()?;
         if let Some(peer) = self.peer {
-            e.uint(1)?;
-            e.bytes_value(&peer)?;
+            e.uint(1).ok()?;
+            e.bytes(&peer).ok()?;
         }
         if let Some(rssi) = self.rssi_dbm {
-            e.uint(2)?;
-            e.int(rssi as i64)?;
+            e.uint(2).ok()?;
+            e.int(rssi as i64).ok()?;
         }
         if let Some(channel) = self.channel {
-            e.uint(3)?;
-            e.uint(channel as u64)?;
+            e.uint(3).ok()?;
+            e.uint(channel as u64).ok()?;
         }
         if let Some(time) = self.received_us {
-            e.uint(4)?;
-            e.uint(time)?;
+            e.uint(4).ok()?;
+            e.uint(time).ok()?;
         }
-        e.uint(6)?;
-        e.bytes_value(self.record)?;
+        e.uint(6).ok()?;
+        e.bytes(self.record).ok()?;
         if let Some(time) = self.last_seen_ms {
-            e.uint(7)?;
-            e.uint(time)?;
+            e.uint(7).ok()?;
+            e.uint(time).ok()?;
         }
-        e.uint(8)?;
-        e.uint(self.origin as u64)?;
-        e.uint(9)?;
-        e.text_value(self.bearer.as_bytes())?;
-        e.uint(10)?;
-        e.boolean(self.retained)?;
+        e.uint(8).ok()?;
+        e.uint(self.origin as u64).ok()?;
+        e.uint(9).ok()?;
+        e.bytes(self.bearer.as_bytes()).ok()?;
+        e.uint(10).ok()?;
+        e.bool(self.retained).ok()?;
         if let Some(via) = self.via {
-            e.uint(11)?;
-            e.bytes_value(via)?;
+            e.uint(11).ok()?;
+            e.bytes(via).ok()?;
         }
         if let Some(age) = self.age_ms {
-            e.uint(12)?;
-            e.uint(age)?;
+            e.uint(12).ok()?;
+            e.uint(age).ok()?;
         }
+        e.end().ok()?;
         Some(e.len())
     }
     /// Decode one sequence item; fields are optional/order-independent.
     pub fn decode(data: &'a [u8]) -> Option<Self> {
         let mut d = Decoder::new(data);
-        let (major, count) = d.head()?;
-        if major != 5 {
-            return None;
-        }
+        d.begin_tagged_or_map().ok()?;
         let mut row = Self::new(&[], "");
         let mut kind = None;
         let mut seen = 0u16;
-        for _ in 0..count {
-            let key = d.uint()?;
+        while !d.at_container_end() {
+            let key = d.uint().ok()?;
             if key <= 12 {
                 let bit = 1 << key;
                 if seen & bit != 0 {
@@ -184,31 +172,31 @@ impl<'a> Observation<'a> {
                 seen |= bit;
             }
             match key {
-                0 => kind = Some(d.uint()?),
-                1 => row.peer = Some(d.bytes_ref()?.try_into().ok()?),
-                2 => row.rssi_dbm = Some(i16::try_from(d.int()?).ok()?),
-                3 => row.channel = Some(u8::try_from(d.uint()?).ok()?),
-                4 => row.received_us = Some(d.uint()?),
-                6 => row.record = d.bytes_ref()?,
-                7 => row.last_seen_ms = Some(d.uint()?),
+                0 => kind = Some(d.uint().ok()?),
+                1 => row.peer = Some(d.bytes().ok()?.try_into().ok()?),
+                2 => row.rssi_dbm = Some(i16::try_from(d.int().ok()?).ok()?),
+                3 => row.channel = Some(u8::try_from(d.uint().ok()?).ok()?),
+                4 => row.received_us = Some(d.uint().ok()?),
+                6 => row.record = d.bytes().ok()?,
+                7 => row.last_seen_ms = Some(d.uint().ok()?),
                 8 => {
-                    row.origin = match d.uint()? {
+                    row.origin = match d.uint().ok()? {
                         0 => Origin::Direct,
                         1 => Origin::Crawled,
                         _ => return None,
                     }
                 }
-                9 => row.bearer = core::str::from_utf8(d.text_ref()?).ok()?,
-                10 => row.retained = d.boolean()?,
+                9 => row.bearer = core::str::from_utf8(d.bytes().ok()?).ok()?,
+                10 => row.retained = d.bool().ok()?,
                 11 => {
-                    let via = d.bytes_ref()?;
+                    let via = d.bytes().ok()?;
                     if via.len() != 8 {
                         return None;
                     }
                     row.via = Some(via);
                 }
-                12 => row.age_ms = Some(d.uint()?),
-                _ => d.skip()?,
+                12 => row.age_ms = Some(d.uint().ok()?),
+                _ => d.skip().ok()?,
             }
         }
         (d.is_finished() && kind == Some(1) && !row.record.is_empty() && !row.bearer.is_empty())

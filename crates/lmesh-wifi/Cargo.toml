@@ -8,7 +8,8 @@ anyhow = "1.0"
 async-trait = "0.1"
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 dmesh-rawnan = { path = "../rawnan", features = ["linux"] }
-mesh-api = { workspace = true, default-features = true }
+frpc = { workspace = true, features = ["std"] }
+fval = { workspace = true, features = ["alloc"] }
 quic-base = { workspace = true }
 quic-link = { workspace = true, features = ["tokio"] }
 quic-mux = { workspace = true, features = ["tokio"] }
@@ -16,7 +17,6 @@ quic-tools = { workspace = true, features = ["tokio"] }
 libc = "0.2"
 lmesh-wpa = { path = "../lmesh-wpa" }
 mesh-uart = { path = "../mesh-uart" }
-minicbor = "2.2"
 sha2 = "0.11"
 p256 = { version = "0.14", features = ["pem", "ecdsa"] }
 rand = "0.10"

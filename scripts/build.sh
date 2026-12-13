@@ -11,6 +11,7 @@ export RUSTUP_AUTO_INSTALL=0
 
 profile="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$DMESH_REPO/target/nix/profile}}"
 ssh_mesh_url="${SSH_MESH_GIT_URL:-https://github.com/costinm/ssh-mesh}"
+fval_url="${FVAL_GIT_URL:-https://github.com/costinm/fval}"
 
 if [ -z "${DMESH_USE_LOCAL_SSH_MESH:-}" ]; then
     if [ -n "${MESH_USE_LOCAL_DEPS:-}" ]; then
@@ -104,7 +105,7 @@ configure_ssh_mesh_override() {
     if [ "${DMESH_USE_LOCAL_SSH_MESH:-0}" = "1" ]; then
         if [ -z "$override_dir" ]; then
             for candidate in "$DMESH_REPO/../rust/ssh-mesh" "$DMESH_REPO/../ssh-mesh"; do
-                if [ -f "$candidate/crates/ssh-mesh/Cargo.toml" ] && [ -f "$candidate/crates/mesh-api/Cargo.toml" ]; then
+                if [ -f "$candidate/crates/ssh-mesh/Cargo.toml" ] && [ -f "$candidate/crates/mesh/Cargo.toml" ]; then
                     override_dir="$candidate"
                     break
                 fi
@@ -112,20 +113,36 @@ configure_ssh_mesh_override() {
         fi
         if [ -n "$override_dir" ] \
            && [ -f "$override_dir/crates/ssh-mesh/Cargo.toml" ] \
-           && [ -f "$override_dir/crates/mesh-api/Cargo.toml" ]; then
+           && [ -f "$override_dir/crates/mesh/Cargo.toml" ]; then
             override_dir="$(cd "$override_dir" && pwd -P)"
             cat >> "$tmp_cfg" <<EOF
 # BEGIN LOCAL DEV OVERRIDE
 [patch."$ssh_mesh_url"]
 ssh-mesh = { path = "$override_dir/crates/ssh-mesh" }
 mesh = { path = "$override_dir/crates/mesh" }
-mesh-api = { path = "$override_dir/crates/mesh-api" }
-micro-cel = { path = "$override_dir/crates/cel" }
 quic-base = { path = "$override_dir/crates/quic-base" }
 quic-mux = { path = "$override_dir/crates/quic-mux" }
 quic-link = { path = "$override_dir/crates/quic-link" }
 quic-relay = { path = "$override_dir/crates/quic-relay" }
 quic-tools = { path = "$override_dir/crates/quic-tools" }
+EOF
+            local fval_dir="${DMESH_FVAL_DIR:-${FVAL_DIR:-}}"
+            if [ -z "$fval_dir" ] && [ -f "$DMESH_REPO/../fval/crates/fval/Cargo.toml" ]; then
+                fval_dir="$DMESH_REPO/../fval"
+            fi
+            if [ -n "$fval_dir" ] && [ -f "$fval_dir/crates/fval/Cargo.toml" ]; then
+                fval_dir="$(cd "$fval_dir" && pwd -P)"
+                cat >> "$tmp_cfg" <<EOF
+
+[patch."$fval_url"]
+fval = { path = "$fval_dir/crates/fval" }
+frpc = { path = "$fval_dir/crates/frpc" }
+fval-schema = { path = "$fval_dir/crates/fval-schema" }
+fval-convert = { path = "$fval_dir/crates/fval-convert" }
+micro-cel = { path = "$fval_dir/crates/cel" }
+EOF
+            fi
+            cat >> "$tmp_cfg" <<EOF
 # END LOCAL DEV OVERRIDE
 EOF
             SSH_MESH_OVERRIDE_ACTIVE=1
@@ -149,22 +166,36 @@ api_generated_file() {
 }
 
 check_lmesh_api() {
-    local ssh_mesh_dir="${DMESH_SSH_MESH_DIR:-}"
-    if [ -z "$ssh_mesh_dir" ]; then
-        for candidate in "$DMESH_REPO/../rust/ssh-mesh" "$DMESH_REPO/../ssh-mesh"; do
-            if [ -f "$candidate/crates/mesh-api-gen/Cargo.toml" ]; then
-                ssh_mesh_dir="$candidate"
-                break
-            fi
-        done
+    local gen_dir="${DMESH_FVAL_DIR:-${FVAL_DIR:-}}"
+    local gen_pkg=""
+    if [ -z "$gen_dir" ] && [ -f "$DMESH_REPO/../fval/crates/fval-gen/Cargo.toml" ]; then
+        gen_dir="$DMESH_REPO/../fval"
     fi
-    if [ -z "$ssh_mesh_dir" ] || [ ! -f "$ssh_mesh_dir/crates/mesh-api-gen/Cargo.toml" ]; then
-        echo "Missing ssh-mesh mesh-api-gen source; set DMESH_SSH_MESH_DIR" >&2
+    if [ -n "$gen_dir" ] && [ -f "$gen_dir/crates/fval-gen/Cargo.toml" ]; then
+        gen_pkg="fval-gen"
+    else
+        gen_dir="${DMESH_SSH_MESH_DIR:-}"
+        if [ -z "$gen_dir" ]; then
+            for candidate in "$DMESH_REPO/../rust/ssh-mesh" "$DMESH_REPO/../ssh-mesh"; do
+                if [ -f "$candidate/crates/fval-gen/Cargo.toml" ] || [ -f "$candidate/crates/mesh-api-gen/Cargo.toml" ]; then
+                    gen_dir="$candidate"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$gen_dir" ] && [ -f "$gen_dir/crates/fval-gen/Cargo.toml" ]; then
+            gen_pkg="fval-gen"
+        elif [ -n "$gen_dir" ] && [ -f "$gen_dir/crates/mesh-api-gen/Cargo.toml" ]; then
+            gen_pkg="mesh-api-gen"
+        fi
+    fi
+    if [ -z "$gen_dir" ] || [ -z "$gen_pkg" ]; then
+        echo "Missing fval-gen source; set DMESH_FVAL_DIR / FVAL_DIR or DMESH_SSH_MESH_DIR" >&2
         return 1
     fi
     (
-        cd "$ssh_mesh_dir"
-        # The generator is owned by this sibling checkout; keep its Cargo
+        cd "$gen_dir"
+        # The generator is owned by the fval checkout; keep its Cargo
         # cache and target policy separate from DMesh just like mesh-cli.
         unset CARGO_TARGET_DIR
         if [ -f ./env.sh ]; then
@@ -177,7 +208,7 @@ check_lmesh_api() {
         for group in portable settings nan; do
             if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then continue; fi
             python3 "$DMESH_REPO/scripts/dmesh_api.py" "$group" "$generated_api" L
-            cargo run -p mesh-api-gen -- --api "$generated_api" --out-tools "$generated"
+            cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated"
             jq -e --slurpfile schema "$DMESH_REPO/crates/lmesh/resources/tools.json" '
                 all(.[]; . as $tool |
                     any($schema[0].tools[]; . as $installed |
@@ -190,11 +221,11 @@ check_lmesh_api() {
             ' "$generated" >/dev/null
         done
         python3 "$DMESH_REPO/scripts/dmesh_api.py" linux "$generated_api"
-        cargo run -p mesh-api-gen -- --api "$generated_api" --out-tools "$generated" \
+        cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated" \
             --out-rust "$generated_rust"
         api_generated_file "$generated_rust" "$DMESH_REPO/crates/lmesh-wifi/src/mesh_core_api.rs"
         python3 "$DMESH_REPO/scripts/dmesh_api.py" portable+linux "$generated_api" L
-        cargo run -p mesh-api-gen -- --api "$generated_api" --out-tools "$generated"
+        cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated"
         if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then
             python3 "$DMESH_REPO/scripts/generate-lmesh-tools.py" --local-tools "$generated"
         else
@@ -203,11 +234,13 @@ check_lmesh_api() {
         for group in portable+android settings nan; do
             python3 "$DMESH_REPO/scripts/dmesh_api.py" "$group" "$generated_api" A
             if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then
-                cargo run -p mesh-api-gen -- --api "$generated_api" \
-                    --out-api-cbor-dir "$DMESH_REPO/android/app-dmesh/src/main/assets/schemas"
+                cargo run -p "$gen_pkg" -- --api "$generated_api" \
+                    --out-schema-fval-dir "$DMESH_REPO/android/app-dmesh/src/main/assets/schemas" \
+                    --out-proto-dir "$DMESH_REPO/proto"
             else
-                cargo run -p mesh-api-gen -- --check --api "$generated_api" \
-                    --out-api-cbor-dir "$DMESH_REPO/android/app-dmesh/src/main/assets/schemas"
+                cargo run -p "$gen_pkg" -- --check --api "$generated_api" \
+                    --out-schema-fval-dir "$DMESH_REPO/android/app-dmesh/src/main/assets/schemas" \
+                    --out-proto-dir "$DMESH_REPO/proto"
             fi
         done
         rm -f "$generated" "$generated_api" "$generated_rust"
@@ -216,7 +249,7 @@ check_lmesh_api() {
 
 # Generated tagged-CBOR request types are reviewed from API.md and checked in.
 # Keep generation behind the repository harness so contributors never need to
-# invoke the sibling mesh-api-gen Cargo project by hand.
+# invoke the sibling fval-gen Cargo project by hand.
 lmesh_api_generate() {
     DMESH_API_UPDATE=1 check_lmesh_api
     check_lmesh_api
@@ -498,7 +531,7 @@ build_rust_android_package() {
 }
 
 build_android_libs() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     detect_android_env
     ensure_rust_toolchain
     require_dmesh_cargo
@@ -567,6 +600,6 @@ case "${1:-musl}" in
     transport-test) transport_test ;;
     transport-fuzz-smoke) transport_fuzz_smoke ;;
     lmesh-restart) lmesh_restart ;;
-    android-libs|android-native) shift; build_android_libs "${1:-debug}" ;;
+    android-libs|android-native) shift; build_android_libs "${1:-release}" ;;
     *) echo "Usage: scripts/build.sh {deps|musl|android-libs|check|lmesh-check|lmesh-test|lmesh-control-test|lmesh-api-generate|transport-test|transport-fuzz-smoke|lmesh-restart}" >&2; exit 2 ;;
 esac

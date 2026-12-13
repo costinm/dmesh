@@ -92,7 +92,7 @@ APP_CHAT_PKG="com.github.costinm.dmesh.chat"
 ANDROID_EVIDENCE_STAMP="${DMESH_ANDROID_EVIDENCE_STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
 
 ensure_android_native_libs() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     local force_rebuild="${DMESH_REBUILD_RUST:-0}"
     local dmesh_so="$SCRIPT_DIR/android/app-dmesh/src/main/jniLibs/${DMESH_ANDROID_ABIS:-arm64-v8a}/libdmesh.so"
     local dmeshui_so="$SCRIPT_DIR/android/app-chat/src/main/jniLibs/${DMESH_UI_ANDROID_ABIS:-arm64-v8a}/libdmeshui.so"
@@ -110,7 +110,7 @@ ensure_android_native_libs() {
 DMESH_GRADLE_BUILD_DIR="${GRADLE_BUILD_DIR:-${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}/android-build}"
 
 build_apps() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     local dmesh_task=":android:app-dmesh:assembleDebug"
     local web_task=":android:app-web:assembleDebug"
     local chat_task=":android:app-chat:assembleDebug"
@@ -139,7 +139,7 @@ build_apps() {
     stage_apks "$build_type"
 }
 stage_apks() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     local out_dir="$SCRIPT_DIR/target/apk/$build_type"
     mkdir -p "$out_dir"
 
@@ -263,9 +263,9 @@ wait_for_emulator() {
 }
 
 install_apps() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     if [ "$build_type" != "debug" ] && [ "$build_type" != "release" ]; then
-        echo "Usage: $0 install [debug|release]"
+        echo "Usage: $0 install [release|debug]"
         exit 1
     fi
 
@@ -300,7 +300,7 @@ install_apps() {
 }
 
 install_all_apps() {
-    local build_type="${1:-debug}"
+    local build_type="${1:-release}"
     local dmesh_apk="$SCRIPT_DIR/target/apk/$build_type/app-dmesh-$build_type.apk"
     local web_apk="$SCRIPT_DIR/target/apk/$build_type/app-web-$build_type.apk"
     local chat_apk="$SCRIPT_DIR/target/apk/$build_type/app-chat-$build_type.apk"
@@ -707,14 +707,14 @@ open_web_admin() {
 
 usage() {
     cat <<EOF
-Usage: $0 [command] [debug|release]
+Usage: $0 [command] [release|debug]
 
 Commands:
   deps                    Install Nix build dependencies into target/nix/profile.
-  build [debug|release]   Build Android APKs with Gradle (reuses existing .so native libs). Default.
+  build [release|debug]   Build Android APKs with Gradle (reuses existing .so native libs). Default: build release.
   emulator                Start a headless emulator and wait for boot.
-  install [debug|release] Build and install all apps on selected physical devices.
-  install-all [debug|release] Remove old DMesh apps, install all apps, and set permissions.
+  install [release|debug] Build and install all apps on selected physical devices (default: release).
+  install-all [release|debug] Remove old DMesh apps, install all apps, and set permissions (default: release).
   forwards                Create and record SSH/HTTP/lmesh host forwards for selected devices.
   nan-configure           Apply the selected NAN discovery role to each selected device.
   nan-evidence            Save per-device NAN history and dumpsys snapshots.
@@ -761,7 +761,7 @@ main() {
             ;;
         build)
             detect_android_env
-            build_apps "${2:-debug}"
+            build_apps "${2:-release}"
             ;;
         debug|release)
             detect_android_env
@@ -773,11 +773,11 @@ main() {
             ;;
         install)
             detect_android_env
-            install_apps "${2:-debug}"
+            install_apps "${2:-release}"
             ;;
         install-all)
             detect_android_env
-            install_all_apps "${2:-debug}"
+            install_all_apps "${2:-release}"
             ;;
         forwards)
             detect_android_env

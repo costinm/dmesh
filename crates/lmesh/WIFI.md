@@ -8,7 +8,7 @@ are in [the radio README](../lmesh-wifi/README.md).
 
 ## Endpoints
 
-- **Control: Unix domain socket** `/run/mesh/lmesh/mesh.sock.cbor`. Local
+- **Control: Unix domain socket** `/run/mesh/lmesh/mesh.sock.fval`. Local
   interaction (the `mesh lmesh <method>` client, `dmesh-cli`, tests) uses this
   socket. It is mode 0660 owned by the service user.
 - **Multiplexed streams: Unix domain socket** `/run/mesh/lmesh/mesh.mux.sock`

@@ -161,10 +161,13 @@ mod tests {
         let mut announce = Announce::discovery(identity.device_id(), 16, 5);
         identity.sign(&mut announce).unwrap();
         assert!(announce.has_identity());
-        assert!(announce::verify_identity(announce));
+        let mut wire = [0u8; 384];
+        let used = announce::encode(announce, &mut wire).unwrap();
+        assert!(announce::verify_identity(&wire[..used]));
         // Changing a signed field breaks the signature.
         announce.uptime_secs += 1;
-        assert!(!announce::verify_identity(announce));
+        let used = announce::encode(announce, &mut wire).unwrap();
+        assert!(!announce::verify_identity(&wire[..used]));
     }
 
     #[test]
@@ -174,7 +177,9 @@ mod tests {
         let mut announce = Announce::discovery(identity.device_id(), 16, 5);
         announce.set_device_name("light1");
         identity.sign(&mut announce).unwrap();
-        let record = DeviceRecord::from_announce(&announce, Some([2, 0, 0, 0, 0, 1])).unwrap();
+        let mut wire = [0u8; 384];
+        let used = announce::encode(announce, &mut wire).unwrap();
+        let record = DeviceRecord::from_announce(&announce, &wire[..used], Some([2, 0, 0, 0, 0, 1])).unwrap();
         assert_eq!(record.name.as_deref(), Some("light1"));
         assert_eq!(record.mac, Some([2, 0, 0, 0, 0, 1]));
         assert_eq!(record.public_key.len(), 33);
@@ -183,7 +188,8 @@ mod tests {
         let unsigned = UnsignedIdentity::from_seed(b"ssh-ed25519 AAAA");
         let mut plain = Announce::discovery(unsigned.device_id(), 16, 1);
         unsigned.sign(&mut plain).unwrap();
-        assert!(DeviceRecord::from_announce(&plain, None).is_none());
+        let used = announce::encode(plain, &mut wire).unwrap();
+        assert!(DeviceRecord::from_announce(&plain, &wire[..used], None).is_none());
     }
 
     #[test]

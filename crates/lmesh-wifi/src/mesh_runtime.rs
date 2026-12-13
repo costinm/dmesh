@@ -44,7 +44,7 @@ pub struct RuntimeDefaults {
 
 /// Stable endpoints for the Linux mesh daemon.
 pub const LMESH_DEFAULTS: RuntimeDefaults = RuntimeDefaults {
-    control_socket: "/run/mesh/lmesh/mesh.sock.cbor",
+    control_socket: "/run/mesh/lmesh/mesh.sock.fval",
     mux_socket: "/run/mesh/lmesh/mesh.mux.sock",
     http_port: 18981,
     udp_port: 3339,
@@ -255,8 +255,8 @@ async fn run_server(
     // The validated multicast observation updates this daemon's radio inventory.
     let announce_service = service.clone();
     discovery
-        .set_announce_observer(Arc::new(move |peer, announce| {
-            announce_service.observe_multicast_announce(peer, announce);
+        .set_announce_observer(Arc::new(move |peer, announce, packet| {
+            announce_service.observe_multicast_announce(peer, announce, packet);
         }))
         .await;
     discovery.announce().await?;
@@ -496,7 +496,7 @@ fn spawn_udp_peer_session(
 ) -> UdpPeerSession {
     use quic_base::{
         AssociationEgress, DEFAULT_HEADROOM, DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket,
-        StreamPriority, TxPacketMeta, XipLazyPacket, XipLazyPool,
+        StreamPriority, TxPacketMeta, LazyPacket, LazyPool,
     };
     use quic_link::{
         AssocConfig, CongestionMode, ConnectionId, LinkId, LinkProfile, LinkTxOutcome,
@@ -513,7 +513,7 @@ fn spawn_udp_peer_session(
     let (inbound_tx, mut inbound_rx) =
         tokio::sync::mpsc::channel::<Vec<u8>>(UDP_PEER_CHANNEL_CAPACITY);
 
-    let mux_mtu = DEFAULT_MAX_PAYLOAD.saturating_sub(QuicLinkAssoc::<XipLazyPacket>::MAX_OUTER_HEADER_OVERHEAD);
+    let mux_mtu = DEFAULT_MAX_PAYLOAD.saturating_sub(QuicLinkAssoc::<LazyPacket>::MAX_OUTER_HEADER_OVERHEAD);
     mux.add_packet_link(mux_to_link_tx, link_to_mux_rx, mux_mtu, 10);
 
     let active_streams = Arc::new(AtomicUsize::new(0));
@@ -522,14 +522,14 @@ fn spawn_udp_peer_session(
     let session_started = Instant::now();
 
     let driver_task = tokio::spawn(async move {
-        let pool = XipLazyPool::with_default_geometry(256);
+        let pool = LazyPool::with_default_geometry(256);
         let cid = ConnectionId::new(1).expect("non-zero CID");
         let assoc_config = AssocConfig {
             local_cid: None,
             default_peer_cid: cid,
             ..AssocConfig::default()
         };
-        let mut assoc = QuicLinkAssoc::<XipLazyPacket>::new(assoc_config);
+        let mut assoc = QuicLinkAssoc::<LazyPacket>::new(assoc_config);
         let link_id = LinkId(1);
         let mut profile = LinkProfile::udp_datagram(1, DEFAULT_MAX_PAYLOAD, cid);
         if let CongestionMode::NewRenoPaced {
@@ -885,7 +885,7 @@ where
             if error.kind() == std::io::ErrorKind::InvalidData {
                 let _ = tokio::io::AsyncWriteExt::write_all(
                     &mut stream,
-                    &mesh::mesh_api::envelope::encode_error_header(
+                    &frpc::envelope::encode_error_header(
                         None,
                         b"invalid stream envelope header",
                     ),
@@ -1010,7 +1010,7 @@ impl StreamHandler for LmeshNodeStreamHandler {
                     if error.kind() == std::io::ErrorKind::InvalidData {
                         let _ = tokio::io::AsyncWriteExt::write_all(
                             stream,
-                            &mesh::mesh_api::envelope::encode_error_header(
+                            &frpc::envelope::encode_error_header(
                                 None,
                                 b"invalid stream envelope header",
                             ),
@@ -1621,8 +1621,8 @@ impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
             )));
         }
         let comp_name = match &record.component {
-            mesh::tagged::NameOrTag::Name(s) => mesh::mesh_api::envelope::Name::Text(s.as_bytes()),
-            mesh::tagged::NameOrTag::Tag(t) => mesh::mesh_api::envelope::Name::Tag(u64::from(*t)),
+            mesh::tagged::NameOrTag::Name(s) => frpc::envelope::Name::Text(s.as_bytes()),
+            mesh::tagged::NameOrTag::Tag(t) => frpc::envelope::Name::Tag(u64::from(*t)),
         };
         if self.components.has_component(comp_name) {
             return mesh::wire::TaggedRecordHandler::handle_record(&*self.components, record).await;
@@ -2092,7 +2092,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            mesh_api::envelope::decode(&network)
+            frpc::envelope::decode(&network)
                 .unwrap()
                 .error
                 .is_some()
@@ -2418,7 +2418,7 @@ mod tests {
         record.to = None;
         let wire = test_catalog().encode_request(&record).unwrap();
         let request = dmesh_rawnan::raw_wifi::decode_raw_wifi_tx_record(
-            mesh_api::envelope::decode(&wire).unwrap(),
+            frpc::envelope::decode(&wire).unwrap(),
         )
         .unwrap();
         assert_eq!(request.channel, 6);
@@ -2511,7 +2511,18 @@ mod tests {
             fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
                 Box::pin(async move {
                     let id = mesh::cbor::decode_record(call.data).ok()?.id?;
-                    let v = mesh::cbor::decode_value_bytes(&[0xa1, 0x65, b'l', b'o', b'c', b'a', b'l', 0xf5]).ok()?;
+                    let v = mesh::cbor::decode_value_bytes(&[
+                        fval::wire::op::MAP,
+                        0x85,
+                        b'l',
+                        b'o',
+                        b'c',
+                        b'a',
+                        b'l',
+                        fval::wire::op::TRUE,
+                        fval::wire::op::BREAK,
+                    ])
+                    .ok()?;
                     mesh::cbor::encode_record(&mesh::wire::response_ok(id, v)).ok()
                 })
             }
@@ -2530,7 +2541,7 @@ mod tests {
             .unwrap();
             let mut s = tcp_mux.open_bidi().await.unwrap();
             let raw = exchange(&mut s, &[&req]).await.unwrap();
-            assert!(mesh_api::envelope::decode(&raw).unwrap().error.is_some());
+            assert!(frpc::envelope::decode(&raw).unwrap().error.is_some());
         }
         {
             let local_req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
@@ -2689,24 +2700,26 @@ mod tests {
         up_req.direction = ProbeDirection::Upload;
         up_req.verify = true;
         let mut named_hdr = [0u8; 256];
-        let mut enc = mesh::mesh_api::cbor::Encoder::new(&mut named_hdr);
-        enc.map(4).unwrap();
-        enc.str(b"component").unwrap();
-        enc.str(b"probe").unwrap();
-        enc.str(b"method").unwrap();
-        enc.str(b"handler").unwrap();
-        enc.str(b"id").unwrap();
+        let mut enc = fval::wire::Encoder::from_slice(&mut named_hdr);
+        enc.begin_map().unwrap();
+        enc.bytes(b"component").unwrap();
+        enc.bytes(b"probe").unwrap();
+        enc.bytes(b"method").unwrap();
+        enc.bytes(b"handler").unwrap();
+        enc.bytes(b"id").unwrap();
         enc.uint(301).unwrap();
-        enc.str(b"fields").unwrap();
-        enc.map(4).unwrap();
-        enc.str(b"bytes").unwrap();
+        enc.bytes(b"fields").unwrap();
+        enc.begin_map().unwrap();
+        enc.bytes(b"bytes").unwrap();
         enc.uint(12_288).unwrap();
-        enc.str(b"packet_size").unwrap();
+        enc.bytes(b"packet_size").unwrap();
         enc.uint(1024).unwrap();
-        enc.str(b"direction").unwrap();
-        enc.str(b"upload").unwrap();
-        enc.str(b"verify").unwrap();
+        enc.bytes(b"direction").unwrap();
+        enc.bytes(b"upload").unwrap();
+        enc.bytes(b"verify").unwrap();
         enc.bool(true).unwrap();
+        enc.end().unwrap();
+        enc.end().unwrap();
         let hdr_len = enc.len();
 
         let mut s_up = mux.open_bidi().await.unwrap();

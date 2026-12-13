@@ -1,8 +1,8 @@
-use mesh_api::envelope as tagged;
+use frpc::envelope as tagged;
 use quic_base::{
     AEAD_TAG_LEN, AssociationEgress, CryptoProvider, CryptoRole, DEFAULT_HEADROOM, FLAG_PROTECTED,
-    PUBLIC_KEY_COMPRESSED_LEN, PacketPool, PoolPacket, StreamPriority, TxPacketMeta, XipLazyPacket,
-    XipLazyPool,
+    PUBLIC_KEY_COMPRESSED_LEN, PacketPool, PoolPacket, StreamPriority, TxPacketMeta, LazyPacket,
+    LazyPool,
 };
 use quic_link::{
     AssocConfig, AssocCryptoConfig, ConnectionId, HandshakeMode, InitialHeader, LinkId,
@@ -651,9 +651,11 @@ fn dispatch_inbound_packet(
             }
             return false;
         }
+    } else {
+        return false;
     }
 
-    // Legacy fixed-CID (`dcid == 1`) or raw mux frame dispatch (backwards compatible).
+    // Legacy fixed-CID (`dcid == 1`) ShortHeader dispatch (backwards compatible).
     let raw_key = PeerKey {
         bearer: bearer.to_owned(),
         peer: peer_str.to_owned(),
@@ -855,7 +857,7 @@ fn try_relay_forward(ctx: &RelayForwardCtx, data: &[u8], now_us: u64) -> Option<
         return None;
     }
     let target_bearer = link_id_bearer(entry.egress)?;
-    let pool = XipLazyPool::with_default_geometry(1);
+    let pool = LazyPool::with_default_geometry(1);
     let Ok(mut pkt) = pool.alloc_with_headroom(DEFAULT_HEADROOM) else {
         return Some(false);
     };
@@ -1948,7 +1950,7 @@ fn bearer_encrypt_override(
 
 fn apply_session_control(
     ctrl: SessionControl,
-    assoc: &mut QuicLinkAssoc<XipLazyPacket>,
+    assoc: &mut QuicLinkAssoc<LazyPacket>,
     link_targets: &mut HashMap<LinkId, BearerLinkTarget>,
     now_us: u64,
 ) {
@@ -2008,14 +2010,14 @@ fn spawn_peer_session(
     let effective_mtu = max_mtu_override.map_or(bearer_mtu, |cap| cap.min(bearer_mtu));
     let link_encrypt = encrypt_override.unwrap_or_else(|| default_bearer_encryption(bearer));
     let outer_overhead = if handshake_mode == HandshakeMode::None {
-        QuicLinkAssoc::<XipLazyPacket>::MAX_OUTER_HEADER_OVERHEAD
+        QuicLinkAssoc::<LazyPacket>::MAX_OUTER_HEADER_OVERHEAD
             + if crypto_config.is_some() && link_encrypt {
                 AEAD_TAG_LEN
             } else {
                 0
             }
     } else {
-        QuicLinkAssoc::<XipLazyPacket>::MAX_INITIAL_OUTER_OVERHEAD
+        QuicLinkAssoc::<LazyPacket>::MAX_INITIAL_OUTER_OVERHEAD
     };
     let mux_mtu = effective_mtu.saturating_sub(outer_overhead);
     mux.add_packet_link(mux_to_link_tx, link_to_mux_rx, mux_mtu, cost);
@@ -2038,7 +2040,7 @@ fn spawn_peer_session(
     let peer_name = peer.to_owned();
 
     let driver_task = runtime.spawn(async move {
-        let pool = XipLazyPool::with_default_geometry(256);
+        let pool = LazyPool::with_default_geometry(256);
         let assoc_config = AssocConfig {
             local_cid: cids.local_cid,
             default_peer_cid: cids.peer_cid,
@@ -2047,7 +2049,7 @@ fn spawn_peer_session(
             initial_dcid,
             ..AssocConfig::default()
         };
-        let mut assoc = QuicLinkAssoc::<XipLazyPacket>::new(assoc_config);
+        let mut assoc = QuicLinkAssoc::<LazyPacket>::new(assoc_config);
         if let Some(cfg) = crypto_config {
             if let Err(err) = assoc.set_crypto_config(cfg) {
                 log::warn!("failed to apply QUIC crypto config for {peer_name}: {err:?}");
@@ -2192,53 +2194,41 @@ fn spawn_peer_session(
                     let Some((in_link_id, raw_in)) = maybe_in else {
                         break;
                     };
-                    let is_quic_pkt = is_initial_packet(&raw_in)
-                        || raw_in.first().is_some_and(|b| (b & 0x40) != 0);
-                    if is_quic_pkt {
-                        if let Ok(mut pkt) = pool.alloc_with_headroom(DEFAULT_HEADROOM) {
-                            if pkt.append(&raw_in).is_ok() {
-                                let rx_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
-                                match assoc.receive_packet(in_link_id, pkt, rx_us) {
-                                    Ok(outcome) => {
-                                        if let Some(vip6) = assoc.peer_vip6() {
-                                            if let Ok(mut slot) = peer_vip6_driver.lock() {
-                                                *slot = Some(vip6);
-                                            }
-                                        }
-                                        if let Some(tok) = assoc.peer_stateless_reset_token() {
-                                            if let Ok(mut slot) = peer_reset_token_driver.lock() {
-                                                *slot = Some(tok);
-                                            }
-                                        }
-                                        handshake_complete_driver
-                                            .store(assoc.is_handshake_complete(), Ordering::Release);
-                                        if let Some(mux_pkt) = outcome.mux_packet {
-                                            let bytes = mux_pkt.bytes().to_vec();
-                                            drop(mux_pkt);
-                                            if link_to_mux_tx.send(bytes).await.is_err() {
-                                                break;
-                                            }
+                    if let Ok(mut pkt) = pool.alloc_with_headroom(DEFAULT_HEADROOM) {
+                        if pkt.append(&raw_in).is_ok() {
+                            let rx_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                            match assoc.receive_packet(in_link_id, pkt, rx_us) {
+                                Ok(outcome) => {
+                                    if let Some(vip6) = assoc.peer_vip6() {
+                                        if let Ok(mut slot) = peer_vip6_driver.lock() {
+                                            *slot = Some(vip6);
                                         }
                                     }
-                                    Err(_) => {
-                                        if assoc
-                                            .peer_stateless_reset_token()
-                                            .is_some_and(|tok| tok.matches_packet(&raw_in))
-                                        {
+                                    if let Some(tok) = assoc.peer_stateless_reset_token() {
+                                        if let Ok(mut slot) = peer_reset_token_driver.lock() {
+                                            *slot = Some(tok);
+                                        }
+                                    }
+                                    handshake_complete_driver
+                                        .store(assoc.is_handshake_complete(), Ordering::Release);
+                                    if let Some(mux_pkt) = outcome.mux_packet {
+                                        let bytes = mux_pkt.bytes().to_vec();
+                                        drop(mux_pkt);
+                                        if link_to_mux_tx.send(bytes).await.is_err() {
                                             break;
                                         }
                                     }
                                 }
+                                Err(_) => {
+                                    if assoc
+                                        .peer_stateless_reset_token()
+                                        .is_some_and(|tok| tok.matches_packet(&raw_in))
+                                    {
+                                        break;
+                                    }
+                                }
                             }
                         }
-                    } else if is_client
-                        && assoc
-                            .peer_stateless_reset_token()
-                            .is_some_and(|tok| tok.matches_packet(&raw_in))
-                    {
-                        break;
-                    } else if link_to_mux_tx.send(raw_in).await.is_err() {
-                        break;
                     }
                 }
                 maybe_raw = mux_to_link_rx.recv(), if pending_mux_frames.len() < CHANNEL_CAPACITY => {
@@ -2609,6 +2599,31 @@ mod tests {
         assert_eq!(telemetry.live_associations, 0);
         assert_eq!(telemetry.received_packets, 0);
         assert_eq!(telemetry.sent_packets, 0);
+    }
+
+    #[test]
+    fn non_quic_packets_are_rejected_without_spawning_raw_mux_sessions() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let udp_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_addr = udp_sock.local_addr().unwrap();
+        let bearers = BearerRuntime::spawn_with_udp(
+            runtime.handle().clone(),
+            Arc::new(NoEgress),
+            Some(udp_sock),
+        );
+
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.send_to(&[0x00, 1, 2, 3], udp_addr).unwrap();
+        sender.send_to(&[0xf4, 1, 6, 2, 2, 0xff], udp_addr).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+
+        assert!(!bearers.inject_now(&[0x00, 1, 2, 3]));
+        assert!(!bearers.inject_now(&[0xf4, 1, 6, 2, 2, 0xff]));
+        assert!(!bearers.inject_ble(&[0x00, 1, 2, 3]));
+        assert!(!bearers.inject_ble(&[0xf4, 1, 6, 2, 2, 0xff]));
+
+        let telemetry = runtime.block_on(bearers.telemetry()).unwrap();
+        assert_eq!(telemetry.live_associations, 0);
     }
 
     struct EchoCborStreamHandler;
@@ -3410,7 +3425,7 @@ impl crate::android_api::UnaryHandler for ProbeStartHandler {
     fn call(&self, raw_request: &[u8], timeout_ms: Option<u64>) -> crate::android_api::UnaryReply {
         let raw_request = raw_request.to_vec();
         Box::pin(async move {
-            let record = mesh_api::envelope::decode(&raw_request)?;
+            let record = frpc::envelope::decode(&raw_request)?;
             let (id, request) = quic_tools::decode_probe_start_record(record)?;
             let requested = request.peer?;
             // A `mesh://` or bare node identifier is looked up in the discovery

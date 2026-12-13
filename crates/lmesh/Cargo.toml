@@ -7,7 +7,8 @@ autoexamples = false
 [dependencies]
 dmesh-rawnan = { path = "../rawnan", features = ["linux"] }
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
-mesh-api = { workspace = true, default-features = true }
+frpc = { workspace = true, features = ["std"] }
+fval = { workspace = true, features = ["alloc"] }
 quic-base = { workspace = true }
 quic-link = { workspace = true, features = ["tokio"] }
 quic-mux = { workspace = true, features = ["tokio"] }
@@ -28,7 +29,6 @@ anyhow = "1.0"
 async-trait = "0.1"
 libc = "0.2"
 mesh = { workspace = true }
-minicbor = "2.2"
 
 [lib]
 name = "lmesh"

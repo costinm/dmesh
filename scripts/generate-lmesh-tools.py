@@ -2,11 +2,38 @@
 """Compose the one installed catalog from device entries and Linux handler API."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from dmesh_api import TIERS, check_additional_device_methods, extract, private_methods, section_platforms, section_tiers
+
+
+def run_fval_gen(api_path: str, out_tools: str, root: Path) -> None:
+    fval_dir = Path(os.environ.get('DMESH_FVAL_DIR') or os.environ.get('FVAL_DIR') or (root.parent / 'fval'))
+    for rel in ('target/release/fval-gen', 'target/debug/fval-gen'):
+        candidate = fval_dir / rel
+        if candidate.is_file():
+            subprocess.run([str(candidate), '--api', api_path, '--out-tools', out_tools], check=True)
+            return
+    if (fval_dir / 'crates/fval-gen/Cargo.toml').is_file():
+        env = os.environ.copy()
+        env.pop('CARGO_TARGET_DIR', None)
+        subprocess.run(['cargo', 'run', '-p', 'fval-gen', '--', '--api', api_path, '--out-tools', out_tools],
+                       cwd=fval_dir, env=env, check=True)
+        return
+    gen_bin = shutil.which('fval-gen')
+    if gen_bin:
+        subprocess.run([gen_bin, '--api', api_path, '--out-tools', out_tools], check=True)
+        return
+    upstream = Path(os.environ.get('DMESH_SSH_MESH_DIR', '/ws/rust/ssh-mesh'))
+    gen_pkg = 'fval-gen' if (upstream / 'crates/fval-gen/Cargo.toml').is_file() else 'mesh-api-gen'
+    upstream_env = os.environ.copy()
+    upstream_env.pop('CARGO_TARGET_DIR', None)
+    subprocess.run(['cargo', 'run', '-p', gen_pkg, '--', '--api', api_path, '--out-tools', out_tools],
+                   cwd=upstream, env=upstream_env, check=True)
+
 
 root = Path(__file__).resolve().parent.parent
 path = root / 'crates/lmesh/resources/tools.json'
@@ -16,18 +43,12 @@ if '--local-tools' in sys.argv:
     local_path = Path(sys.argv[sys.argv.index('--local-tools') + 1])
     local = json.loads(local_path.read_text())
 else:
-    upstream = Path(os.environ.get('DMESH_SSH_MESH_DIR', '/ws/rust/ssh-mesh'))
     with tempfile.NamedTemporaryFile(suffix='.json') as output:
         with tempfile.NamedTemporaryFile(suffix='.md') as api:
             Path(api.name).write_text(
                 extract('portable', 'L') + '\n' + extract('linux')
             )
-            upstream_env = os.environ.copy()
-            upstream_env.pop('CARGO_TARGET_DIR', None)
-            subprocess.run([
-                'cargo', 'run', '-p', 'mesh-api-gen', '--',
-                '--api', api.name, '--out-tools', output.name,
-            ], cwd=upstream, env=upstream_env, check=True)
+            run_fval_gen(api.name, output.name, root)
         local = json.loads(Path(output.name).read_text())
 device = [tool for tool in catalog['tools'] if tool.get('x-dmesh-device')]
 seen = {tool['name'] for tool in device}
@@ -40,12 +61,7 @@ if '--local-tools' not in sys.argv:
     with tempfile.NamedTemporaryFile(suffix='.json') as output:
         with tempfile.NamedTemporaryFile(suffix='.md') as api:
             Path(api.name).write_text(extract('portable'))
-            upstream_env = os.environ.copy()
-            upstream_env.pop('CARGO_TARGET_DIR', None)
-            subprocess.run([
-                'cargo', 'run', '-p', 'mesh-api-gen', '--',
-                '--api', api.name, '--out-tools', output.name,
-            ], cwd=upstream, env=upstream_env, check=True)
+            run_fval_gen(api.name, output.name, root)
         for tool in json.loads(Path(output.name).read_text()):
             generated.setdefault(tool['name'], tool)
 for tool in device:

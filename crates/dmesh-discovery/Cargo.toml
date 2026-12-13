@@ -8,7 +8,8 @@ description = "Local discovery for DMesh: signed announces, a typed device inven
 [features]
 default = ["std"]
 std = [
-    "mesh-api/std",
+    "frpc/std",
+    "fval/alloc",
     "dep:libc",
     "dep:p256",
     "dep:serde",
@@ -24,7 +25,8 @@ std = [
 tokio = ["std", "dep:tokio", "dep:async-trait", "dep:quic-mux", "dep:quic-tools"]
 
 [dependencies]
-mesh-api = { workspace = true }
+frpc = { workspace = true }
+fval = { workspace = true }
 sha2 = { version = "0.11", default-features = false }
 p256 = { version = "0.14", features = ["pem", "ecdsa"], optional = true }
 libc = { version = "0.2", optional = true }

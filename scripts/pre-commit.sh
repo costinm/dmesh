@@ -6,7 +6,7 @@ set -euo pipefail
 repo="$(git rev-parse --show-toplevel)"
 cd "$repo"
 
-UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
+UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|mesh-cel|fval|frpc|fval-schema|fval-convert|fval-gen|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
 
 check_cargo_lock_stream() {
     local label="$1"

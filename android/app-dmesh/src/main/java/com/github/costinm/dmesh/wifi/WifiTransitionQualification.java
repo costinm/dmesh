@@ -43,14 +43,16 @@ public final class WifiTransitionQualification {
                 return;
             }
             String configured = awaitValue(callback -> controller.setAnnounce(
-                    new Announce(new byte[] {(byte) 0xa1, 0x01, (byte) 0xa2, 0x02,
-                            0x63, 0x6e, 0x61, 0x6e}, Collections.singletonList("active")), callback));
+                    new Announce(new byte[] {(byte) 0xf4, 0x01, (byte) 0xf4, 0x02,
+                            (byte) 0x83, 0x6e, 0x61, 0x6e, (byte) 0xff, (byte) 0xff},
+                            Collections.singletonList("active")), callback));
             if (configured == null) {
                 done.complete(new Report(false, "announce", "timeout", controller.snapshot()));
                 return;
             }
             String discovered = awaitValue(callback -> controller.setDiscover(
-                    new Discover(new byte[] {(byte) 0xa1, 0x01}, Collections.singletonList("active")), callback));
+                    new Discover(new byte[] {(byte) 0xf4, 0x01, 0x01, (byte) 0xff},
+                            Collections.singletonList("active")), callback));
             if (discovered == null) {
                 done.complete(new Report(false, "discover", "timeout", controller.snapshot()));
                 return;

@@ -3,7 +3,7 @@
 //! Adapters submit partial observations; the runtime retains the latest known
 //! values for telemetry and scheduling policy.
 
-use mesh_api::cbor::Decoder;
+use fval::flat::{Flat, Kind};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,54 +78,67 @@ impl BatteryState {
     }
 }
 
-/// Decode the private Android CBOR update into the battery fields.
+/// Decode the private Android Part 2 (`fval::flat`) IPC update into the battery fields.
 pub fn decode_battery_cbor_observation(input: &[u8]) -> Result<PowerObservation, &'static str> {
     if input.len() > 512 {
         return Err("battery observation exceeds 512-byte limit");
     }
-    let mut decoder = Decoder::new(input);
-    let (major, count) = decoder.head().ok_or("invalid battery CBOR")?;
-    if major != 5 || count == 0 || count > 7 {
+    let flat = Flat::from_bytes(input).map_err(|_| "invalid battery flat buffer")?;
+    flat.validate_all()
+        .map_err(|_| "invalid battery flat buffer")?;
+    let root = flat.root();
+    if root.kind().ok() != Some(Kind::Map) {
+        return Err("invalid battery flat buffer");
+    }
+    let count = root.len().map_err(|_| "invalid battery flat buffer")?;
+    if count == 0 || count > 7 {
         return Err("battery observation must be a 1..=7 entry map");
     }
     let mut observation = PowerObservation::default();
     let mut seen = 0u8;
-    for _ in 0..count {
-        let key = decoder.text_ref().ok_or("battery field must be text")?;
+    for i in 0..count {
+        let (key_val, value) = root
+            .pair_at(i)
+            .map_err(|_| "invalid battery flat buffer")?;
+        let key = key_val
+            .as_bytes()
+            .map_err(|_| "battery field must be text")?;
         let bit: u8 = match key {
             b"battery_percent" => {
-                let value = decoder.uint().ok_or("invalid battery percentage")?;
+                let raw = value.as_u64().map_err(|_| "invalid battery percentage")?;
                 observation.battery_percent = Some(
-                    u8::try_from(value)
+                    u8::try_from(raw)
                         .ok()
-                        .filter(|value| *value <= 100)
+                        .filter(|v| *v <= 100)
                         .ok_or("battery percentage must be 0..100")?,
                 );
                 1
             }
             b"charging" => {
-                observation.charging = Some(decoder.boolean().ok_or("invalid charging flag")?);
+                observation.charging = Some(value.as_bool().map_err(|_| "invalid charging flag")?);
                 2
             }
             b"power_save" => {
-                observation.power_save = Some(decoder.boolean().ok_or("invalid power-save flag")?);
+                observation.power_save =
+                    Some(value.as_bool().map_err(|_| "invalid power-save flag")?);
                 4
             }
             b"idle" => {
-                observation.idle = Some(decoder.boolean().ok_or("invalid idle flag")?);
+                observation.idle = Some(value.as_bool().map_err(|_| "invalid idle flag")?);
                 8
             }
             b"idle_ms" => {
-                observation.idle_ms = Some(decoder.uint().ok_or("invalid idle duration")?);
+                observation.idle_ms = Some(value.as_u64().map_err(|_| "invalid idle duration")?);
                 16
             }
             b"total_idle_ms" => {
                 observation.total_idle_ms =
-                    Some(decoder.uint().ok_or("invalid total idle duration")?);
+                    Some(value.as_u64().map_err(|_| "invalid total idle duration")?);
                 32
             }
             b"charging_ms" => {
-                observation.charging_ms = Some(decoder.uint().ok_or("invalid charging duration")?);
+                observation.charging_ms =
+                    Some(value.as_u64().map_err(|_| "invalid charging duration")?);
                 64
             }
             _ => return Err("unsupported battery field"),
@@ -134,9 +147,6 @@ pub fn decode_battery_cbor_observation(input: &[u8]) -> Result<PowerObservation,
             return Err("duplicate battery field");
         }
         seen |= bit;
-    }
-    if !decoder.is_finished() {
-        return Err("trailing battery CBOR data");
     }
     Ok(observation)
 }
@@ -260,7 +270,7 @@ pub fn battery_json_status(state: BatteryState) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mesh_api::cbor::Encoder;
+    use fval::flat::Builder;
 
     #[test]
     fn partial_observations_preserve_other_platform_facts() {
@@ -294,31 +304,57 @@ mod tests {
 
     #[test]
     fn battery_cbor_update_rejects_duplicate_fields() {
-        let mut wire = [0u8; 128];
-        let mut encoder = Encoder::new(&mut wire);
-        encoder.map(3).unwrap();
-        encoder.text_value(b"battery_percent").unwrap();
-        encoder.uint(67).unwrap();
-        encoder.text_value(b"charging").unwrap();
-        encoder.boolean(true).unwrap();
-        encoder.text_value(b"idle_ms").unwrap();
-        encoder.uint(1200).unwrap();
-        let used = encoder.len();
-        let observation = decode_battery_cbor_observation(&wire[..used]).unwrap();
+        let mut b = Builder::new_vec().with_sorted(true);
+        b.begin_map().unwrap();
+        b.bytes(b"battery_percent").unwrap();
+        b.u64(67).unwrap();
+        b.bytes(b"charging").unwrap();
+        b.bool(true).unwrap();
+        b.bytes(b"idle_ms").unwrap();
+        b.u64(1200).unwrap();
+        b.end().unwrap();
+        let flat = b.finish_vec().unwrap();
+        let expected_words: &[u32] = &[
+            0x7474_6162, // 0: "batt"
+            0x5f79_7265, // 1: "ery_"
+            0x6372_6570, // 2: "perc"
+            0x0074_6e65, // 3: "ent\0"
+            0x7261_6863, // 4: "char"
+            0x676e_6967, // 5: "ging" (8B-aligned at word 4)
+            0x656c_6469, // 6: "idle"
+            0x0073_6d5f, // 7: "_ms\0"
+            0x8008_000F, // 8: SLICE(rel=8 -> word 0, len=15) -> "battery_percent"
+            0x0000_0043, // 9: 67
+            0x8004_0008, // 10: SLICE(rel=4 -> word 4, len=8) -> "charging"
+            0xDD00_0000, // 11: TRUE
+            0x8002_0007, // 12: SLICE(rel=2 -> word 6, len=7) -> "idle_ms"
+            0x0000_04B0, // 13: 1200
+            0xC880_0003, // 14: MAP root footer (SORTED, cnt=3)
+        ];
+        let mut expected = Vec::with_capacity(expected_words.len() * 4);
+        for w in expected_words {
+            expected.extend_from_slice(&w.to_le_bytes());
+        }
+        assert_eq!(flat, expected);
+        let observation = decode_battery_cbor_observation(&flat).unwrap();
         let mut state = BatteryState::default();
         state.apply(observation);
         assert_eq!(state.battery_percent, Some(67));
         assert_eq!(state.charging, Some(true));
         assert_eq!(state.idle_ms, Some(1200));
 
-        let mut duplicate = [0u8; 80];
-        let mut encoder = Encoder::new(&mut duplicate);
-        encoder.map(2).unwrap();
-        for _ in 0..2 {
-            encoder.text_value(b"battery_percent").unwrap();
-            encoder.uint(67).unwrap();
+        // Hand-crafted Part 2 MAP with duplicate "idle" keys must be rejected.
+        let mut duplicate = Vec::new();
+        for w in [
+            u32::from_le_bytes(*b"idle"), // word 0: "idle"
+            0x8001_0004u32,               // word 1: key 0 -> "idle" (dir_word=1, rel=1, len=4)
+            0xDD00_0000u32,               // word 2: val 0 -> true
+            0x8001_0004u32,               // word 3: key 1 -> "idle" (dir_word=1, rel=1, len=4)
+            0xDC00_0000u32,               // word 4: val 1 -> false
+            0xC880_0002u32,               // word 5: MAP root footer (SORTED, count=2)
+        ] {
+            duplicate.extend_from_slice(&w.to_le_bytes());
         }
-        let used = encoder.len();
-        assert!(decode_battery_cbor_observation(&duplicate[..used]).is_err());
+        assert!(decode_battery_cbor_observation(&duplicate).is_err());
     }
 }

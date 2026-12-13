@@ -40,7 +40,10 @@ pub const PORT_BAUD: u32 = BAUD_MARKER as u32;
 pub const PORT_RECOVERY: u32 = 250;
 /// Live NAN report PPP port (`251`).
 pub const PORT_NAN_REPORT: u32 = 251;
-/// Version word for unencrypted `0x444d_0002` tagged-CBOR long-header packets.
+/// Version word for `0x444d_0002` tagged-CBOR long-header datagrams.
+///
+/// Kept intentionally (with encryption planned separately) because on ESP32 these direct datagrams
+/// have lower overhead and are simpler than QUIC datagrams inside a framed QUIC payload.
 pub const VERSION_CBOR: u32 = 0x444d_0002;
 
 /// Supported physical UART baud rates across host termios and ESP32 drivers.
@@ -134,7 +137,7 @@ pub fn decode_packet(payload: &[u8]) -> Result<&[u8], PacketFrameError> {
     if packet.is_empty() {
         return Err(PacketFrameError::Empty);
     }
-    if packet.len() > mesh_api::DEFAULT_MAX_PAYLOAD {
+    if packet.len() > frpc::pool::DEFAULT_MAX_PAYLOAD {
         return Err(PacketFrameError::PayloadTooLarge);
     }
     Ok(packet)
@@ -148,7 +151,7 @@ pub fn encode_packet(packet: &[u8]) -> codec::Result<codec::Encoder<'_>> {
     codec::Encoder::new_prefixed(
         PACKET_MARKER,
         packet,
-        mesh_api::DEFAULT_MAX_PAYLOAD + 1,
+        frpc::pool::DEFAULT_MAX_PAYLOAD + 1,
     )
 }
 
@@ -387,7 +390,7 @@ mod datagram_tests {
         let mut wire = alloc::vec::Vec::from(&b"boot\r\n"[..]);
         wire.extend(encode_port_record(
             PORT_QUIC,
-            &wrap_cbor_request(&[0xa2, 1, 20, 2, 5]),
+            &wrap_cbor_request(&[0xf4, 1, 20, 2, 5, 0xff]),
         ));
         wire.extend(&b"after\n"[..]);
         let mut reader = PortFrameReader::default();
@@ -400,7 +403,7 @@ mod datagram_tests {
         match &events[0] {
             PortEvent::Record(port, payload) => {
                 assert_eq!(*port, PORT_QUIC);
-                assert_eq!(unwrap_cbor_answer(payload), Some(&[0xa2, 1, 20, 2, 5][..]));
+                assert_eq!(unwrap_cbor_answer(payload), Some(&[0xf4, 1, 20, 2, 5, 0xff][..]));
             }
             other => panic!("unexpected event {other:?}"),
         }

@@ -1,5 +1,5 @@
 //! Standalone `mesh-uart` service daemon exposing `uart` (211) and CBOR-over-PPP
-//! UART forwarding over a Unix socket (`SOCK_SEQPACKET` `.sock.cbor` or `SOCK_STREAM`).
+//! UART forwarding over a Unix socket (`SOCK_SEQPACKET` `.sock.fval` or `SOCK_STREAM`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use tracing::info;
 #[derive(Debug, Parser)]
 #[command(name = "mesh-uart", about = "DMesh host UART management and CBOR/PPP bridge")]
 struct Cli {
-    /// Unix socket path to listen on (defaults to `/run/mesh/mesh-uart/mesh.sock.cbor`).
+    /// Unix socket path to listen on (defaults to `/run/mesh/mesh-uart/mesh.sock.fval`).
     #[arg(long)]
     socket: Option<PathBuf>,
     /// Optional default serial device path when non-`uart` component records arrive.
@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
         Some(path) => path,
         None => {
             let paths = AppPaths::for_app("mesh-uart");
-            PathBuf::from(format!("{}.cbor", paths.mesh_socket().display()))
+            PathBuf::from(format!("{}.fval", paths.mesh_socket().display()))
         }
     };
     if let Some(parent) = socket_path.parent() {
@@ -84,7 +84,7 @@ async fn main() -> Result<()> {
     let is_cbor = socket_path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".cbor"));
+        .is_some_and(|name| name.ends_with(".fval"));
     if is_cbor {
         let listener = UnixSeqpacketListener::bind(&socket_path)?;
         info!(path = %socket_path.display(), "mesh-uart listening (SOCK_SEQPACKET)");

@@ -396,7 +396,7 @@ pub fn create<P>() -> (
     bool,
 )
 where
-    P: mesh_api::pool::PacketPool + Clone + Send + Sync + 'static,
+    P: frpc::pool::PacketPool + Clone + Send + Sync + 'static,
     P::Packet: Send,
 {
     let (iface, configured) = interface();
@@ -1140,14 +1140,14 @@ impl Handler for WifiScanHandler {
                 .and_then(|res| res);
             let mut out = [0u8; 2048];
             let used = match outcome {
-                Ok(payload) => mesh_api::envelope::encode_numeric_response(
+                Ok(payload) => frpc::envelope::encode_numeric_response(
                     RAW_WIFI_COMPONENT,
                     RAW_WIFI_METHOD_SCAN,
                     id,
                     &payload,
                     &mut out,
                 )?,
-                Err(message) => mesh_api::envelope::encode_numeric_error(
+                Err(message) => frpc::envelope::encode_numeric_error(
                     RAW_WIFI_COMPONENT,
                     RAW_WIFI_METHOD_SCAN,
                     id,
@@ -1321,8 +1321,14 @@ impl Handler for WakeupHandler {
             });
             let mut out = [0u8; 160];
             let used = match outcome {
-                Ok(()) => mesh_api::envelope::encode_numeric_response(component, method, id, &[0xf5], &mut out)?,
-                Err(message) => mesh_api::envelope::encode_numeric_error(
+                Ok(()) => frpc::envelope::encode_numeric_response(
+                    component,
+                    method,
+                    id,
+                    &[fval::wire::op::TRUE],
+                    &mut out,
+                )?,
+                Err(message) => frpc::envelope::encode_numeric_error(
                     component,
                     method,
                     id,
@@ -1336,7 +1342,7 @@ impl Handler for WakeupHandler {
 }
 
 fn wake_request(
-    record: mesh_api::envelope::Record<'_>,
+    record: frpc::envelope::Record<'_>,
     pair: bool,
 ) -> Result<([u8; 6], Vec<u8>), String> {
     let name = if pair { "nan.pair_wakeup" } else { "nan.wakeup" };
@@ -1384,7 +1390,7 @@ mod tests {
         let mut wire = [0u8; 96];
         let target = [0x02, 1, 2, 3, 4, 5];
         let used = dmesh_discovery::announce::encode_nan_wakeup_request(target, 7, &mut wire).unwrap();
-        let record = mesh_api::envelope::decode(&wire[..used]).unwrap();
+        let record = frpc::envelope::decode(&wire[..used]).unwrap();
         let (to, bytes) = wake_request(record, false).unwrap();
         assert_eq!(to, target);
         assert!(!bytes.is_empty());
@@ -1396,14 +1402,14 @@ mod tests {
         let target = [0x02, 1, 2, 3, 4, 5];
         let used =
             dmesh_discovery::announce::encode_nan_pair_wakeup_request(target, 7, &mut wire).unwrap();
-        let record = mesh_api::envelope::decode(&wire[..used]).unwrap();
+        let record = frpc::envelope::decode(&wire[..used]).unwrap();
         let (to, bytes) = wake_request(record, true).unwrap();
         assert_eq!(to, target);
-        let sent = mesh_api::envelope::decode(&bytes).unwrap();
+        let sent = frpc::envelope::decode(&bytes).unwrap();
         assert_eq!(dmesh_discovery::announce::decode_nan_pair_wakeup_request(sent), Some(target));
         // A plain wake request is not accepted as an invitation.
         let used = dmesh_discovery::announce::encode_nan_wakeup_request(target, 7, &mut wire).unwrap();
-        let record = mesh_api::envelope::decode(&wire[..used]).unwrap();
+        let record = frpc::envelope::decode(&wire[..used]).unwrap();
         assert!(wake_request(record, true).is_err());
     }
 
@@ -1412,7 +1418,7 @@ mod tests {
         let mut wire = [0u8; 96];
         let used =
             dmesh_discovery::announce::encode_nan_wakeup_request([0x01, 0, 0, 0, 0, 1], 7, &mut wire).unwrap();
-        let record = mesh_api::envelope::decode(&wire[..used]).unwrap();
+        let record = frpc::envelope::decode(&wire[..used]).unwrap();
         assert!(wake_request(record, false).unwrap_err().contains("unicast"));
     }
 

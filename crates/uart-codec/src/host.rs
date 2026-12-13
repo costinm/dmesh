@@ -6,10 +6,10 @@ use crate::{
     codec::{DEFAULT_RECORD_MAX, Decoder, Encoder, UART_FLAG},
     decode_packet,
 };
-use mesh_api::link::{
-    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkTxOutcome, PacketLink, PeerL2Address,
+use frpc::link::{
+    LinkInfo, LinkIngress, LinkMeta, LinkName, LinkSecurity, LinkTxOutcome, PacketLink, PeerAddr,
 };
-use mesh_api::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
+use frpc::pool::{DEFAULT_MAX_PAYLOAD, PacketPool, PoolPacket};
 use std::{
     collections::BTreeSet,
     format,
@@ -242,7 +242,12 @@ pub enum UartRecord {
 fn framed_record(payload: &[u8]) -> Option<UartRecord> {
     if let Ok(packet) = decode_packet(payload) {
         Some(UartRecord::Datagram(packet.to_vec()))
-    } else if payload.first().is_some_and(|byte| byte >> 5 == 5) {
+    } else if payload.first().is_some_and(|byte| {
+        matches!(
+            *byte,
+            fval::wire::op::TAGGED | fval::wire::op::MAP
+        )
+    }) {
         Some(UartRecord::Log(render_sideband_record(payload)))
     } else {
         None
@@ -924,7 +929,7 @@ struct TokioUartTx<P: PoolPacket> {
 ///
 /// This implementation currently owns one port. It may evolve into one
 /// multi-peer UART bearer whose dynamic link table maps several open ports to
-/// distinct `PeerL2Address` values, matching UDP, ESP-NOW, BLE, and Android
+/// distinct `PeerAddr` values, matching UDP, ESP-NOW, BLE, and Android
 /// USB bearer semantics without changing QUIC associations.
 pub struct TokioUartBearer<P: PoolPacket> {
     info: LinkInfo,
@@ -983,8 +988,7 @@ impl<P: PoolPacket + Send + 'static> TokioUartBearer<P> {
                 // packet-pool headroom or tailroom for its variable expansion.
                 prefix_required: 0,
                 suffix_required: 0,
-                requires_packet_encryption: false,
-                secure_link: true,
+                security: LinkSecurity::LinkEncrypted,
                 nominal_bitrate_bps: 0,
                 local_mac: None,
             },
@@ -1042,7 +1046,7 @@ impl<P: PoolPacket + Send + 'static> TokioUartBearer<P> {
         let mut writer_closed = self.closed.subscribe();
         let reader_ingress = ingress.clone();
         tokio::spawn(async move {
-            let peer = PeerL2Address::new(1).expect("one is a valid UART peer address");
+            let peer = PeerAddr::new(1).expect("one is a valid UART peer address");
             loop {
                 let received = tokio::select! {
                     // The sender is only ever dropped, never sent on.
@@ -1180,7 +1184,7 @@ impl<Pool: PacketPool> TokioUartReader<Pool> {
     /// pool leases. Unmarked PPP frames and console lines remain sideband.
     async fn receive_into(
         &mut self,
-        peer_l2_address: PeerL2Address,
+        peer_l2_address: PeerAddr,
         payload_offset: usize,
         received_at_us: u64,
         ingress: &dyn LinkIngress<Pool::Packet>,
@@ -1240,45 +1244,53 @@ impl<Pool: PacketPool> TokioUartReader<Pool> {
 /// Host-only presentation of structured CBOR sideband. Numeric tags are
 /// preserved; malformed records fall back to text or hex, never disappear.
 pub fn render_sideband_record(bytes: &[u8]) -> String {
-    fn value(d: &mut mesh_api::cbor::Decoder<'_>, out: &mut String, depth: usize) -> Option<()> {
+    fn value(d: &mut fval::wire::Decoder<'_>, out: &mut String, depth: usize) -> Option<()> {
+        use fval::wire::Token;
         use std::fmt::Write;
         if depth > 8 {
             return None;
         }
-        let start = d.position();
-        let (major, count) = d.head()?;
-        match major {
-            0 => write!(out, "{count}").ok()?,
-            1 => write!(out, "-{}", u128::from(count) + 1).ok()?,
-            3 => {
-                d.set_position(start);
-                write!(out, "{:?}", core::str::from_utf8(d.text_ref()?).ok()?).ok()?;
+        match d.next().ok()? {
+            Token::Uint(v) => write!(out, "{v}").ok()?,
+            Token::Neg(v) => write!(out, "{v}").ok()?,
+            Token::Bytes(b) => {
+                write!(out, "{:?}", core::str::from_utf8(b).ok()?).ok()?;
             }
-            4 | 5 if count <= 128 => {
-                out.push(if major == 5 { '{' } else { '[' });
-                for i in 0..count {
+            t @ (Token::BeginList | Token::BeginSet | Token::BeginMap | Token::BeginTagged) => {
+                let is_kv = matches!(t, Token::BeginMap | Token::BeginTagged);
+                out.push(if is_kv { '{' } else { '[' });
+                let mut i = 0usize;
+                while !d.at_container_end() {
+                    if i >= 128 {
+                        return None;
+                    }
                     if i != 0 {
                         out.push(' ');
                     }
+                    i += 1;
                     value(d, out, depth + 1)?;
-                    if major == 5 {
+                    if is_kv {
                         out.push('=');
                         value(d, out, depth + 1)?;
                     }
                 }
-                out.push(if major == 5 { '}' } else { ']' });
+                out.push(if is_kv { '}' } else { ']' });
             }
-            7 if count == 20 => out.push_str("false"),
-            7 if count == 21 => out.push_str("true"),
-            7 if count == 22 => out.push_str("null"),
+            Token::Bool(false) => out.push_str("false"),
+            Token::Bool(true) => out.push_str("true"),
+            Token::None => out.push_str("null"),
             _ => return None,
         }
         Some(())
     }
-    let mut decoder = mesh_api::cbor::Decoder::new(bytes);
+    let mut decoder = fval::wire::Decoder::new(bytes);
     let mut out = String::new();
-    if bytes.first().is_some_and(|byte| byte >> 5 == 5)
-        && value(&mut decoder, &mut out, 0).is_some()
+    if bytes.first().is_some_and(|byte| {
+        matches!(
+            *byte,
+            fval::wire::op::TAGGED | fval::wire::op::MAP
+        )
+    }) && value(&mut decoder, &mut out, 0).is_some()
         && decoder.is_finished()
     {
         return out;
@@ -1300,7 +1312,7 @@ impl<P: PoolPacket + Send + 'static> PacketLink<P> for TokioUartBearer<P> {
         &self.info
     }
 
-    fn send_packet(&mut self, _peer: PeerL2Address, packet: P) -> Result<LinkTxOutcome, P> {
+    fn send_packet(&mut self, _peer: PeerAddr, packet: P) -> Result<LinkTxOutcome, P> {
         let mut tx = self.tx.state.lock().unwrap();
         if tx.active.is_some() {
             return Err(packet);
@@ -1415,7 +1427,8 @@ fn configure(file: &File, baud: Option<u32>) -> io::Result<()> {
 mod tests {
     #[test]
     fn passive_frames_separate_structured_logs_from_quic() {
-        let log = [0xa1, 1, 3];
+        use fval::wire::op;
+        let log = [op::TAGGED, 1, 3, op::BREAK];
         assert_eq!(
             super::framed_record(&log),
             Some(super::UartRecord::Log("{1=3}".into()))
@@ -1426,26 +1439,30 @@ mod tests {
         );
         assert_eq!(super::framed_record(b"boot text"), None);
         assert!(
-            matches!(super::framed_record(&[0xa1, 1]), Some(super::UartRecord::Log(s)) if s.starts_with("cbor_invalid"))
+            matches!(super::framed_record(&[op::TAGGED, 1]), Some(super::UartRecord::Log(s)) if s.starts_with("cbor_invalid"))
         );
     }
     #[test]
     fn structured_sideband_preserves_numeric_tags_and_values() {
+        use fval::wire::op;
         assert_eq!(
             super::render_sideband_record(&[
-                0xa2, 1, 0x67, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 2, 3
+                op::TAGGED, 1, 0x87, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 2, 3, op::BREAK
             ]),
             "{1=\"example\" 2=3}"
         );
         assert_eq!(
-            super::render_sideband_record(&[0xa1, 7, 0xa2, 1, 0xf5, 2, 0xf6]),
+            super::render_sideband_record(&[
+                op::TAGGED, 7, op::TAGGED, 1, op::TRUE, 2, op::NONE, op::BREAK, op::BREAK
+            ]),
             "{7={1=true 2=null}}"
         );
     }
 
     #[test]
     fn cbor_sideband_is_not_misidentified_as_console_text() {
-        let payload = [0xa1, 1, 0x65, b'h', b'i', b'\n', b'h', b'i'];
+        use fval::wire::op;
+        let payload = [op::TAGGED, 1, 0x85, b'h', b'i', b'\n', b'h', b'i', op::BREAK];
         let wire = crate::codec::encode_payload(&payload, 128).unwrap();
         let mut decoder = super::SidebandText::new();
         let mut lines = Vec::new();
@@ -1458,7 +1475,10 @@ mod tests {
 
     #[test]
     fn malformed_cbor_sideband_is_visible() {
-        assert!(super::render_sideband_record(&[0xa1, 1]).starts_with("cbor_invalid hex="));
+        assert!(
+            super::render_sideband_record(&[fval::wire::op::TAGGED, 1])
+                .starts_with("cbor_invalid hex=")
+        );
     }
     #[test]
     fn long_console_line_survives_fragmented_reads() {
@@ -1523,8 +1543,8 @@ mod tests {
     use std::os::fd::FromRawFd;
     use std::vec;
 
-    static NODE_POOL: mesh_api::pool::StaticPacketPool<4, { mesh_api::pool::DEFAULT_SLOT_SIZE }> =
-        mesh_api::pool::StaticPacketPool::new();
+    static NODE_POOL: frpc::pool::StaticPool<4, { frpc::pool::DEFAULT_SLOT_SIZE }> =
+        frpc::pool::StaticPool::new();
 
     #[test]
     fn baud_negotiation_waits_for_matching_ack_then_changes_termios() {
@@ -1786,21 +1806,21 @@ mod tests {
             .into_tokio(LinkName::new("uart0").unwrap())
             .unwrap();
         struct NoopIngress;
-        impl LinkIngress<mesh_api::pool::StaticPacketLease<'static, 4, { mesh_api::pool::DEFAULT_SLOT_SIZE }>>
+        impl LinkIngress<frpc::pool::StaticPacketLease<'static, 4, { frpc::pool::DEFAULT_SLOT_SIZE }>>
             for NoopIngress
         {
             fn on_packet(
                 &self,
                 _meta: LinkMeta,
-                _packet: mesh_api::pool::StaticPacketLease<'static, 4, { mesh_api::pool::DEFAULT_SLOT_SIZE }>,
+                _packet: frpc::pool::StaticPacketLease<'static, 4, { frpc::pool::DEFAULT_SLOT_SIZE }>,
             ) {
             }
         }
         bearer.attach(&NODE_POOL, 0, Arc::new(NoopIngress)).unwrap();
-        let mut pkt = mesh_api::pool::PacketPool::alloc(&&NODE_POOL).unwrap();
+        let mut pkt = frpc::pool::PacketPool::alloc(&&NODE_POOL).unwrap();
         pkt.append(b"hello-uart").unwrap();
         assert_eq!(
-            bearer.send_packet(PeerL2Address::new(1).unwrap(), pkt).ok(),
+            bearer.send_packet(PeerAddr::new(1).unwrap(), pkt).ok(),
             Some(LinkTxOutcome::Sent)
         );
 
@@ -1862,8 +1882,8 @@ mod tests {
                         }
                         crate::PortEvent::Record(crate::PORT_QUIC, payload) => {
                             let req = crate::unwrap_cbor_answer(&payload).unwrap();
-                            assert_eq!(req, [0xa1, 1, 2]);
-                            let ans = crate::long_packet(crate::VERSION_CBOR, &[2], &[1], &[0xa1, 4, 9]);
+                            assert_eq!(req, [0xf4, 1, 2, 0xff]);
+                            let ans = crate::long_packet(crate::VERSION_CBOR, &[2], &[1], &[0xf4, 4, 9, 0xff]);
                             master
                                 .write_all(&crate::encode_port_record(crate::PORT_QUIC, &ans))
                                 .unwrap();
@@ -1876,9 +1896,9 @@ mod tests {
         });
         let mut port = UartPort::open_ensuring_baud(&path, Some(921_600)).unwrap();
         let (answer, _logs) = port
-            .exchange_cbor_datagram_blocking(crate::PORT_QUIC, &[0xa1, 1, 2], Duration::from_secs(2))
+            .exchange_cbor_datagram_blocking(crate::PORT_QUIC, &[0xf4, 1, 2, 0xff], Duration::from_secs(2))
             .unwrap();
-        assert_eq!(answer, [0xa1, 4, 9]);
+        assert_eq!(answer, [0xf4, 4, 9, 0xff]);
         let (_m, _s) = peer.join().unwrap();
     }
 }

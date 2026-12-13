@@ -14,7 +14,8 @@ ssh-mesh = { workspace = true }
 mesh-tun = { path = "../tun", default-features = false }
 dmesh-discovery = { path = "../dmesh-discovery", features = ["tokio"] }
 dmesh-rawnan = { path = "../rawnan" }
-mesh-api = { workspace = true, default-features = true }
+frpc = { workspace = true, features = ["std"] }
+fval = { workspace = true, features = ["alloc"] }
 quic-base = { workspace = true, features = ["rust-crypto"] }
 quic-link = { workspace = true, features = ["tokio", "stateless-reset", "rust-crypto"] }
 quic-mux = { workspace = true, features = ["tokio"] }

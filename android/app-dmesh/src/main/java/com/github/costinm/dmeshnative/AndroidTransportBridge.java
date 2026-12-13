@@ -264,16 +264,10 @@ public final class AndroidTransportBridge implements Ble.BearerBridge {
                 ignored -> { });
     }
 
-    /** Canonical CBOR: {1: announce, 2: discovery, 3: id, 5: {}}.
-     * Java projects the shared fixed wire form; Rust still
-     * owns its meaning and all response validation. */
+    /** Canonical Part 1 wire {1: announce, 2: discovery, 3: id, 5: {}} built by Rust. */
     private byte[] nanDiscoverRecord() {
-        long id = nanDiscoveryRequestId;
-        return new byte[] {
-                (byte) 0xa4, 0x01, 0x06, 0x02, 0x02, 0x03, 0x1a,
-                (byte) (id >>> 24), (byte) (id >>> 16), (byte) (id >>> 8), (byte) id,
-                0x05, (byte) 0xa0
-        };
+        byte[] record = MeshNode.buildNanDiscover(nanDiscoveryRequestId & 0xffff_ffffL);
+        return record != null ? record : new byte[0];
     }
 
     /**

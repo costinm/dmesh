@@ -410,7 +410,7 @@ public class DMService extends MeshService {
     }
 
     /**
-     * Copy bundled binary service schemas (`assets/schemas/<component>/api.cbor`)
+     * Copy bundled binary service schemas (`assets/schemas/<component>/schema.fval`)
      * into `MESH_SCHEMA_DIR` (`<files>/ssh-mesh/schemas`).
      */
     private void copySchemaAssets(File schemaDir) {
@@ -448,11 +448,16 @@ public class DMService extends MeshService {
                     int read;
                     while ((read = in.read(buffer)) >= 0) os.write(buffer, 0, read);
                 }
-                if ("schemas".equals(assetBase) && name.endsWith(".cbor") && parent != null) {
-                    File legacyJson = new File(parent, "tools.json");
-                    if (legacyJson.isFile()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        legacyJson.delete();
+                if ("schemas".equals(assetBase) && (name.endsWith(".fval") || name.endsWith(".cbor")) && parent != null) {
+                    for (String legacyName : new String[]{"tools.json", "api.cbor"}) {
+                        if (legacyName.equals(name)) {
+                            continue;
+                        }
+                        File legacy = new File(parent, legacyName);
+                        if (legacy.isFile()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            legacy.delete();
+                        }
                     }
                 }
             }

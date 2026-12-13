@@ -17,7 +17,7 @@ use std::net::Ipv6Addr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mesh_api::envelope as tagged;
+use frpc::envelope as tagged;
 
 use crate::announce::{self, Announce};
 use crate::device_record::{DeviceRecord, DeviceStore};
@@ -221,8 +221,8 @@ async fn pair_on(
     transport: &impl PairExchange,
     request: &Pairing<'_>,
 ) -> Result<Paired, String> {
-    let announce = discover(transport).await?;
-    let identity = signed_identity(&announce)?;
+    let (announce, packet) = discover(transport).await?;
+    let identity = signed_identity(&announce, &packet)?;
     if let Some(expected) = request.vip6
         && identity.vip6 != expected
     {
@@ -250,7 +250,7 @@ async fn pair_on(
     if record.id != Some(id) {
         return Err("provision.install response id mismatch".to_owned());
     }
-    if record.error.is_some() || record.result != Some(&[0xf5][..]) {
+    if record.error.is_some() || record.result != Some(&[fval::wire::op::TRUE][..]) {
         return Err(
             "device refused provision.install (over BLE a device that already has a secret \
              refuses; a radio bearer also needs the device's pairing window open)"
@@ -272,14 +272,14 @@ async fn unpair_on(
     transport: &impl PairExchange,
     store: &DeviceStore,
 ) -> Result<Ipv6Addr, String> {
-    let announce = discover(transport).await?;
-    let identity = signed_identity(&announce)?;
+    let (announce, packet) = discover(transport).await?;
+    let identity = signed_identity(&announce, &packet)?;
     let id = fresh_id();
     let mut wire = [0u8; 64];
     let used = provision::encode_unpair(id, &mut wire).ok_or("encode provision.unpair")?;
     let response = transport.exchange(&wire[..used]).await?;
     let record = tagged::decode(&response).ok_or("invalid provision.unpair response")?;
-    if record.id != Some(id) || record.error.is_some() || record.result != Some(&[0xf5][..]) {
+    if record.id != Some(id) || record.error.is_some() || record.result != Some(&[fval::wire::op::TRUE][..]) {
         return Err(
             "device refused provision.unpair (only a wired link may reset a device)".to_owned(),
         );
@@ -332,8 +332,8 @@ fn pairing_record(
     Ok(device)
 }
 
-fn signed_identity(announce: &Announce) -> Result<SignedNodeIdentity, String> {
-    if !announce.has_identity() || !announce::verify_identity(*announce) {
+fn signed_identity(announce: &Announce, packet: &[u8]) -> Result<SignedNodeIdentity, String> {
+    if !announce.has_identity() || !announce::verify_identity(packet) {
         return Err("device did not present a valid signed identity".to_owned());
     }
     if announce.public_key().len() != 33 {
@@ -346,7 +346,7 @@ fn signed_identity(announce: &Announce) -> Result<SignedNodeIdentity, String> {
     })
 }
 
-async fn discover(transport: &impl PairExchange) -> Result<Announce, String> {
+async fn discover(transport: &impl PairExchange) -> Result<(Announce, Vec<u8>), String> {
     let id = fresh_id();
     let mut wire = [0u8; 64];
     let used = announce::encode_discovery_request(id, &mut wire).ok_or("encode discovery")?;
@@ -355,7 +355,8 @@ async fn discover(transport: &impl PairExchange) -> Result<Announce, String> {
     if record.id != Some(id) {
         return Err("discovery response id mismatch".to_owned());
     }
-    announce::decode_record(record).ok_or_else(|| "invalid discovery response".to_owned())
+    let announce = announce::decode_record(record).ok_or_else(|| "invalid discovery response".to_owned())?;
+    Ok((announce, response))
 }
 
 /// Resolve the trusted controller public key to install: an explicit
@@ -656,7 +657,11 @@ mod tests {
                     provision::COMPONENT,
                     provision::INSTALL,
                     id,
-                    if self.accept { &[0xf5] } else { &[0xf4] },
+                    if self.accept {
+                        &[fval::wire::op::TRUE]
+                    } else {
+                        &[fval::wire::op::FALSE]
+                    },
                     &mut output,
                 )
             } else if provision::is_unpair(record) {
@@ -670,7 +675,11 @@ mod tests {
                     provision::COMPONENT,
                     provision::UNPAIR,
                     id,
-                    if self.accept { &[0xf5] } else { &[0xf4] },
+                    if self.accept {
+                        &[fval::wire::op::TRUE]
+                    } else {
+                        &[fval::wire::op::FALSE]
+                    },
                     &mut output,
                 )
             } else {
@@ -696,7 +705,9 @@ mod tests {
         let used = announce::signing_bytes(announce, &mut bytes).unwrap();
         let signature: Signature = key.sign(&bytes[..used]);
         assert!(announce.set_signature(&signature.to_bytes()));
-        assert!(announce::verify_identity(announce));
+        let mut encoded = [0; 1024];
+        let used = announce::encode(announce, &mut encoded).unwrap();
+        assert!(announce::verify_identity(&encoded[..used]));
         SimDevice {
             announce,
             installs: Mutex::new(Vec::new()),
@@ -825,6 +836,8 @@ mod tests {
     #[test]
     fn an_unsigned_device_cannot_be_paired() {
         let unsigned = Announce::discovery([1; 16], 16, 0);
-        assert!(signed_identity(&unsigned).is_err());
+        let mut wire = [0u8; 128];
+        let used = announce::encode(unsigned, &mut wire).unwrap();
+        assert!(signed_identity(&unsigned, &wire[..used]).is_err());
     }
 }

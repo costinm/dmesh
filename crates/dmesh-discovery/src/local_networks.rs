@@ -1,12 +1,12 @@
-//! Bounded CBOR snapshot of local interfaces, addresses, and reachability.
+//! Bounded Part 2 (`fval::flat`) snapshot of local interfaces, addresses, and reachability.
 
 extern crate alloc;
 
-use mesh_api::cbor::Decoder;
 use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use fval::flat::{Flat, Kind, Val};
 
 pub const MAX_NETWORKS: usize = 32;
 pub const MAX_VALUES: usize = 32;
@@ -77,97 +77,111 @@ pub fn json_network(network: &LocalNetwork) -> serde_json::Value {
     })
 }
 
-fn text(d: &mut Decoder<'_>) -> Option<String> {
-    let value = d.text_ref()?;
+fn text(val: Val<'_>) -> Option<String> {
+    let value = val.as_bytes().ok()?;
     if value.len() > MAX_TEXT {
         return None;
     }
     core::str::from_utf8(value).ok().map(ToString::to_string)
 }
 
-fn texts(d: &mut Decoder<'_>) -> Option<Vec<String>> {
-    let (major, count) = d.head()?;
-    if major != 4 || count as usize > MAX_VALUES {
+fn texts(val: Val<'_>) -> Option<Vec<String>> {
+    if val.kind().ok()? != Kind::List {
         return None;
     }
-    (0..count).map(|_| text(d)).collect()
+    let count = val.len().ok()?;
+    if count > MAX_VALUES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push(text(val.at(i).ok()?)?);
+    }
+    Some(out)
 }
 
-fn field(d: &mut Decoder<'_>, row: &mut LocalNetwork, key: &str) -> Option<()> {
+fn field(val: Val<'_>, row: &mut LocalNetwork, key: &str) -> Option<()> {
     match key {
-        "interface" => row.interface = text(d)?,
-        "up" => row.up = d.boolean()?,
-        "multicast" => row.multicast = d.boolean()?,
-        "active" => row.active = d.boolean()?,
-        "internet" => row.internet = d.boolean()?,
-        "validated" => row.validated = d.boolean()?,
-        "metered" => row.metered = d.boolean()?,
-        "addresses" => row.addresses = texts(d)?,
-        "dns_servers" => row.dns_servers = texts(d)?,
-        "gateways" => row.gateways = texts(d)?,
-        "transports" => row.transports = texts(d)?,
-        "ssid" => row.ssid = Some(text(d)?),
-        _ => d.skip()?,
+        "interface" => row.interface = text(val)?,
+        "up" => row.up = val.as_bool().ok()?,
+        "multicast" => row.multicast = val.as_bool().ok()?,
+        "active" => row.active = val.as_bool().ok()?,
+        "internet" => row.internet = val.as_bool().ok()?,
+        "validated" => row.validated = val.as_bool().ok()?,
+        "metered" => row.metered = val.as_bool().ok()?,
+        "addresses" => row.addresses = texts(val)?,
+        "dns_servers" => row.dns_servers = texts(val)?,
+        "gateways" => row.gateways = texts(val)?,
+        "transports" => row.transports = texts(val)?,
+        "ssid" => row.ssid = Some(text(val)?),
+        _ => {}
     }
     Some(())
 }
 
-fn network(d: &mut Decoder<'_>) -> Option<LocalNetwork> {
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
+fn network(val: Val<'_>) -> Option<LocalNetwork> {
+    if val.kind().ok()? != Kind::Map {
         return None;
     }
+    let count = val.len().ok()?;
     let mut row = LocalNetwork::default();
-    for _ in 0..count {
-        let key = core::str::from_utf8(d.text_ref()?).ok()?.to_string();
-        field(d, &mut row, &key)?;
+    for i in 0..count {
+        let (k, v) = val.pair_at(i).ok()?;
+        let key = core::str::from_utf8(k.as_bytes().ok()?).ok()?;
+        field(v, &mut row, key)?;
     }
     (!row.interface.is_empty() && row.interface.len() <= MAX_TEXT).then_some(row)
 }
 
-/// Decode the shared definite-length CBOR snapshot. Unknown fields are
-/// skipped, so compatible adapters can add observations without a Java-only
-/// schema fork.
+/// Decode the shared bounded Part 2 (`fval::flat`) snapshot. Unknown fields are
+/// validated and ignored, so compatible adapters can add observations without a
+/// Java-only schema fork.
 pub fn decode_snapshot(input: &[u8]) -> Option<LocalNetworks> {
-    let mut d = Decoder::new(input);
-    let (major, count) = d.head()?;
-    if major != 5 || count == u64::MAX {
+    let flat = Flat::from_bytes(input).ok()?;
+    flat.validate_all().ok()?;
+    let root = flat.root();
+    if root.kind().ok()? != Kind::Map {
         return None;
     }
+    let count = root.len().ok()?;
     let mut result = LocalNetworks::default();
-    for _ in 0..count {
-        let key = core::str::from_utf8(d.text_ref()?).ok()?;
+    for i in 0..count {
+        let (k, v) = root.pair_at(i).ok()?;
+        let key = core::str::from_utf8(k.as_bytes().ok()?).ok()?;
         if key != "networks" {
-            d.skip()?;
             continue;
         }
-        let (array, rows) = d.head()?;
-        if array != 4 || rows as usize > MAX_NETWORKS {
+        if v.kind().ok()? != Kind::List {
             return None;
         }
-        for _ in 0..rows {
-            result.networks.push(network(&mut d)?);
+        let n_count = v.len().ok()?;
+        if n_count > MAX_NETWORKS {
+            return None;
+        }
+        for j in 0..n_count {
+            result.networks.push(network(v.at(j).ok()?)?);
         }
     }
-    d.is_finished().then_some(result)
+    Some(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mesh_api::cbor::Encoder;
+    use fval::flat::{Builder, SliceStorage, StagedSlot};
 
     #[test]
     fn decodes_bounded_snapshot() {
-        let mut wire = [0u8; 256];
-        let mut e = Encoder::new(&mut wire);
-        e.map(1).unwrap();
-        e.text_value(b"networks").unwrap();
-        e.array(1).unwrap();
-        e.map(11).unwrap();
+        let mut buf = [0u8; 512];
+        let mut staged = [StagedSlot::Inline(0); 64];
+        let mut b = Builder::from_slices(&mut buf, &mut staged);
+        b.begin_map().unwrap();
+        b.bytes(b"networks").unwrap();
+        b.begin_list().unwrap();
+        b.begin_map().unwrap();
         for (key, value) in [(b"interface".as_slice(), b"wlan0".as_slice())] {
-            e.text_value(key).unwrap();
-            e.text_value(value).unwrap();
+            b.bytes(key).unwrap();
+            b.bytes(value).unwrap();
         }
         for key in [
             b"up".as_slice(),
@@ -177,8 +191,8 @@ mod tests {
             b"validated",
             b"metered",
         ] {
-            e.text_value(key).unwrap();
-            e.boolean(true).unwrap();
+            b.bytes(key).unwrap();
+            b.bool(true).unwrap();
         }
         for key in [
             b"addresses".as_slice(),
@@ -186,12 +200,15 @@ mod tests {
             b"gateways",
             b"transports",
         ] {
-            e.text_value(key).unwrap();
-            e.array(0).unwrap();
+            b.bytes(key).unwrap();
+            b.begin_list().unwrap();
+            b.end().unwrap();
         }
-        let used = e.len();
-        drop(e);
-        let snapshot = decode_snapshot(&wire[..used]).unwrap();
+        b.end().unwrap();
+        b.end().unwrap();
+        b.end().unwrap();
+        let storage: SliceStorage<'_> = b.finish_storage().unwrap();
+        let snapshot = decode_snapshot(storage.into_written()).unwrap();
         assert_eq!(snapshot.networks[0].interface, "wlan0");
         assert!(snapshot.networks[0].validated);
     }

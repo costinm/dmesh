@@ -58,7 +58,7 @@ pub fn announce_parse_errors() -> u64 {
 /// takes semantic data, never a UDP buffer, so another local owner can merge
 /// it into its inventory without coupling the multicast receive loop to a
 /// particular Wi-Fi implementation.
-type AnnounceObserver = Arc<dyn Fn(SocketAddr, dmesh_discovery::announce::Announce) + Send + Sync>;
+type AnnounceObserver = Arc<dyn Fn(SocketAddr, dmesh_discovery::announce::Announce, &[u8]) + Send + Sync>;
 
 /// Optional discovery-only host label. Stable key material remains the
 /// identity; this short presentation value will later be superseded by a
@@ -653,7 +653,7 @@ impl LocalDiscovery {
                         && let Ok(observer) = observer.try_read()
                         && let Some(observer) = observer.clone()
                     {
-                        observer(sender, announce);
+                        observer(sender, announce, bytes);
                     }
                 }
                 Received::Response { .. } => {
@@ -662,7 +662,7 @@ impl LocalDiscovery {
                         && let Ok(observer) = observer.try_read()
                         && let Some(observer) = observer.clone()
                     {
-                        observer(sender, announce);
+                        observer(sender, announce, bytes);
                     }
                 }
                 // Datagrams that are not discovery records: steady background
@@ -704,11 +704,33 @@ impl LocalDiscovery {
         }))
     }
 
+    /// Decode an explicit UDP target for directed discovery (defaulting to discovery port `5227`,
+    /// never the QUIC UDP ports `3336`/`3339`).
+    fn explicit_discovery_udp_endpoint(destination: &str) -> Result<Option<SocketAddr>> {
+        let parsed = dmesh_discovery::endpoint::parse_udp_endpoint(
+            destination,
+            &dmesh_discovery::endpoint::EndpointDefaults {
+                port: DISCOVERY_MULTICAST_PORT,
+                scope: configured_udp6_scope_id(),
+            },
+        )
+        .map_err(anyhow::Error::from)?;
+        Ok(parsed.map(|mut addr| {
+            if matches!(
+                addr.port(),
+                p if p == STABLE_WIFI_UDP_PORT || p == dmesh_discovery::announce::DEFAULT_ESP_UDP_PORT
+            ) {
+                addr.set_port(DISCOVERY_MULTICAST_PORT);
+            }
+            addr
+        }))
+    }
+
     /// Send active discovery to one explicit UDP address. The address is the
     /// path under test; this deliberately performs no node lookup or
     /// alternate-path fallback.
     pub async fn directed_request(&self, destination: &str) -> Result<serde_json::Value> {
-        let peer = explicit_udp_endpoint(destination)?
+        let peer = Self::explicit_discovery_udp_endpoint(destination)?
             .ok_or_else(|| anyhow::anyhow!("directed UDP discovery needs udp://HOST"))?;
         let peer = require_live_udp6_scope(peer)?;
         let device = self
@@ -1014,7 +1036,7 @@ fn decode_stream_response(response: &[u8]) -> Result<mesh::tagged::TaggedRecord>
     if let Ok(record) = mesh::cbor::decode_record(response) {
         return Ok(record);
     }
-    let record = mesh_api::envelope::decode(response)
+    let record = frpc::envelope::decode(response)
         .ok_or_else(|| anyhow::anyhow!("decode DMesh tagged stream response"))?;
     let id = record
         .id
@@ -1025,34 +1047,37 @@ fn decode_stream_response(response: &[u8]) -> Result<mesh::tagged::TaggedRecord>
         _ => anyhow::bail!("DMesh tagged stream response lacks one terminal result or error"),
     };
     let mut wire = vec![0u8; response.len().saturating_add(24)];
-    let mut encoder = mesh_api::cbor::Encoder::new(&mut wire);
+    let mut encoder = fval::wire::Encoder::from_slice(&mut wire);
     encoder
-        .map(4)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response map"))?;
+        .begin_tagged()
+        .map_err(|_| anyhow::anyhow!("encode mesh response map"))?;
     encoder
         .uint(1)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response component"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response component"))?;
     encoder
-        .text_value(b"")
-        .ok_or_else(|| anyhow::anyhow!("encode empty mesh component"))?;
+        .bytes(b"")
+        .map_err(|_| anyhow::anyhow!("encode empty mesh component"))?;
     encoder
         .uint(2)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response method"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response method"))?;
     encoder
-        .text_value(b"")
-        .ok_or_else(|| anyhow::anyhow!("encode empty mesh method"))?;
+        .bytes(b"")
+        .map_err(|_| anyhow::anyhow!("encode empty mesh method"))?;
     encoder
         .uint(3)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response id"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response id"))?;
     encoder
         .uint(id)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response id value"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response id value"))?;
     encoder
         .uint(key)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response terminal key"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response terminal key"))?;
     encoder
         .encoded_value(value)
-        .ok_or_else(|| anyhow::anyhow!("encode mesh response terminal value"))?;
+        .map_err(|_| anyhow::anyhow!("encode mesh response terminal value"))?;
+    encoder
+        .end()
+        .map_err(|_| anyhow::anyhow!("close mesh response map"))?;
     let used = encoder.len();
     drop(encoder);
     mesh::cbor::decode_record(&wire[..used])
@@ -1201,14 +1226,14 @@ async fn request_udp_stream_local(
     let peer_cid = quic_link::ConnectionId::new(1).expect("non-zero CID");
     let profile = quic_link::LinkProfile::udp_datagram(
         1,
-        mesh_api::pool::DEFAULT_MAX_PAYLOAD,
+        frpc::pool::DEFAULT_MAX_PAYLOAD,
         peer_cid,
     );
     let mut driver = quic_link::TokioAssocDriver::new(quic_link::AssocConfig::default(), 64);
     driver.add_udp_link(quic_link::LinkId(1), udp_link, peer, profile);
     let (tx, rx, driver_task) = driver.spawn();
     let (mux, _acceptor) = quic_mux::TokioMux::spawn(true, quic_mux::TokioMuxConfig::default());
-    mux.add_packet_link(tx, rx, mesh_api::pool::DEFAULT_MAX_PAYLOAD, 10);
+    mux.add_packet_link(tx, rx, frpc::pool::DEFAULT_MAX_PAYLOAD, 10);
     let result = tokio::time::timeout(timeout, stream_exchange_mux(&mux, payload, probe))
         .await
         .context("UDP stream request timed out")?;
@@ -1484,9 +1509,10 @@ impl LmeshService {
         &self,
         peer: SocketAddr,
         announce: dmesh_discovery::announce::Announce,
+        packet: &[u8],
     ) {
         self.radio
-            .observe_discovered_announce("udp_multicast", peer.to_string(), None, announce);
+            .observe_discovered_announce("udp_multicast", peer.to_string(), None, announce, packet);
     }
 
     async fn resolve_udp_peer(&self, destination: &str) -> Result<SocketAddr> {
@@ -2419,8 +2445,8 @@ mod tests {
         };
         // Through the generated marshalling, on the wire.
         let wire = response.encode_cbor();
-        // CBOR: key 3 (peer_mac) followed by a 6-byte string (0x46).
-        assert!(wire.windows(8).any(|w| w == [0x03, 0x46, 0x02, 0, 0, 0, 0, 0x2a]));
+        // Part 1: key 3 (peer_mac) followed by a 6-byte string (0x86).
+        assert!(wire.windows(8).any(|w| w == [0x03, 0x86, 0x02, 0, 0, 0, 0, 0x2a]));
         let back = TelemetryWifiLinkResponse::decode_cbor(&wire).unwrap();
         let row = &back.links.unwrap()[0];
         assert_eq!(row.rx_bytes, Some(1_000));
@@ -2431,11 +2457,11 @@ mod tests {
     #[test]
     fn compact_dmesh_stream_response_normalizes_for_mesh_http_and_ssh() {
         let mut response = [0u8; 64];
-        let used = mesh_api::envelope::encode_numeric_response(
+        let used = frpc::envelope::encode_numeric_response(
             crate::rpc_router::TELEMETRY_COMPONENT,
             crate::rpc_router::NOW_METRICS_METHOD,
             42,
-            &[0xf5],
+            &[fval::wire::op::TRUE],
             &mut response,
         )
         .unwrap();
@@ -2568,6 +2594,28 @@ mod tests {
             SocketAddr::V6(std::net::SocketAddrV6::new(
                 "fe80::44".parse().unwrap(),
                 STABLE_WIFI_UDP_PORT,
+                0,
+                7,
+            ))
+        );
+        assert_eq!(
+            LocalDiscovery::explicit_discovery_udp_endpoint("udp://[fe80::44%7]")
+                .unwrap()
+                .unwrap(),
+            SocketAddr::V6(std::net::SocketAddrV6::new(
+                "fe80::44".parse().unwrap(),
+                DISCOVERY_MULTICAST_PORT,
+                0,
+                7,
+            ))
+        );
+        assert_eq!(
+            LocalDiscovery::explicit_discovery_udp_endpoint("udp://[fe80::44%7]:3339")
+                .unwrap()
+                .unwrap(),
+            SocketAddr::V6(std::net::SocketAddrV6::new(
+                "fe80::44".parse().unwrap(),
+                DISCOVERY_MULTICAST_PORT,
                 0,
                 7,
             ))
@@ -2791,7 +2839,9 @@ mod tests {
         discovery.configure_announce_udp6("nonexistent-lan", 3337);
         let announce = discovery.signed_discovery_announce(0).unwrap();
         assert!(announce.has_identity());
-        assert!(dmesh_discovery::announce::verify_identity(announce));
+        let mut wire = [0u8; 512];
+        let used = dmesh_discovery::announce::encode(announce, &mut wire).unwrap();
+        assert!(dmesh_discovery::announce::verify_identity(&wire[..used]));
         assert_eq!(announce.device_class, dmesh_discovery::announce::DEVICE_CLASS_HOST);
         assert!(announce.probe_capabilities & dmesh_discovery::announce::PROBE_CAP_NOW != 0);
         // No interface belongs to that label, so no endpoint is advertised
@@ -2882,11 +2932,11 @@ mod tests {
                 Box::pin(async move {
                     let id = call.record.id?;
                     let mut out = [0u8; 64];
-                    let used = mesh_api::envelope::encode_numeric_response(
+                    let used = frpc::envelope::encode_numeric_response(
                         DIAGNOSTIC_COMPONENT,
                         DIAGNOSTIC_STATUS_METHOD,
                         id,
-                        &[0xf5],
+                        &[fval::wire::op::TRUE],
                         &mut out,
                     )?;
                     Some(out[..used].to_vec())
@@ -2923,7 +2973,7 @@ mod tests {
             quic_mux::TokioMux::client(client_io, quic_mux::TokioMuxConfig::default());
 
         let mut req_buf = [0u8; 64];
-        let req_len = mesh_api::envelope::encode_numeric_empty_request(
+        let req_len = frpc::envelope::encode_numeric_empty_request(
             DIAGNOSTIC_COMPONENT,
             DIAGNOSTIC_STATUS_METHOD,
             77,

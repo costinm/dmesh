@@ -177,13 +177,13 @@ impl CaptureHost for RadioHost {
         let Some((announce,payload)) = decoded else {
             return NanAnnounce::default();
         };
-        if announce.has_identity() && !announce_identity_valid(announce) {
+        if announce.has_identity() && !announce_identity_valid(payload) {
             return NanAnnounce {
                 invalid_identity: true,
                 summary: None,
             };
         }
-        if !announce_identity_valid(announce) {
+        if !announce_identity_valid(payload) {
             return NanAnnounce::default();
         }
         self.discovered_devices
@@ -209,7 +209,7 @@ impl CaptureHost for RadioHost {
 
     fn now_sync(&self, peer: [u8; 6], cluster_id: [u8; 6], service_info: &[u8]) -> Option<Vec<u8>> {
         if let Some(announce) = dmesh_discovery::announce::decode_announce(service_info)
-            && announce_identity_valid(announce)
+            && announce_identity_valid(service_info)
         {
             self.discovered_devices
                 .lock()
@@ -229,7 +229,7 @@ impl CaptureHost for RadioHost {
         // NOW discovery is NAN's discovery in NOW's envelope: observe it like a NAN
         // descriptor. Whatever is not an announce is not discovery and is ignored.
         let announce = dmesh_discovery::announce::decode_announce(payload)?;
-        if !announce_identity_valid(announce) {
+        if !announce_identity_valid(payload) {
             return None;
         }
         let bssid_text = bssid.map(|mac| colon_mac(&mac));
@@ -1021,8 +1021,8 @@ fn discovered_device_json(entry: &DiscoveredDevice) -> Value {
 /// observation while older devices are being upgraded. Keeping this check in
 /// the radio library prevents UDP, NAN, and local sibling ingress from
 /// gradually accepting different identities.
-fn announce_identity_valid(announce: dmesh_discovery::announce::Announce) -> bool {
-    dmesh_discovery::announce::verify_identity(announce)
+fn announce_identity_valid(packet: &[u8]) -> bool {
+    dmesh_discovery::announce::verify_identity(packet)
 }
 
 impl RadioService {
@@ -1064,14 +1064,15 @@ impl RadioService {
         peer: String,
         bssid: Option<String>,
         announce: dmesh_discovery::announce::Announce,
+        packet: &[u8],
     ) -> bool {
-        if !announce_identity_valid(announce) {
+        if !announce_identity_valid(packet) {
             return false;
         }
         self.discovered_devices
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_announce(source, peer, bssid, announce);
+            .observe_announce_wire(source, peer, bssid, announce, packet);
         true
     }
 
@@ -4892,7 +4893,9 @@ mod tests {
                 .push((source.to_owned(), peer.to_owned(), announce.uptime_secs));
         }));
         let announce = dmesh_discovery::announce::Announce::discovery([0x61; 16], 16, 9);
-        assert!(service.observe_discovered_announce("nan_sd", "aa:bb:cc:dd:ee:61".to_owned(), None, announce));
+        let mut wire = [0_u8; 384];
+        let used = dmesh_discovery::announce::encode(announce, &mut wire).unwrap();
+        assert!(service.observe_discovered_announce("nan_sd", "aa:bb:cc:dd:ee:61".to_owned(), None, announce, &wire[..used]));
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             &[("nan_sd".to_owned(), "aa:bb:cc:dd:ee:61".to_owned(), 9)]
@@ -4902,12 +4905,15 @@ mod tests {
     #[test]
     fn announce_identity_validation_accepts_unsigned_devices_and_rejects_fake_hosts() {
         let unsigned = dmesh_discovery::announce::Announce::discovery([0x41; 16], 16, 1);
-        assert!(announce_identity_valid(unsigned));
+        let mut wire = [0_u8; 384];
+        let used = dmesh_discovery::announce::encode(unsigned, &mut wire).unwrap();
+        assert!(announce_identity_valid(&wire[..used]));
 
         let mut fake = unsigned;
         assert!(fake.set_public_key(b"not-a-p256-spki"));
         assert!(fake.set_signature(&[0x55; dmesh_discovery::announce::SIGNATURE_LEN]));
-        assert!(!announce_identity_valid(fake));
+        let used = dmesh_discovery::announce::encode(fake, &mut wire).unwrap();
+        assert!(!announce_identity_valid(&wire[..used]));
     }
 
     #[test]
@@ -4927,7 +4933,9 @@ mod tests {
         let signature: Signature = signing_key.sign(&signing_bytes[..used]);
         assert!(announce.set_signature(signature.to_bytes().as_ref()));
 
-        assert!(announce_identity_valid(announce));
+        let mut wire = [0_u8; 384];
+        let used = dmesh_discovery::announce::encode(announce, &mut wire).unwrap();
+        assert!(announce_identity_valid(&wire[..used]));
     }
 
     #[test]

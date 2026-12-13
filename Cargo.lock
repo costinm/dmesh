@@ -1541,12 +1541,13 @@ dependencies = [
  "chrono",
  "dmesh-discovery",
  "dmesh-rawnan",
+ "frpc",
+ "fval",
  "hyper-util",
  "jni 0.21.1",
  "libc",
  "log",
  "mesh",
- "mesh-api",
  "mesh-tun",
  "p256",
  "quic-base",
@@ -1572,8 +1573,9 @@ name = "dmesh-discovery"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "frpc",
+ "fval",
  "libc",
- "mesh-api",
  "p256",
  "quic-mux",
  "quic-tools",
@@ -1591,8 +1593,9 @@ name = "dmesh-rawnan"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "frpc",
+ "fval",
  "libc",
- "mesh-api",
  "serde",
  "serde_json",
  "tracing",
@@ -2198,6 +2201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "frpc"
+version = "0.1.0"
+source = "git+https://github.com/costinm/fval#126c85e0b6d823553e45b6bed307ea04f92e413a"
+dependencies = [
+ "fval",
+ "serde",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2319,6 +2331,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54614a3312934d066701a80f20f15fa3b56d67ac7722b39eea5b4c9dd1d66c94"
 dependencies = [
  "thread_local",
+]
+
+[[package]]
+name = "fval"
+version = "0.1.0"
+source = "git+https://github.com/costinm/fval#126c85e0b6d823553e45b6bed307ea04f92e413a"
+
+[[package]]
+name = "fval-convert"
+version = "0.1.0"
+source = "git+https://github.com/costinm/fval#126c85e0b6d823553e45b6bed307ea04f92e413a"
+dependencies = [
+ "fval",
+ "serde",
+]
+
+[[package]]
+name = "fval-schema"
+version = "0.1.0"
+source = "git+https://github.com/costinm/fval#126c85e0b6d823553e45b6bed307ea04f92e413a"
+dependencies = [
+ "anyhow",
+ "fval",
+ "serde_json",
 ]
 
 [[package]]
@@ -3412,13 +3448,13 @@ dependencies = [
  "async-trait",
  "dmesh-discovery",
  "dmesh-rawnan",
+ "frpc",
+ "fval",
  "libc",
  "lmesh-ble-hci",
  "lmesh-wifi",
  "lmesh-wpa",
  "mesh",
- "mesh-api",
- "minicbor",
  "p256",
  "quic-base",
  "quic-link",
@@ -3441,8 +3477,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "dmesh-discovery",
+ "frpc",
  "libc",
- "mesh-api",
  "quic-base",
  "quic-link",
  "quic-mux",
@@ -3457,12 +3493,12 @@ dependencies = [
  "async-trait",
  "dmesh-discovery",
  "dmesh-rawnan",
+ "frpc",
+ "fval",
  "libc",
  "lmesh-wpa",
  "mesh",
- "mesh-api",
  "mesh-uart",
- "minicbor",
  "p256",
  "quic-base",
  "quic-link",
@@ -3597,15 +3633,17 @@ dependencies = [
 [[package]]
 name = "mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
  "clap",
+ "frpc",
+ "fval",
+ "fval-convert",
+ "fval-schema",
  "libc",
- "mesh-api",
- "minicbor",
  "nix 0.29.0",
  "parking_lot",
  "quic-mux",
@@ -3622,7 +3660,7 @@ dependencies = [
 [[package]]
 name = "mesh-acme"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "anyhow",
  "instant-acme",
@@ -3640,17 +3678,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "mesh-api"
+name = "mesh-cel"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
- "serde",
+ "anyhow",
+ "async-trait",
+ "fval",
+ "mesh",
+ "micro-cel",
+ "serde_json",
 ]
 
 [[package]]
 name = "mesh-mcp"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "mesh",
  "serde",
@@ -3685,6 +3728,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "fval",
  "libc",
  "mesh",
  "serde",
@@ -3699,13 +3743,10 @@ dependencies = [
 [[package]]
 name = "micro-cel"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/fval#126c85e0b6d823553e45b6bed307ea04f92e413a"
 dependencies = [
- "anyhow",
- "async-trait",
- "mesh",
- "mesh-api",
- "serde_json",
+ "frpc",
+ "fval",
 ]
 
 [[package]]
@@ -3722,26 +3763,6 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
-]
-
-[[package]]
-name = "minicbor"
-version = "2.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7244eafd1e09e7c4e33043881997aa6ab6dffff3ed2cee3395a278980481d6e"
-dependencies = [
- "minicbor-derive",
-]
-
-[[package]]
-name = "minicbor-derive"
-version = "0.19.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84f5ad8dfe10176465fe33f19ecfcf08783ba66630fdb40b2e4542547c1046f0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -5004,10 +5025,10 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "quic-base"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "aes-gcm 0.10.3",
- "mesh-api",
+ "frpc",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -5015,11 +5036,11 @@ dependencies = [
 [[package]]
 name = "quic-link"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
+ "frpc",
  "hmac 0.13.0",
  "libc",
- "mesh-api",
  "quic-base",
  "quic-mux",
  "sha2 0.11.3",
@@ -5030,7 +5051,7 @@ dependencies = [
 [[package]]
 name = "quic-mux"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "quic-base",
  "tokio",
@@ -5039,7 +5060,7 @@ dependencies = [
 [[package]]
 name = "quic-relay"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "quic-base",
 ]
@@ -5047,9 +5068,10 @@ dependencies = [
 [[package]]
 name = "quic-tools"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
- "mesh-api",
+ "frpc",
+ "fval",
  "quic-mux",
  "tokio",
 ]
@@ -5997,7 +6019,7 @@ dependencies = [
 [[package]]
 name = "sftp-server"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6536,7 +6558,7 @@ dependencies = [
 [[package]]
 name = "ssh-config"
 version = "0.57.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "futures",
  "glob",
@@ -6595,7 +6617,7 @@ dependencies = [
 [[package]]
 name = "ssh-mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6605,7 +6627,9 @@ dependencies = [
  "clap",
  "config",
  "env_logger",
+ "frpc",
  "futures-util",
+ "fval",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -6613,9 +6637,8 @@ dependencies = [
  "log",
  "mesh",
  "mesh-acme",
- "mesh-api",
+ "mesh-cel",
  "mesh-mcp",
- "micro-cel",
  "mime_guess",
  "nix 0.29.0",
  "once_cell",
@@ -7330,8 +7353,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dmesh-discovery",
+ "frpc",
+ "fval",
  "libc",
- "mesh-api",
  "quic-link",
  "quic-mux",
  "tempfile",
@@ -8683,7 +8707,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "ws"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#8a7bdbddd41f23dfa2deb45b04d28681f85ffa61"
+source = "git+https://github.com/costinm/ssh-mesh#f09045a88cd57829749f68628fb3287bb23e8905"
 dependencies = [
  "async-trait",
  "axum",

@@ -263,7 +263,7 @@ mod tests {
         Carrier, Engine, NoFacts, P256Identity, UnsignedIdentity, announce,
         discovery::DiscoveryPacketKind,
     };
-    use mesh_api::cbor::Decoder;
+    use fval::wire::Decoder;
     fn engine() -> Arc<Engine> {
         Arc::new(Engine::new(
             Arc::new(UnsignedIdentity::from_seed(b"observer")),
@@ -323,7 +323,7 @@ mod tests {
         let mut d = Decoder::new(&response);
         d.skip().unwrap();
         assert!(wire::is_header(
-            mesh_api::envelope::decode(&response[..d.position()]).unwrap()
+            frpc::envelope::decode(&response[..d.position()]).unwrap()
         ));
         let rows = items(&response[d.position()..]);
         assert_eq!(rows.len(), 2);
@@ -341,9 +341,7 @@ mod tests {
             rows.iter()
                 .any(|r| r.bearer == crate::BEARER_UDP && r.peer.is_none())
         );
-        assert!(announce::verify_identity(
-            announce::decode_announce(rows[0].record).unwrap()
-        ));
+        assert!(announce::verify_identity(rows[0].record));
     }
     #[test]
     fn live_stream_does_not_replay_old_rows_and_closing_collects_updates() {
