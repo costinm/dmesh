@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/env.sh"
 cd "$DMESH_REPO"
-export CARGO_NET_OFFLINE=true
+export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}"
 export RUSTUP_AUTO_INSTALL=0
 
 profile="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$DMESH_REPO/target/nix/profile}}"

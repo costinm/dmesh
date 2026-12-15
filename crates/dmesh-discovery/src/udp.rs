@@ -111,8 +111,12 @@ impl UdpDiscovery {
         Arc::new(Self {
             engine,
             listeners,
+            v4_sender: sender
+                .local_addr()
+                .ok()
+                .is_some_and(|addr| addr.is_ipv4())
+                .then(|| sender.clone()),
             sender,
-            v4_sender: None,
             destinations,
             waiters: Mutex::new(HashMap::new()),
             joined: Mutex::new(BTreeSet::new()),

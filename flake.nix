@@ -196,16 +196,13 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             cargoLock = {
               lockFile = ./Cargo.lock;
-              # All ssh-mesh workspace crates share the git source pinned in Cargo.lock.
-              outputHashes."mesh-api-0.1.0" = "sha256-07/1GfpPNzuUSsb4WpJwtT2xtLIr6D2uNbKT4U3IGlk=";
+              allowBuiltinFetchGit = true;
             };
             postPatch = pkgs.lib.optionalString (sshMeshRoot != null) ''
               cat >> Cargo.toml <<'EOF'
               [patch."https://github.com/costinm/ssh-mesh"]
               ssh-mesh = { path = "${sshMeshRoot}/crates/ssh-mesh" }
               mesh = { path = "${sshMeshRoot}/crates/mesh" }
-              mesh-api = { path = "${sshMeshRoot}/crates/mesh-api" }
-              micro-cel = { path = "${sshMeshRoot}/crates/cel" }
               quic-base = { path = "${sshMeshRoot}/crates/quic-base" }
               quic-mux = { path = "${sshMeshRoot}/crates/quic-mux" }
               quic-link = { path = "${sshMeshRoot}/crates/quic-link" }
