@@ -143,6 +143,7 @@ export PATH=${DMESH_REPO}/target/x86_64-unknown-linux-musl/release:$PATH
 [ -d "$_dmesh_rust_cargo_bin" ] && export PATH="${_dmesh_rust_cargo_bin}:$PATH"
 export PATH="$CARGO_HOME/bin:$PATH"
 [ -d "${SSH_MESH_DEV}/bin" ] && export PATH="${SSH_MESH_DEV}/bin:$PATH"
+[ -d "${DEV_ROOT}/cfs/bin" ] && export PATH="$PATH:${DEV_ROOT}/cfs/bin"
 unset _dmesh_rust_cargo_bin
 if [ -d "$ANDROID_HOME/platform-tools" ]; then
     export PATH="$ANDROID_HOME/platform-tools:$PATH"

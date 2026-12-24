@@ -6,9 +6,9 @@ use std::{
 
 use crate::mesh_core::{LmeshService, LocalDiscovery};
 use crate::rpc_router::{
-    AcceptedStream, Call, CallContext, Handler, LocalOnly, Method, MethodStreamHandler,
+    AcceptedStream, Authorized, Call, CallContext, Handler, LocalOnly, Method, MethodStreamHandler,
     OpenStreamFuture, Registry, RegistryStreamHandler, Reply, StreamHandler, StreamOutcome,
-    TypedHandler, methods,
+    StreamPeerMode, TypedHandler, methods,
 };
 use anyhow::{Context, Result};
 use tokio::time::{Duration, sleep};
@@ -19,8 +19,37 @@ use tracing::{debug, error, warn};
 const DEFAULT_ANNOUNCE_INTERVAL_SECS: u64 = 5 * 60;
 const ANNOUNCE_INTERVAL_ENV: &str = "LMESH_ANNOUNCE_INTERVAL_SECS";
 const RAW_WIFI_CHANNEL_ENV: &str = "LMESH_RAW_WIFI_CHANNEL";
-const MUX_TCP_ENV: &str = "LMESH_MUX_TCP";
 const MUX_UDS_ENV: &str = "LMESH_MUX_UDS";
+const AUTH_FILE_ENV: &str = "LMESH_AUTH_FILE";
+
+/// Load `lmesh`'s peer authorization config from `LMESH_AUTH_FILE`,
+/// `$HOME/etc/auth.toml`, or `AuthConfig::load_for_app("lmesh")`.
+pub fn load_lmesh_auth_config() -> Arc<mesh::auth::AuthConfig> {
+    if let Ok(path) = std::env::var(AUTH_FILE_ENV) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::Path::new(trimmed);
+            match mesh::auth::AuthConfig::load(p) {
+                Ok(config) => return Arc::new(config),
+                Err(error) => {
+                    warn!(path = %p.display(), %error, "lmesh_auth_file_load_failed");
+                }
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        let p = PathBuf::from(home).join("etc").join("auth.toml");
+        if p.exists() {
+            match mesh::auth::AuthConfig::load(&p) {
+                Ok(config) => return Arc::new(config),
+                Err(error) => {
+                    warn!(path = %p.display(), %error, "lmesh_auth_home_load_failed");
+                }
+            }
+        }
+    }
+    Arc::new(mesh::auth::AuthConfig::load_for_app("lmesh").unwrap_or_default())
+}
 
 /// Process-local endpoints for a Linux mesh service.
 ///
@@ -38,8 +67,6 @@ pub struct RuntimeDefaults {
     /// (ESP32, Android, Linux) serves, so a peer needs no per-platform port. A client such
     /// as `dmesh-cli` binds an ephemeral port instead of this one.
     pub udp_port: u16,
-    /// `quic-mux` TCP stream listener port (`5229`, matching ESP `mod_mux` `--stream 4`; `0` disables unless `LMESH_MUX_TCP` overrides).
-    pub mux_tcp_port: u16,
 }
 
 /// Stable endpoints for the Linux mesh daemon.
@@ -48,7 +75,6 @@ pub const LMESH_DEFAULTS: RuntimeDefaults = RuntimeDefaults {
     mux_socket: "/run/mesh/lmesh/mesh.mux.sock",
     http_port: 18981,
     udp_port: 3339,
-    mux_tcp_port: 5229,
 };
 
 static COMMON_REGISTRY: LazyLock<mesh::registry::ServiceRegistry> =
@@ -195,15 +221,15 @@ async fn run_server(
     // envelope decode + lazy activation) and fall back to `RegistryStreamHandler`
     // for legacy numeric methods. A text-named common ssh-mesh method is numbered
     // at the edge before fallback dispatch.
+    let auth = load_lmesh_auth_config();
+    let current_uid = unsafe { libc::getuid() };
     let udp_fallback = Arc::new(
         RegistryStreamHandler::new(cbor_handler.registry.clone())
             .with_header_rewrite(number_common_names_in_header),
     );
-    let mux_net_fallback = udp_fallback.clone();
     let udp_net_fallback = udp_fallback.clone();
     let mux_local_fallback = Arc::new(
         RegistryStreamHandler::new(cbor_handler.registry.clone())
-            .local()
             .with_header_rewrite(number_common_names_in_header),
     );
     let udp_handler = Arc::new(LmeshNodeStreamHandler {
@@ -233,22 +259,13 @@ async fn run_server(
         debug!(addr = %local_addr, "lmesh_quic_udp_started");
     }
     debug!(port = defaults.udp_port, "lmesh_quic_node_started");
-    if let Some(mux_tcp_addr) = resolve_mux_tcp_bind(defaults)? {
-        let tcp_listener = bind_mux_tcp_listener(mux_tcp_addr).await?;
-        let local_addr = tcp_listener.local_addr().unwrap_or(mux_tcp_addr);
-        tokio::spawn(serve_component_mux_tcp_listener(
-            tcp_listener,
-            cbor_handler.components.clone(),
-            mux_net_fallback,
-        ));
-        debug!(addr = %local_addr, "lmesh_mux_tcp_started");
-    }
     if let Some(mux_uds_path) = resolve_mux_uds_path(defaults)? {
         let uds_listener = bind_mux_uds_listener(&mux_uds_path).await?;
         tokio::spawn(serve_component_mux_uds_listener(
             uds_listener,
             cbor_handler.components.clone(),
             mux_local_fallback,
+            auth.clone(),
         ));
         debug!(path = %mux_uds_path.display(), "lmesh_mux_uds_started");
     }
@@ -328,7 +345,7 @@ async fn run_server(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cbor_path, std::fs::Permissions::from_mode(0o660))?;
+        std::fs::set_permissions(&cbor_path, std::fs::Permissions::from_mode(0o666))?;
     }
     // lmesh is the local control-plane endpoint. Once its UDS listener is
     // ready, actively ask every enabled bearer for current peer presence.
@@ -348,9 +365,23 @@ async fn run_server(
     });
     loop {
         let stream = listener.accept().await.context("lmesh CBOR accept")?;
+        let (peer_uid, _peer_gid) = match stream.peer_cred() {
+            Ok(cred) => cred,
+            Err(error) => {
+                warn!(%error, "lmesh_cbor_peer_cred_failed");
+                continue;
+            }
+        };
+        if !auth.is_uid_authorized(peer_uid, current_uid) && auth.get_delegate(peer_uid).is_none() {
+            warn!(peer_uid, current_uid, "lmesh_cbor_peer_rejected");
+            continue;
+        }
         let handler = cbor_handler.clone();
+        let auth = auth.clone();
         tokio::spawn(async move {
-            if let Err(error) = handle_seqpacket_connection(stream, handler).await {
+            if let Err(error) =
+                handle_seqpacket_connection(stream, handler, peer_uid, current_uid, auth).await
+            {
                 error!(%error, "lmesh_cbor_connection_error");
             }
         });
@@ -387,31 +418,6 @@ fn is_disabled_endpoint_value(value: &str) -> bool {
         || trimmed == "0"
         || trimmed.eq_ignore_ascii_case("none")
         || trimmed.eq_ignore_ascii_case("off")
-}
-
-fn parse_mux_tcp_override(value: &str) -> Result<Option<std::net::SocketAddr>> {
-    let trimmed = value.trim();
-    if is_disabled_endpoint_value(trimmed) {
-        return Ok(None);
-    }
-    if let Ok(port) = trimmed.parse::<u16>() {
-        return Ok((port != 0).then(|| {
-            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port))
-        }));
-    }
-    let addr = trimmed
-        .parse::<std::net::SocketAddr>()
-        .with_context(|| format!("invalid {MUX_TCP_ENV} address {trimmed:?}"))?;
-    Ok(Some(addr))
-}
-
-fn resolve_mux_tcp_bind(defaults: RuntimeDefaults) -> Result<Option<std::net::SocketAddr>> {
-    if let Ok(raw) = std::env::var(MUX_TCP_ENV) {
-        return parse_mux_tcp_override(&raw);
-    }
-    Ok((defaults.mux_tcp_port != 0).then(|| {
-        std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, defaults.mux_tcp_port))
-    }))
 }
 
 fn resolve_mux_uds_path(defaults: RuntimeDefaults) -> Result<Option<PathBuf>> {
@@ -752,20 +758,6 @@ pub async fn serve_udp_quic_listener(
     }
 }
 
-/// Bind a TCP listener for `quic-mux`, falling back to `0.0.0.0` if `[::]` is unavailable.
-pub async fn bind_mux_tcp_listener(addr: std::net::SocketAddr) -> Result<tokio::net::TcpListener> {
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => Ok(listener),
-        Err(err) if addr.ip() == std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED) => {
-            let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, addr.port()));
-            tokio::net::TcpListener::bind(v4)
-                .await
-                .with_context(|| format!("bind lmesh mux TCP listener on {addr} (and {v4}): {err}"))
-        }
-        Err(err) => Err(err).with_context(|| format!("bind lmesh mux TCP listener on {addr}")),
-    }
-}
-
 /// Bind a local Unix stream listener for `quic-mux`, refusing to clobber an active daemon socket.
 pub async fn bind_mux_uds_listener(path: &std::path::Path) -> Result<tokio::net::UnixListener> {
     if path.exists() {
@@ -785,7 +777,7 @@ pub async fn bind_mux_uds_listener(path: &std::path::Path) -> Result<tokio::net:
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     }
     Ok(listener)
 }
@@ -821,29 +813,6 @@ pub async fn serve_mux_connection<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
 {
     serve_mux_stream_connection(stream, handler, config).await;
-}
-
-/// Accept `quic-mux` connections on `listener` and dispatch peer streams through `handler`.
-pub async fn serve_mux_tcp_listener(
-    listener: tokio::net::TcpListener,
-    handler: Arc<RegistryStreamHandler>,
-) {
-    loop {
-        match listener.accept().await {
-            Ok((stream, _peer)) => {
-                let _ = stream.set_nodelay(true);
-                let h = handler.clone();
-                tokio::spawn(async move {
-                    serve_mux_stream_connection(stream, h, quic_mux::TokioMuxConfig::default())
-                        .await;
-                });
-            }
-            Err(error) => {
-                warn!(%error, "lmesh_mux_tcp_accept_failed");
-                sleep(Duration::from_millis(50)).await;
-            }
-        }
-    }
 }
 
 /// Accept local `quic-mux` connections on `listener` and dispatch peer streams through `handler`.
@@ -932,52 +901,44 @@ pub async fn serve_component_mux_connection<S>(
     drop(mux);
 }
 
-/// Accept `quic-mux` TCP connections and route streams through `components` then `fallback`.
-pub async fn serve_component_mux_tcp_listener(
-    listener: tokio::net::TcpListener,
-    components: Arc<mesh::ComponentDirectory>,
-    fallback: Arc<RegistryStreamHandler>,
-) {
-    loop {
-        match listener.accept().await {
-            Ok((stream, _peer)) => {
-                let _ = stream.set_nodelay(true);
-                let c = components.clone();
-                let f = fallback.clone();
-                tokio::spawn(async move {
-                    serve_component_mux_connection(
-                        stream,
-                        c,
-                        f,
-                        quic_mux::TokioMuxConfig::default(),
-                    )
-                    .await;
-                });
-            }
-            Err(error) => {
-                warn!(%error, "lmesh_mux_tcp_accept_failed");
-                sleep(Duration::from_millis(50)).await;
-            }
-        }
-    }
-}
-
-/// Accept local `quic-mux` UDS connections and route streams through `components` then `fallback`.
+/// Accept local `quic-mux` UDS connections and route streams through `components` then `fallback`,
+/// enforcing `SO_PEERCRED` and `auth` delegation rules per connection.
 pub async fn serve_component_mux_uds_listener(
     listener: tokio::net::UnixListener,
     components: Arc<mesh::ComponentDirectory>,
     fallback: Arc<RegistryStreamHandler>,
+    auth: Arc<mesh::auth::AuthConfig>,
 ) {
+    let current_uid = unsafe { libc::getuid() };
     loop {
         match listener.accept().await {
             Ok((stream, _peer)) => {
+                let peer_uid = match stream.peer_cred() {
+                    Ok(cred) => cred.uid(),
+                    Err(error) => {
+                        warn!(%error, "lmesh_mux_uds_peer_cred_failed");
+                        continue;
+                    }
+                };
+                if !auth.is_uid_authorized(peer_uid, current_uid)
+                    && auth.get_delegate(peer_uid).is_none()
+                {
+                    warn!(peer_uid, current_uid, "lmesh_mux_uds_peer_rejected");
+                    continue;
+                }
+                let conn_fallback = Arc::new((*fallback).clone().with_peer_mode(
+                    StreamPeerMode::Uds {
+                        peer_uid,
+                        current_uid,
+                        auth: auth.clone(),
+                    },
+                ));
                 let c = components.clone();
-                let f = fallback.clone();
                 tokio::spawn(async move {
                     serve_component_mux_connection(
                         stream,
                         c,
-                        f,
+                        conn_fallback,
                         quic_mux::TokioMuxConfig::default(),
                     )
                     .await;
@@ -1060,18 +1021,38 @@ fn resolve_relative_path(path: PathBuf) -> Result<PathBuf> {
 async fn handle_seqpacket_connection(
     stream: mesh::seqpacket::UnixSeqpacket,
     handler: LmeshCborHandler,
+    peer_uid: u32,
+    current_uid: u32,
+    auth: Arc<mesh::auth::AuthConfig>,
 ) -> Result<()> {
-    while let Some((record, fds)) = stream.recv_cbor_record().await? {
+    while let Some((mut record, fds)) = stream.recv_cbor_record().await? {
         anyhow::ensure!(
             fds.is_empty(),
             "lmesh control requests do not accept file descriptors"
         );
         let kind = record.kind()?;
         let id = record.id.clone();
+        let delegated = record.from.take();
+        let peer = match auth.resolve_uds_peer(peer_uid, current_uid, delegated.as_ref()) {
+            Ok(peer) => peer,
+            Err(reason) => {
+                if matches!(kind, mesh::tagged::RecordKind::Request)
+                    && let Some(req_id) = id
+                {
+                    let err = mesh::wire::response_error(
+                        req_id,
+                        serde_json::json!({ "message": reason }),
+                    );
+                    stream.send_cbor_record(&err, &[]).await?;
+                }
+                continue;
+            }
+        };
+        let ctx = CallContext::local_peer(peer);
         let response = if record.to.is_some() {
-            mesh::wire::TaggedRecordHandler::forward_record(&handler, record).await?
+            handler.forward_record_with_context(record, ctx).await?
         } else {
-            mesh::wire::TaggedRecordHandler::handle_record(&handler, record).await?
+            handler.handle_record_with_context(record, ctx).await?
         };
         match (kind, response) {
             (mesh::tagged::RecordKind::Request, Some(response)) => {
@@ -1270,17 +1251,29 @@ fn linux_registry(
         let host: &[Method] = if external_radio { COMMON_HOST_METHODS } else { HOST_METHODS };
         let request: &[Method] = if external_radio { &[] } else { REQUEST_METHODS };
         for (list, executor) in [(host, Executor::Host), (request, Executor::Request)] {
-            if list.is_empty() {
-                continue;
-            }
-            let registered = registry.register_all(
-                list,
-                LinuxHandler {
+            for method in list {
+                let handler = LinuxHandler {
                     service: service.clone(),
                     executor,
-                },
-            );
-            assert!(registered, "lmesh method registered twice or table full");
+                };
+                let needs_auth = matches!(
+                    *method,
+                    methods::SETTINGS_SET
+                        | methods::RADIO_TX
+                        | methods::RADIO_CONTROL
+                        | methods::RADIO_RESET_COUNTERS
+                        | methods::NAN_PAIR_WAKEUP
+                        | methods::TRANSPORT_SET
+                ) || (!external_radio
+                    && method.component == 5
+                    && matches!(method.method, 31 | 32 | 37 | 38 | 40 | 41));
+                let registered = if needs_auth {
+                    registry.register(*method, Authorized(handler))
+                } else {
+                    registry.register(*method, handler)
+                };
+                assert!(registered, "lmesh method registered twice or table full");
+            }
         }
         register_telemetry(&registry, &service, external_radio);
         assert!(
@@ -1376,15 +1369,17 @@ fn register_telemetry(registry: &Registry, service: &Arc<LmeshService>, external
 }
 
 /// The common ssh-mesh methods (`mesh.*`, `trace.*`) have reserved numbers
-/// and dispatch by CBOR. The supervisor-private `mesh.lifecycle` and the
-/// mutating `trace.set_level` are local-only.
+/// and dispatch by CBOR. `mesh.lifecycle` is local-only and authenticated;
+/// `trace.set_level` requires an authenticated caller.
 fn register_common_methods(registry: &Registry) {
     for (component, method, name) in mesh::registry::COMMON_METHODS {
         let (component_name, method_name) = name.split_once('.').unwrap_or(("", name));
         let handler = CommonHandler;
         let method = Method::new(*component, component_name, *method, method_name);
-        let registered = if matches!(*name, "mesh.lifecycle" | "trace.set_level") {
-            registry.register(method, LocalOnly(handler))
+        let registered = if *name == "mesh.lifecycle" {
+            registry.register(method, LocalOnly(Authorized(handler)))
+        } else if *name == "trace.set_level" {
+            registry.register(method, Authorized(handler))
         } else {
             registry.register(method, handler)
         };
@@ -1600,11 +1595,11 @@ impl Handler for CommonHandler {
     }
 }
 
-#[async_trait::async_trait]
-impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
-    async fn handle_record(
+impl LmeshCborHandler {
+    async fn handle_record_with_context(
         &self,
         record: mesh::tagged::TaggedRecord,
+        context: CallContext,
     ) -> Result<Option<mesh::tagged::TaggedRecord>> {
         let id = record
             .id
@@ -1627,29 +1622,35 @@ impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
         if self.components.has_component(comp_name) {
             return mesh::wire::TaggedRecordHandler::handle_record(&*self.components, record).await;
         }
-        // The control socket is local ingress.
         let request = mesh::cbor::encode_record(&number_common_names(record))?;
         let response = self
-            .dispatch_numbered(&request, CallContext::local())
+            .dispatch_numbered(&request, context)
             .await
             .context("lmesh registry did not answer the request")?;
         Ok(Some(mesh::cbor::decode_record(&response)?))
     }
 
-    async fn forward_record(
+    async fn forward_record_with_context(
         &self,
         mut record: mesh::tagged::TaggedRecord,
+        context: CallContext,
     ) -> Result<Option<mesh::tagged::TaggedRecord>> {
         // `to` normally selects a remote QUIC destination.  For the active
         // discovery service it instead identifies the exact local bearer
         // path under test, so preserve it for `Request::DiscoveryActive`.
         if record_keeps_to_as_local_argument(&record) {
-            return self.handle_record(record).await;
+            return self.handle_record_with_context(record, context).await;
         }
         let id = record
             .id
             .clone()
             .context("tagged-CBOR request missing id")?;
+        if !context.is_authenticated() {
+            return Ok(Some(mesh::wire::response_error(
+                id,
+                serde_json::json!({ "message": "unauthorized: authentication required" }),
+            )));
+        }
         let destination = record
             .to
             .as_ref()
@@ -1690,6 +1691,33 @@ impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
                 serde_json::json!({"error": format!("{error:#}"), "to": destination}),
             ))),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
+    async fn handle_record(
+        &self,
+        record: mesh::tagged::TaggedRecord,
+    ) -> Result<Option<mesh::tagged::TaggedRecord>> {
+        let uid = unsafe { libc::getuid() };
+        self.handle_record_with_context(
+            record,
+            CallContext::local_peer(mesh::auth::PeerIdentity::from_uid(uid)),
+        )
+        .await
+    }
+
+    async fn forward_record(
+        &self,
+        record: mesh::tagged::TaggedRecord,
+    ) -> Result<Option<mesh::tagged::TaggedRecord>> {
+        let uid = unsafe { libc::getuid() };
+        self.forward_record_with_context(
+            record,
+            CallContext::local_peer(mesh::auth::PeerIdentity::from_uid(uid)),
+        )
+        .await
     }
 }
 
@@ -2425,26 +2453,6 @@ mod tests {
         assert_eq!(request.frame[0], 0xd0);
     }
 
-    #[test]
-    fn parse_mux_tcp_override_handles_ports_addresses_and_disabled_tokens() {
-        assert_eq!(parse_mux_tcp_override("").unwrap(), None);
-        assert_eq!(parse_mux_tcp_override("0").unwrap(), None);
-        assert_eq!(parse_mux_tcp_override("none").unwrap(), None);
-        assert_eq!(parse_mux_tcp_override("OFF").unwrap(), None);
-        assert_eq!(
-            parse_mux_tcp_override("5229").unwrap(),
-            Some(std::net::SocketAddr::from((
-                std::net::Ipv6Addr::UNSPECIFIED,
-                5229
-            )))
-        );
-        assert_eq!(
-            parse_mux_tcp_override("127.0.0.1:15229").unwrap(),
-            Some("127.0.0.1:15229".parse().unwrap())
-        );
-        assert!(parse_mux_tcp_override("not-an-addr").is_err());
-    }
-
     #[tokio::test]
     async fn mux_tcp_and_uds_listeners_serve_registry_local_policy_and_duplex_probes() {
         use crate::rpc_router::ProbeStreamHandler;
@@ -2457,28 +2465,44 @@ mod tests {
         register_common_methods(&registry);
         registry.register_stream(methods::PROBE_HANDLER, ProbeStreamHandler);
 
+        let components = Arc::new(mesh::ComponentDirectory::from_static(&[], ()));
         let mux_net_handler = Arc::new(
             RegistryStreamHandler::new(registry.clone())
                 .with_header_rewrite(number_common_names_in_header),
         );
-        let mux_local_handler = Arc::new(
+        let mux_local_fallback = Arc::new(
             RegistryStreamHandler::new(registry.clone())
-                .local()
                 .with_header_rewrite(number_common_names_in_header),
         );
 
-        let tcp_listener = bind_mux_tcp_listener("127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
+        let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let tcp_addr = tcp_listener.local_addr().unwrap();
-        let tcp_task = tokio::spawn(serve_mux_tcp_listener(tcp_listener, mux_net_handler));
+        let tcp_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = tcp_listener.accept().await else {
+                    break;
+                };
+                let _ = stream.set_nodelay(true);
+                let h = mux_net_handler.clone();
+                tokio::spawn(async move {
+                    serve_mux_stream_connection(stream, h, quic_mux::TokioMuxConfig::default())
+                        .await;
+                });
+            }
+        });
 
         let tmp = tempfile::tempdir().unwrap();
         let uds_path = tmp.path().join("mesh.mux.sock");
         let uds_listener = bind_mux_uds_listener(&uds_path).await.unwrap();
         // Refuses to clobber an active listener socket.
         assert!(bind_mux_uds_listener(&uds_path).await.is_err());
-        let uds_task = tokio::spawn(serve_mux_uds_listener(uds_listener, mux_local_handler));
+        let auth = Arc::new(mesh::auth::AuthConfig::default());
+        let uds_task = tokio::spawn(serve_component_mux_uds_listener(
+            uds_listener,
+            components,
+            mux_local_fallback,
+            auth,
+        ));
 
         let tcp_stream = tokio::net::TcpStream::connect(tcp_addr).await.unwrap();
         let _ = tcp_stream.set_nodelay(true);
@@ -2489,7 +2513,7 @@ mod tests {
         let (uds_mux, _uds_acc) =
             quic_mux::TokioMux::client(uds_stream, quic_mux::TokioMuxConfig::default());
 
-        // 1. Text-named `mesh.initialize` rewritten at edge succeeds on both TCP and UDS.
+        // 1. Text-named `mesh.initialize` rewritten at edge succeeds on both anon TCP and UDS.
         let init_req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
             component: mesh::tagged::NameOrTag::Name("mesh".to_owned()),
             method: mesh::tagged::NameOrTag::Name("initialize".to_owned()),
@@ -2527,11 +2551,28 @@ mod tests {
                 })
             }
         }
+        #[derive(Clone, Copy)]
+        struct PeerEchoHandler;
+        impl Handler for PeerEchoHandler {
+            fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
+                Box::pin(async move {
+                    let id = mesh::cbor::decode_record(call.data).ok()?.id?;
+                    let peer = call.context.peer.as_ref();
+                    let val = serde_json::json!({
+                        "email": peer.and_then(|p| p.email.clone()),
+                        "id": peer.and_then(|p| p.id.clone()),
+                        "uid": peer.and_then(|p| p.uid),
+                    });
+                    mesh::cbor::encode_record(&mesh::wire::response_ok(id, val)).ok()
+                })
+            }
+        }
         registry.register(Method::new(99, "test", 1, "local_echo"), LocalOnly(LocalEchoHandler));
+        registry.register(Method::new(99, "test", 2, "auth_echo"), Authorized(PeerEchoHandler));
 
-        // 2. `LocalOnly` method (`test.local_echo`, 99.1) is declined on TCP (`local: false`)
-        //    and accepted on UDS (`local: true`), alongside `trace.set_level` (2001.2) declined on TCP.
-        for (comp, meth) in [(99u32, 1u32), (2001u32, 2u32)] {
+        // 2. `LocalOnly` (99.1) and `Authorized` (99.2, `trace.set_level` 2001.2) are declined
+        //    on anon TCP (`local: false`, `anon`) and accepted on authenticated UDS.
+        for (comp, meth, expect_unauth) in [(99u32, 1u32, false), (99u32, 2u32, true), (2001u32, 2u32, true)] {
             let req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
                 component: mesh::tagged::NameOrTag::Tag(comp),
                 method: mesh::tagged::NameOrTag::Tag(meth),
@@ -2541,7 +2582,15 @@ mod tests {
             .unwrap();
             let mut s = tcp_mux.open_bidi().await.unwrap();
             let raw = exchange(&mut s, &[&req]).await.unwrap();
-            assert!(frpc::envelope::decode(&raw).unwrap().error.is_some());
+            let reply = mesh::cbor::decode_record(&raw).unwrap();
+            assert!(reply.error.is_some(), "expected error for {comp}.{meth}, got {reply:?}");
+            if expect_unauth {
+                let err_text = reply.error.unwrap().to_string();
+                assert!(
+                    err_text.contains("unauthorized"),
+                    "expected unauthorized for {comp}.{meth}, got {err_text}"
+                );
+            }
         }
         {
             let local_req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
@@ -2556,6 +2605,29 @@ mod tests {
             let reply = mesh::cbor::decode_record(&raw).unwrap();
             assert!(reply.error.is_none(), "expected local UDS success, got {reply:?}");
             assert_eq!(reply.result, Some(serde_json::json!({ "local": true })));
+
+            // Envelope key 12 (`from`) is accepted by frpc::envelope and ignored for non-delegate UDS callers.
+            let spoofed_req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Tag(99),
+                method: mesh::tagged::NameOrTag::Tag(2),
+                id: Some(serde_json::json!(14)),
+                from: Some(mesh::auth::PeerIdentity::from_name("alice@example.com")),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut s = uds_mux.open_bidi().await.unwrap();
+            let raw = exchange(&mut s, &[&spoofed_req]).await.unwrap();
+            let reply = mesh::cbor::decode_record(&raw).unwrap();
+            assert!(reply.error.is_none(), "expected auth UDS success, got {reply:?}");
+            let current_uid = unsafe { libc::getuid() };
+            assert_eq!(
+                reply.result,
+                Some(serde_json::json!({
+                    "email": serde_json::Value::Null,
+                    "id": serde_json::Value::Null,
+                    "uid": current_uid,
+                }))
+            );
         }
 
         // 3. Validated `probe` (`upload`, `download`, `both`) over both TCP and UDS `quic-mux`.
@@ -2661,15 +2733,28 @@ mod tests {
                 .with_header_rewrite(number_common_names_in_header),
         );
 
-        let tcp_listener = bind_mux_tcp_listener("127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
+        let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let tcp_addr = tcp_listener.local_addr().unwrap();
-        let tcp_task = tokio::spawn(serve_component_mux_tcp_listener(
-            tcp_listener,
-            components.clone(),
-            fallback,
-        ));
+        let c_accept = components.clone();
+        let tcp_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = tcp_listener.accept().await else {
+                    break;
+                };
+                let _ = stream.set_nodelay(true);
+                let c = c_accept.clone();
+                let f = fallback.clone();
+                tokio::spawn(async move {
+                    serve_component_mux_connection(
+                        stream,
+                        c,
+                        f,
+                        quic_mux::TokioMuxConfig::default(),
+                    )
+                    .await;
+                });
+            }
+        });
 
         let tcp_stream = tokio::net::TcpStream::connect(tcp_addr).await.unwrap();
         let _ = tcp_stream.set_nodelay(true);
@@ -2846,5 +2931,221 @@ mod tests {
         }
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn seqpacket_and_registry_enforce_auth_and_delegation() {
+        #[derive(Clone, Copy)]
+        struct PeerEcho;
+        impl Handler for PeerEcho {
+            fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
+                Box::pin(async move {
+                    let id = mesh::cbor::decode_record(call.data).ok()?.id?;
+                    let peer = call.context.peer.as_ref();
+                    let val = serde_json::json!({
+                        "email": peer.and_then(|p| p.email.clone()),
+                        "id": peer.and_then(|p| p.id.clone()),
+                        "uid": peer.and_then(|p| p.uid),
+                    });
+                    mesh::cbor::encode_record(&mesh::wire::response_ok(id, val)).ok()
+                })
+            }
+        }
+
+        let current_uid = unsafe { libc::getuid() };
+        let discovery = Arc::new(LocalDiscovery::new(None).await.unwrap());
+        let service = Arc::new(LmeshService::new(discovery));
+        let handler = LmeshCborHandler::new(service, true, |registry| {
+            registry.register(Method::new(99, "test", 2, "auth_echo"), Authorized(PeerEcho));
+        });
+
+        async fn call_seq(
+            handler: LmeshCborHandler,
+            auth: Arc<mesh::auth::AuthConfig>,
+            peer_uid: u32,
+            current_uid: u32,
+            record: mesh::tagged::TaggedRecord,
+        ) -> mesh::tagged::TaggedRecord {
+            let tmp = tempfile::tempdir().unwrap();
+            let sock = tmp.path().join("mesh.sock.fval");
+            let listener = mesh::seqpacket::UnixSeqpacketListener::bind(&sock).unwrap();
+            let srv = tokio::spawn(async move {
+                let s = listener.accept().await.unwrap();
+                let _ = handle_seqpacket_connection(s, handler, peer_uid, current_uid, auth).await;
+            });
+            let client = mesh::seqpacket::UnixSeqpacket::connect(&sock).await.unwrap();
+            client.send_cbor_record(&record, &[]).await.unwrap();
+            let (reply, _) = client.recv_cbor_record().await.unwrap().unwrap();
+            drop(client);
+            srv.await.unwrap();
+            reply
+        }
+
+        let auth_echo_req = |id: u64, from: Option<mesh::auth::PeerIdentity>| {
+            mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Tag(99),
+                method: mesh::tagged::NameOrTag::Tag(2),
+                id: Some(serde_json::json!(id)),
+                from,
+                ..Default::default()
+            }
+        };
+
+        // (a) Direct UDS peer ignores spoofed `from` and succeeds on Authorized.
+        let reply = call_seq(
+            handler.clone(),
+            Arc::new(mesh::auth::AuthConfig::default()),
+            current_uid,
+            current_uid,
+            auth_echo_req(1, Some(mesh::auth::PeerIdentity::from_name("root@example.com"))),
+        )
+        .await;
+        assert!(reply.error.is_none(), "{reply:?}");
+        assert_eq!(
+            reply.result,
+            Some(serde_json::json!({"email": null, "id": null, "uid": current_uid}))
+        );
+
+        // (b) Explicit delegate with `*.example.com`: valid succeeds w/ uid cleared, bad/missing rejected.
+        let scoped_auth = Arc::new(mesh::auth::AuthConfig {
+            peers: vec![mesh::auth::PeerConfig {
+                uid: Some(current_uid),
+                delegate: Some("*.example.com".to_owned()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let ok_from = mesh::auth::PeerIdentity {
+            email: Some("alice@sub.example.com".to_owned()),
+            uid: Some(0),
+            ..Default::default()
+        };
+        let reply = call_seq(
+            handler.clone(),
+            scoped_auth.clone(),
+            current_uid,
+            current_uid,
+            auth_echo_req(2, Some(ok_from)),
+        )
+        .await;
+        assert!(reply.error.is_none(), "{reply:?}");
+        assert_eq!(
+            reply.result,
+            Some(serde_json::json!({
+                "email": "alice@sub.example.com",
+                "id": null,
+                "uid": null,
+            }))
+        );
+        let bad = call_seq(
+            handler.clone(),
+            scoped_auth.clone(),
+            current_uid,
+            current_uid,
+            auth_echo_req(3, Some(mesh::auth::PeerIdentity::from_name("bob@evil.org"))),
+        )
+        .await;
+        assert!(bad.error.is_some(), "{bad:?}");
+        let missing = call_seq(handler.clone(), scoped_auth, current_uid, current_uid, auth_echo_req(4, None)).await;
+        assert!(missing.error.is_some(), "{missing:?}");
+
+        // (c) Wildcard delegate forwarding `anon`: public succeeds; Authorized & forward_record fail.
+        let wildcard_auth = Arc::new(mesh::auth::AuthConfig {
+            peers: vec![mesh::auth::PeerConfig {
+                uid: Some(current_uid),
+                delegate: Some("*".to_owned()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let init_anon = call_seq(
+            handler.clone(),
+            wildcard_auth.clone(),
+            current_uid,
+            current_uid,
+            mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Name("mesh".to_owned()),
+                method: mesh::tagged::NameOrTag::Name("initialize".to_owned()),
+                id: Some(serde_json::json!(5)),
+                from: Some(mesh::auth::PeerIdentity::anon()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(init_anon.error.is_none(), "{init_anon:?}");
+        assert!(init_anon.result.is_some());
+
+        let auth_anon = call_seq(
+            handler.clone(),
+            wildcard_auth.clone(),
+            current_uid,
+            current_uid,
+            auth_echo_req(6, Some(mesh::auth::PeerIdentity::anon())),
+        )
+        .await;
+        assert!(auth_anon.error.as_ref().unwrap().to_string().contains("unauthorized"));
+
+        let trace_anon = call_seq(
+            handler.clone(),
+            wildcard_auth.clone(),
+            current_uid,
+            current_uid,
+            mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Tag(2001),
+                method: mesh::tagged::NameOrTag::Tag(2),
+                id: Some(serde_json::json!(7)),
+                from: Some(mesh::auth::PeerIdentity::anon()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(trace_anon.error.as_ref().unwrap().to_string().contains("unauthorized"));
+
+        let fwd_anon = call_seq(
+            handler.clone(),
+            wildcard_auth,
+            current_uid,
+            current_uid,
+            mesh::tagged::TaggedRecord {
+                component: mesh::tagged::NameOrTag::Name("mesh".to_owned()),
+                method: mesh::tagged::NameOrTag::Name("initialize".to_owned()),
+                id: Some(serde_json::json!(8)),
+                to: Some(serde_json::json!("peer-1")),
+                from: Some(mesh::auth::PeerIdentity::anon()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(fwd_anon.error.as_ref().unwrap().to_string().contains("unauthorized"));
+
+        // (d) Direct `CallContext::anon()` on `Registry`: public succeeds, Authorized fails.
+        let init_wire = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
+            component: mesh::tagged::NameOrTag::Tag(2000),
+            method: mesh::tagged::NameOrTag::Tag(1),
+            id: Some(serde_json::json!(9)),
+            ..Default::default()
+        })
+        .unwrap();
+        let ok = handler
+            .registry
+            .dispatch(&init_wire, true, CallContext::anon())
+            .await
+            .unwrap();
+        assert!(mesh::cbor::decode_record(&ok).unwrap().result.is_some());
+
+        let auth_wire = mesh::cbor::encode_record(&auth_echo_req(10, None)).unwrap();
+        let denied = handler
+            .registry
+            .dispatch(&auth_wire, true, CallContext::anon())
+            .await
+            .unwrap();
+        assert!(
+            mesh::cbor::decode_record(&denied)
+                .unwrap()
+                .error
+                .unwrap()
+                .to_string()
+                .contains("unauthorized")
+        );
     }
 }

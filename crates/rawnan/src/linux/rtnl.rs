@@ -47,6 +47,29 @@ pub struct RtAttrHdr {
     pub rta_type: u16,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RtMsg {
+    pub rtm_family: u8,
+    pub rtm_dst_len: u8,
+    pub rtm_src_len: u8,
+    pub rtm_tos: u8,
+    pub rtm_table: u8,
+    pub rtm_protocol: u8,
+    pub rtm_scope: u8,
+    pub rtm_type: u8,
+    pub rtm_flags: u32,
+}
+
+pub const RTA_DST: u16 = 1;
+pub const RTA_OIF: u16 = 4;
+pub const RTA_GATEWAY: u16 = 5;
+pub const RT_TABLE_MAIN: u8 = 254;
+pub const RTPROT_STATIC: u8 = 4;
+pub const RT_SCOPE_UNIVERSE: u8 = 0;
+pub const RTN_UNICAST: u8 = 1;
+pub const RTNH_F_ONLINK: u32 = 4;
+
 #[derive(Debug)]
 pub struct CommandOutput {
     pub status: Option<i32>,
@@ -69,23 +92,66 @@ pub fn link_local_from_mac(mac: [u8; 6]) -> std::net::Ipv6Addr {
     std::net::Ipv6Addr::from(bytes)
 }
 
+pub fn link_local_from_device_id(device_id: &[u8]) -> Option<std::net::Ipv6Addr> {
+    if device_id.len() < 8 {
+        return None;
+    }
+    let mut bytes = [0_u8; 16];
+    bytes[0] = 0xfe;
+    bytes[1] = 0x80;
+    bytes[8..16].copy_from_slice(&device_id[..8]);
+    if bytes[8..16] == [0_u8; 8] {
+        bytes[15] = 1;
+    }
+    Some(std::net::Ipv6Addr::from(bytes))
+}
+
+pub fn link_local_from_host_index(index: u16) -> Option<std::net::Ipv6Addr> {
+    if index == 0 {
+        return None;
+    }
+    let mut bytes = [0_u8; 16];
+    bytes[0] = 0xfe;
+    bytes[1] = 0x80;
+    let be = index.to_be_bytes();
+    bytes[14] = be[0];
+    bytes[15] = be[1];
+    Some(std::net::Ipv6Addr::from(bytes))
+}
+
+fn interface_inet6_entries(iface: &str) -> Vec<(std::net::Ipv6Addr, u32)> {
+    let Ok(contents) = std::fs::read_to_string("/proc/net/if_inet6") else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if fields.len() != 6 || fields[5] != iface || fields[0].len() != 32 {
+                return None;
+            }
+            let flags = u32::from_str_radix(fields[4], 16).ok()?;
+            let mut bytes = [0_u8; 16];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&fields[0][index * 2..index * 2 + 2], 16).ok()?;
+            }
+            Some((std::net::Ipv6Addr::from(bytes), flags))
+        })
+        .collect()
+}
+
 pub fn ready_link_local_address(iface: &str) -> Option<std::net::Ipv6Addr> {
-    let contents = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
-    contents.lines().find_map(|line| {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() != 6 || fields[5] != iface || !fields[0].starts_with("fe80") {
-            return None;
-        }
-        let flags = u32::from_str_radix(fields[4], 16).ok()?;
-        if flags & IPV6_ADDR_TENTATIVE != 0 {
-            return None;
-        }
-        let mut bytes = [0_u8; 16];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&fields[0][index * 2..index * 2 + 2], 16).ok()?;
-        }
-        Some(std::net::Ipv6Addr::from(bytes))
-    })
+    interface_inet6_entries(iface)
+        .into_iter()
+        .find_map(|(addr, flags)| {
+            (addr.is_unicast_link_local() && flags & IPV6_ADDR_TENTATIVE == 0).then_some(addr)
+        })
+}
+
+pub fn ready_specific_link_local_address(iface: &str, target: std::net::Ipv6Addr) -> bool {
+    interface_inet6_entries(iface)
+        .into_iter()
+        .any(|(addr, flags)| addr == target && flags & IPV6_ADDR_TENTATIVE == 0)
 }
 
 pub fn wait_for_link_local_address(iface: &str, attempts: usize) -> Option<std::net::Ipv6Addr> {
@@ -115,6 +181,66 @@ pub fn ensure_link_local_address(iface: &str) -> Result<String> {
                 "IPv6 link-local address {address}%{iface} did not become non-tentative"
             )
         })
+}
+
+/// Ensure a deterministic, non-tentative IPv6 link-local address (`target`) is
+/// assigned to `iface` across link resets and Wi-Fi mode transitions.
+pub fn ensure_stable_link_local_address(
+    iface: &str,
+    target: std::net::Ipv6Addr,
+) -> Result<std::net::Ipv6Addr> {
+    if !target.is_unicast_link_local() {
+        bail!("address {target} is not a unicast IPv6 link-local address");
+    }
+    if ready_specific_link_local_address(iface, target) {
+        return Ok(target);
+    }
+    set_ipv6_link_local_address(iface, target).map_err(anyhow::Error::msg)?;
+    for attempt in 0..30 {
+        if ready_specific_link_local_address(iface, target) {
+            return Ok(target);
+        }
+        if attempt + 1 != 30 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    bail!("stable IPv6 link-local address {target}%{iface} did not become non-tentative")
+}
+
+/// List non-unspecified IPv4 addresses and prefix lengths configured on `iface`.
+pub fn list_interface_ipv4_addresses(iface: &str) -> Vec<(std::net::Ipv4Addr, u8)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut head = std::ptr::null_mut();
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut current = head;
+        while !current.is_null() {
+            let entry = &*current;
+            if !entry.ifa_name.is_null() && !entry.ifa_addr.is_null() {
+                let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy();
+                if name == iface && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET {
+                    let sin = *(entry.ifa_addr as *const libc::sockaddr_in);
+                    let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                    let prefix = if !entry.ifa_netmask.is_null()
+                        && (*entry.ifa_netmask).sa_family as i32 == libc::AF_INET
+                    {
+                        let mask = *(entry.ifa_netmask as *const libc::sockaddr_in);
+                        u32::from_be(mask.sin_addr.s_addr).leading_ones() as u8
+                    } else {
+                        32
+                    };
+                    if !out.contains(&(ip, prefix)) {
+                        out.push((ip, prefix));
+                    }
+                }
+            }
+            current = entry.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    out
 }
 
 pub fn interface_link_status(iface: &str) -> Value {
@@ -398,6 +524,11 @@ pub fn link_state_result(iface: &str, up: bool) -> Value {
 /// is authoritative. Keep recovery bounded and retain every attempt for
 /// operator diagnosis.
 pub fn link_up_confirmed(iface: &str, attempts: usize) -> Value {
+    if let Ok(index) = ifindex(iface)
+        && get_link_flags(index as i32).is_ok_and(|flags| flags & IFF_UP != 0)
+    {
+        return json!({"ok": true, "backend": "rtnetlink", "iface": iface, "state": "up", "attempts": []});
+    }
     let attempts = attempts.clamp(1, 3);
     let mut history = Vec::with_capacity(attempts);
     for attempt in 1..=attempts {
@@ -500,7 +631,69 @@ pub fn set_ipv6_link_local_address(
     iface: &str,
     address: std::net::Ipv6Addr,
 ) -> std::result::Result<CommandOutput, String> {
+    set_ipv6_address(iface, address, 64, true)
+}
+
+pub fn set_ipv6_address(
+    iface: &str,
+    address: std::net::Ipv6Addr,
+    prefix: u8,
+    nodad: bool,
+) -> std::result::Result<CommandOutput, String> {
     let ifindex = ifindex(iface).map_err(|error| error.to_string())?;
+    let fd = open_rtnetlink_socket()?;
+    let result = unsafe { send_setaddr6_with_prefix(fd, ifindex, address, prefix, nodad) };
+    unsafe {
+        libc::close(fd);
+    }
+    result.map(|()| CommandOutput {
+        status: Some(0),
+        stdout: format!("set {iface} IPv6 {address}/{prefix} via rtnetlink"),
+        stderr: String::new(),
+    })
+}
+
+pub fn replace_ipv4_default_route(
+    iface: &str,
+    gateway: std::net::Ipv4Addr,
+    onlink: bool,
+) -> std::result::Result<CommandOutput, String> {
+    let ifindex = ifindex(iface).map_err(|error| error.to_string())?;
+    let fd = open_rtnetlink_socket()?;
+    let flags = if onlink { RTNH_F_ONLINK } else { 0 };
+    let result = unsafe {
+        send_replace_default_route(fd, libc::AF_INET as u8, ifindex, &gateway.octets(), flags)
+    };
+    unsafe {
+        libc::close(fd);
+    }
+    result.map(|()| CommandOutput {
+        status: Some(0),
+        stdout: format!("set {iface} default route via {gateway} via rtnetlink"),
+        stderr: String::new(),
+    })
+}
+
+pub fn replace_ipv6_default_route(
+    iface: &str,
+    gateway: std::net::Ipv6Addr,
+) -> std::result::Result<CommandOutput, String> {
+    let ifindex = ifindex(iface).map_err(|error| error.to_string())?;
+    let fd = open_rtnetlink_socket()?;
+    let result = unsafe {
+        send_replace_default_route(fd, libc::AF_INET6 as u8, ifindex, &gateway.octets(), 0)
+    };
+    unsafe {
+        libc::close(fd);
+    }
+    result.map(|()| CommandOutput {
+        status: Some(0),
+        stdout: format!("set {iface} IPv6 default route via {gateway} via rtnetlink"),
+        stderr: String::new(),
+    })
+}
+
+fn open_rtnetlink_socket() -> std::result::Result<RawFd, String> {
     let fd = unsafe {
         libc::socket(
             libc::AF_NETLINK,
@@ -514,21 +707,91 @@ pub fn set_ipv6_link_local_address(
             std::io::Error::last_os_error()
         ));
     }
-    let result = unsafe { send_setaddr6(fd, ifindex, address) };
+    Ok(fd)
+}
+
+unsafe fn send_replace_default_route(
+    fd: RawFd,
+    family: u8,
+    ifindex: u32,
+    gateway: &[u8],
+    rtm_flags: u32,
+) -> std::result::Result<(), String> {
+    let header_len = std::mem::size_of::<NlMsgHdr>();
+    let rt_len = std::mem::size_of::<RtMsg>();
+    let mut request = Vec::with_capacity(header_len + rt_len + 48);
+    append_struct(
+        &mut request,
+        &NlMsgHdr {
+            nlmsg_len: 0,
+            nlmsg_type: libc::RTM_NEWROUTE,
+            nlmsg_flags: NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
+            nlmsg_seq: 4,
+            nlmsg_pid: 0,
+        },
+    );
+    append_struct(
+        &mut request,
+        &RtMsg {
+            rtm_family: family,
+            rtm_dst_len: 0,
+            rtm_src_len: 0,
+            rtm_tos: 0,
+            rtm_table: RT_TABLE_MAIN,
+            rtm_protocol: RTPROT_STATIC,
+            rtm_scope: RT_SCOPE_UNIVERSE,
+            rtm_type: RTN_UNICAST,
+            rtm_flags,
+        },
+    );
+    append_rt_attr(&mut request, RTA_GATEWAY, gateway);
+    append_rt_attr(&mut request, RTA_OIF, &ifindex.to_ne_bytes());
+    let header_ptr = request.as_mut_ptr() as *mut NlMsgHdr;
     unsafe {
-        libc::close(fd);
+        (*header_ptr).nlmsg_len = request.len() as u32;
     }
-    result.map(|()| CommandOutput {
-        status: Some(0),
-        stdout: format!("set {iface} IPv6 link-local {address}/64 via rtnetlink"),
-        stderr: String::new(),
-    })
+    send_and_ack(fd, "RTM_NEWROUTE", &request)
+}
+
+fn send_and_ack(fd: RawFd, op: &str, request: &[u8]) -> std::result::Result<(), String> {
+    let written = unsafe { libc::send(fd, request.as_ptr().cast(), request.len(), 0) };
+    if written < 0 {
+        return Err(format!(
+            "failed to send {op}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if written as usize != request.len() {
+        return Err(format!(
+            "short {op} write: wrote {written}, expected {}",
+            request.len()
+        ));
+    }
+    let mut response = [0_u8; 4096];
+    let read = unsafe { libc::recv(fd, response.as_mut_ptr().cast(), response.len(), 0) };
+    if read < 0 {
+        return Err(format!(
+            "failed to read {op} ACK: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    parse_netlink_ack_for(op, &response[..read as usize])
 }
 
 pub unsafe fn send_setaddr6(
     fd: RawFd,
     ifindex: u32,
     address: std::net::Ipv6Addr,
+) -> std::result::Result<(), String> {
+    unsafe { send_setaddr6_with_prefix(fd, ifindex, address, 64, true) }
+}
+
+unsafe fn send_setaddr6_with_prefix(
+    fd: RawFd,
+    ifindex: u32,
+    address: std::net::Ipv6Addr,
+    prefix: u8,
+    nodad: bool,
 ) -> std::result::Result<(), String> {
     let header_len = std::mem::size_of::<NlMsgHdr>();
     let info_len = std::mem::size_of::<IfAddrMsg>();
@@ -543,18 +806,20 @@ pub unsafe fn send_setaddr6(
             nlmsg_pid: 0,
         },
     );
+    let scope = if address.is_unicast_link_local() {
+        libc::RT_SCOPE_LINK as u8
+    } else {
+        RT_SCOPE_UNIVERSE
+    };
     append_struct(
         &mut request,
         &IfAddrMsg {
             ifa_family: libc::AF_INET6 as u8,
-            ifa_prefixlen: 64,
-            // This path runs only after the kernel has failed to generate any
-            // link-local address and its normal DAD window has elapsed.  The
-            // address is the interface's EUI-64 link-local identity, so retain a
-            // deterministic usable scoped address instead of an indefinitely
-            // tentative one on USB drivers that never emit the DAD completion.
-            ifa_flags: libc::IFA_F_NODAD as u8,
-            ifa_scope: libc::RT_SCOPE_LINK as u8,
+            ifa_prefixlen: prefix,
+            // Retain IFA_F_NODAD for deterministic link-local addresses so USB/Wi-Fi
+            // drivers that stall DAD still keep a usable scoped address.
+            ifa_flags: if nodad { libc::IFA_F_NODAD as u8 } else { 0 },
+            ifa_scope: scope,
             ifa_index: ifindex,
         },
     );
@@ -565,45 +830,7 @@ pub unsafe fn send_setaddr6(
     unsafe {
         (*header_ptr).nlmsg_len = request.len() as u32;
     }
-    let written = unsafe { libc::send(fd, request.as_ptr().cast(), request.len(), 0) };
-    if written != request.len() as isize {
-        return Err(if written < 0 {
-            format!(
-                "failed to send IPv6 RTM_NEWADDR: {}",
-                std::io::Error::last_os_error()
-            )
-        } else {
-            "short IPv6 RTM_NEWADDR write".to_owned()
-        });
-    }
-    let mut response = [0_u8; 4096];
-    let read = unsafe { libc::recv(fd, response.as_mut_ptr().cast(), response.len(), 0) };
-    if read < 0 {
-        return Err(format!(
-            "read IPv6 RTM_NEWADDR: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    if (read as usize) < std::mem::size_of::<NlMsgHdr>() {
-        return Err("short IPv6 RTM_NEWADDR response".to_owned());
-    }
-    let header = unsafe { std::ptr::read_unaligned(response.as_ptr() as *const NlMsgHdr) };
-    if header.nlmsg_type == NLMSG_ERROR {
-        if read as usize >= std::mem::size_of::<NlMsgHdr>() + std::mem::size_of::<NlMsgErr>() {
-            let error = unsafe {
-                std::ptr::read_unaligned(
-                    response[std::mem::size_of::<NlMsgHdr>()..].as_ptr() as *const NlMsgErr
-                )
-            };
-            if error.error != 0 {
-                return Err(format!(
-                    "IPv6 RTM_NEWADDR failed: {}",
-                    std::io::Error::from_raw_os_error(-error.error)
-                ));
-            }
-        }
-    }
-    Ok(())
+    send_and_ack(fd, "IPv6 RTM_NEWADDR", &request)
 }
 
 pub unsafe fn send_setaddr(
@@ -640,53 +867,20 @@ pub unsafe fn send_setaddr(
     } else {
         u32::MAX << (32 - u32::from(prefix))
     };
-    append_rt_attr(
-        &mut request,
-        IFA_BROADCAST,
-        &((ip & mask) | !mask).to_be_bytes(),
-    );
+    if prefix < 31 {
+        append_rt_attr(
+            &mut request,
+            IFA_BROADCAST,
+            &((ip & mask) | !mask).to_be_bytes(),
+        );
+    }
     let message_len = request.len() as u32;
     let header_ptr = request.as_mut_ptr() as *mut NlMsgHdr;
     unsafe {
         (*header_ptr).nlmsg_len = message_len;
     }
 
-    let written = unsafe {
-        libc::send(
-            fd,
-            request.as_ptr() as *const libc::c_void,
-            request.len(),
-            0,
-        )
-    };
-    if written < 0 {
-        return Err(format!(
-            "failed to send RTM_NEWADDR: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    if written as usize != request.len() {
-        return Err(format!(
-            "short RTM_NEWADDR write: wrote {written}, expected {}",
-            request.len()
-        ));
-    }
-    let mut response = [0u8; 4096];
-    let read = unsafe {
-        libc::recv(
-            fd,
-            response.as_mut_ptr() as *mut libc::c_void,
-            response.len(),
-            0,
-        )
-    };
-    if read < 0 {
-        return Err(format!(
-            "failed to read RTM_NEWADDR ACK: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    parse_netlink_ack(&response[..read as usize])
+    send_and_ack(fd, "RTM_NEWADDR", &request)
 }
 
 pub fn append_rt_attr(out: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
@@ -768,6 +962,10 @@ pub fn append_struct<T>(out: &mut Vec<u8>, value: &T) {
 }
 
 pub fn parse_netlink_ack(response: &[u8]) -> std::result::Result<(), String> {
+    parse_netlink_ack_for("RTM_NEWLINK", response)
+}
+
+pub fn parse_netlink_ack_for(op: &str, response: &[u8]) -> std::result::Result<(), String> {
     if response.len() < std::mem::size_of::<NlMsgHdr>() {
         return Err("short netlink ACK".to_string());
     }
@@ -785,7 +983,7 @@ pub fn parse_netlink_ack(response: &[u8]) -> std::result::Result<(), String> {
     } else {
         let errno = -error;
         Err(format!(
-            "RTM_NEWLINK failed: {}",
+            "{op} failed: {}",
             std::io::Error::from_raw_os_error(errno)
         ))
     }
@@ -873,4 +1071,67 @@ pub fn run_command(program: &str, args: &[&str]) -> Value {
         "ok": false,
         "error": "host command execution is disabled; use nl80211/rtnetlink",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rtmsg_size_matches_linux_abi() {
+        assert_eq!(std::mem::size_of::<RtMsg>(), 12);
+    }
+
+    #[test]
+    fn stable_link_local_derivations_are_valid() {
+        let id_ll = link_local_from_device_id(&[0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44, 0xff])
+            .unwrap();
+        assert_eq!(id_ll.to_string(), "fe80::aabb:ccdd:1122:3344");
+        assert!(id_ll.is_unicast_link_local());
+
+        let zero_ll = link_local_from_device_id(&[0; 16]).unwrap();
+        assert_eq!(zero_ll.to_string(), "fe80::1");
+
+        assert!(link_local_from_device_id(&[1, 2, 3]).is_none());
+
+        assert_eq!(
+            link_local_from_host_index(4).unwrap().to_string(),
+            "fe80::4"
+        );
+        assert_eq!(
+            link_local_from_host_index(17).unwrap().to_string(),
+            "fe80::11"
+        );
+        assert!(link_local_from_host_index(0).is_none());
+    }
+
+    #[test]
+    fn netlink_ack_reports_operation_name() {
+        let mut buf = Vec::new();
+        append_struct(
+            &mut buf,
+            &NlMsgHdr {
+                nlmsg_len: 36,
+                nlmsg_type: NLMSG_ERROR,
+                nlmsg_flags: 0,
+                nlmsg_seq: 1,
+                nlmsg_pid: 0,
+            },
+        );
+        append_struct(
+            &mut buf,
+            &NlMsgErr {
+                error: -libc::EPERM,
+                msg: NlMsgHdr {
+                    nlmsg_len: 16,
+                    nlmsg_type: libc::RTM_NEWROUTE,
+                    nlmsg_flags: 0,
+                    nlmsg_seq: 1,
+                    nlmsg_pid: 0,
+                },
+            },
+        );
+        let err = parse_netlink_ack_for("RTM_NEWROUTE", &buf).unwrap_err();
+        assert!(err.starts_with("RTM_NEWROUTE failed:"), "{err}");
+    }
 }

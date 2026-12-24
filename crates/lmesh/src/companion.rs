@@ -11,18 +11,23 @@ use dmesh_discovery::controller::{Controllers, PairInput, UnpairInput};
 use dmesh_discovery::device_record::DeviceStore;
 use lmesh_ble_hci::BleCompanion;
 use lmesh_wifi::rpc_router::{
-    CallContext, CompanionPairRequest, CompanionPairResponse, CompanionUnpairRequest,
-    CompanionUnpairResponse, LocalOnly, Registry, TypedHandler, methods,
+    Authorized, CallContext, CompanionPairRequest, CompanionPairResponse, CompanionUnpairRequest,
+    CompanionUnpairResponse, Registry, TypedHandler, methods,
 };
 use uart_codec::host_pair::UartCompanion;
 
-/// The device records of this node (lmesh's `DMESH_PAIRED_DEVICES_DIR`, by default).
+/// The device records of this node (`DMESH_PAIRED_DEVICES_DIR`, else
+/// `$HOME/etc/paired`, falling back to `/home/net/etc/paired`).
 pub(crate) fn device_store() -> DeviceStore {
-    DeviceStore::from_env(Some(std::path::Path::new("/home/system/etc/lmesh/paired")))
+    let default_dir = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join("etc").join("paired"))
+        .unwrap_or_else(|| std::path::PathBuf::from("/home/net/etc/paired"));
+    DeviceStore::from_env(Some(&default_dir))
 }
 
 /// Register the controller enrollment methods (`companion.pair` / `companion.unpair`) as
-/// local-only control methods; `own_key` is the control-plane root key installed by default.
+/// authenticated control methods; `own_key` is the control-plane root key installed by default.
 pub fn register(registry: &Registry, own_key: &[u8]) {
     let uart = Arc::new(UartCompanion::new());
     let ble = Arc::new(BleCompanion::new());
@@ -36,7 +41,7 @@ pub fn register(registry: &Registry, own_key: &[u8]) {
     assert!(
         registry.register(
             methods::COMPANION_PAIR,
-            LocalOnly(TypedHandler::new(
+            Authorized(TypedHandler::new(
                 move |request: CompanionPairRequest, _: CallContext| {
                     let controllers = pair.clone();
                     async move {
@@ -62,7 +67,7 @@ pub fn register(registry: &Registry, own_key: &[u8]) {
     assert!(
         registry.register(
             methods::COMPANION_UNPAIR,
-            LocalOnly(TypedHandler::new(
+            Authorized(TypedHandler::new(
                 move |request: CompanionUnpairRequest, _: CallContext| {
                     let controllers = controllers.clone();
                     async move {

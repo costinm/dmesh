@@ -46,7 +46,7 @@ else:
     with tempfile.NamedTemporaryFile(suffix='.json') as output:
         with tempfile.NamedTemporaryFile(suffix='.md') as api:
             Path(api.name).write_text(
-                extract('portable', 'L') + '\n' + extract('linux')
+                extract('portable', 'L') + '\n' + extract('net', 'L') + '\n' + extract('linux')
             )
             run_fval_gen(api.name, output.name, root)
         local = json.loads(Path(output.name).read_text())

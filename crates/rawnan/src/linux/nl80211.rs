@@ -58,6 +58,16 @@ pub const NL80211_CMD_GET_SCAN: u8 = 32;
 
 pub const NL80211_CMD_TRIGGER_SCAN: u8 = 33;
 
+pub const NL80211_CMD_SET_POWER_SAVE: u8 = 61;
+
+pub const NL80211_CMD_GET_POWER_SAVE: u8 = 62;
+
+pub const NL80211_ATTR_PS_STATE: u16 = 93;
+
+pub const NL80211_PS_DISABLED: u32 = 0;
+
+pub const NL80211_PS_ENABLED: u32 = 1;
+
 pub const NL80211_ATTR_SCAN_SSIDS: u16 = 45;
 
 pub const NL80211_ATTR_BSS: u16 = 47;
@@ -663,6 +673,42 @@ impl Nl80211Socket {
             }
         }
         Ok(info)
+    }
+
+    /// Enable or disable 802.11 power-save mode on `ifindex` (`iw dev <iface> set power_save off|on`).
+    pub fn set_power_save(&self, ifindex: u32, enabled: bool) -> Result<()> {
+        let mut payload = genl_payload(NL80211_CMD_SET_POWER_SAVE, NL80211_GENL_VERSION);
+        append_attr(&mut payload, NL80211_ATTR_IFINDEX, &ifindex.to_ne_bytes());
+        let state = if enabled {
+            NL80211_PS_ENABLED
+        } else {
+            NL80211_PS_DISABLED
+        };
+        append_attr(&mut payload, NL80211_ATTR_PS_STATE, &state.to_ne_bytes());
+        self.send_genl(
+            self.family_id,
+            (libc::NLM_F_REQUEST | libc::NLM_F_ACK) as u16,
+            10,
+            &payload,
+        )?;
+        self.recv_ack()
+            .context("nl80211 set power_save failed")
+    }
+
+    /// Query 802.11 power-save mode on `ifindex` (`iw dev <iface> get power_save`).
+    pub fn get_power_save(&self, ifindex: u32) -> Result<bool> {
+        let mut payload = genl_payload(NL80211_CMD_GET_POWER_SAVE, NL80211_GENL_VERSION);
+        append_attr(&mut payload, NL80211_ATTR_IFINDEX, &ifindex.to_ne_bytes());
+        self.send_genl(self.family_id, libc::NLM_F_REQUEST as u16, 11, &payload)?;
+        let response = self.recv_reply().context("nl80211 get power_save failed")?;
+        genl_attrs(&response)?
+            .into_iter()
+            .find_map(|(kind, value)| {
+                (kind & NLA_TYPE_MASK == NL80211_ATTR_PS_STATE && value.len() >= 4).then(|| {
+                    u32::from_ne_bytes(value[..4].try_into().unwrap()) != NL80211_PS_DISABLED
+                })
+            })
+            .ok_or_else(|| anyhow::anyhow!("nl80211 get power_save returned no PS_STATE"))
     }
 
     pub fn new_interface(&self, wiphy: u32, name: &str, iftype: u32) -> Result<()> {
@@ -2178,4 +2224,32 @@ pub fn parse_scan_dump_message(response: &[u8]) -> Result<Option<ScannedBss>> {
         signal_dbm,
         seen_ms_ago,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_save_payload_encodes_cmd_and_ps_state() {
+        let mut payload = genl_payload(NL80211_CMD_SET_POWER_SAVE, NL80211_GENL_VERSION);
+        append_attr(&mut payload, NL80211_ATTR_IFINDEX, &7_u32.to_ne_bytes());
+        append_attr(
+            &mut payload,
+            NL80211_ATTR_PS_STATE,
+            &NL80211_PS_DISABLED.to_ne_bytes(),
+        );
+        let hdr = unsafe { std::ptr::read_unaligned(payload.as_ptr() as *const GenlMsgHdr) };
+        assert_eq!(hdr.cmd, NL80211_CMD_SET_POWER_SAVE);
+        assert_eq!(hdr.version, NL80211_GENL_VERSION);
+        let attrs = parse_attrs(&payload[std::mem::size_of::<GenlMsgHdr>()..]).unwrap();
+        assert_eq!(attrs.len(), 2);
+        assert_eq!(attrs[0].0, NL80211_ATTR_IFINDEX);
+        assert_eq!(u32::from_ne_bytes(attrs[0].1.try_into().unwrap()), 7);
+        assert_eq!(attrs[1].0, NL80211_ATTR_PS_STATE);
+        assert_eq!(
+            u32::from_ne_bytes(attrs[1].1.try_into().unwrap()),
+            NL80211_PS_DISABLED
+        );
+    }
 }

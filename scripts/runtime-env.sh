@@ -5,7 +5,7 @@
 # definitions. This is runtime discovery, not a build input; deployments can
 # supply another catalog.
 
-export MESH_SERVICE_DIR="${MESH_SERVICE_DIR:-/home/system/etc/mesh-init}"
+export MESH_SERVICE_DIR="${MESH_SERVICE_DIR:-/home/admin/etc/mesh-init}"
 export LMESH_CONTROL_SOCKET="${LMESH_CONTROL_SOCKET:-/run/mesh/lmesh/mesh.sock.fval}"
 export DMESH_LMESH_CONTROL_ENDPOINT="${DMESH_LMESH_CONTROL_ENDPOINT:-unix://${LMESH_CONTROL_SOCKET}}"
 # NAN gateway routing is experimental/WIP and disabled by default.

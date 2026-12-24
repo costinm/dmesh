@@ -205,7 +205,7 @@ check_lmesh_api() {
         generated="$(mktemp)"
         generated_api="$(mktemp)"
         generated_rust="$(mktemp)"
-        for group in portable settings nan; do
+        for group in portable settings nan net; do
             if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then continue; fi
             python3 "$DMESH_REPO/scripts/dmesh_api.py" "$group" "$generated_api" L
             cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated"
@@ -224,12 +224,20 @@ check_lmesh_api() {
         cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated" \
             --out-rust "$generated_rust"
         api_generated_file "$generated_rust" "$DMESH_REPO/crates/lmesh-wifi/src/mesh_core_api.rs"
-        python3 "$DMESH_REPO/scripts/dmesh_api.py" portable+linux "$generated_api" L
+        python3 "$DMESH_REPO/scripts/dmesh_api.py" portable+net+linux "$generated_api" L
         cargo run -p "$gen_pkg" -- --api "$generated_api" --out-tools "$generated"
         if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then
             python3 "$DMESH_REPO/scripts/generate-lmesh-tools.py" --local-tools "$generated"
         else
             python3 "$DMESH_REPO/scripts/generate-lmesh-tools.py" --check --local-tools "$generated"
+        fi
+        python3 "$DMESH_REPO/scripts/dmesh_api.py" net "$generated_api" L
+        if [ "${DMESH_API_UPDATE:-0}" = 1 ]; then
+            cargo run -p "$gen_pkg" -- --api "$generated_api" \
+                --out-proto-dir "$DMESH_REPO/proto"
+        else
+            cargo run -p "$gen_pkg" -- --check --api "$generated_api" \
+                --out-proto-dir "$DMESH_REPO/proto"
         fi
         for group in portable+android settings nan; do
             python3 "$DMESH_REPO/scripts/dmesh_api.py" "$group" "$generated_api" A

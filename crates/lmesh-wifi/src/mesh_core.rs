@@ -75,7 +75,10 @@ fn discovery_device_name() -> Option<String> {
             return Some(name);
         }
     }
-    let name = std::env::var("HOSTNAME").ok()?;
+    let name = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(crate::infra_credentials::system_hostname)?;
     let compact = name
         .chars()
         .filter(|character| character.is_ascii_graphic())
@@ -465,9 +468,12 @@ pub enum MuxEndpoint {
     Uds(std::path::PathBuf),
 }
 
+/// Default TCP port used when parsing outbound `mux://HOST` / `tcp://HOST` client URIs.
+const DEFAULT_MUX_TCP_PORT: u16 = 5229;
+
 /// Parse an explicit `quic-mux` destination (`mux://HOST[:PORT]`, `tcp://HOST[:PORT]`,
 /// `mux:///path/to/sock`, `unix:///path/to/sock`, or `uds:///path/to/sock`).
-/// TCP endpoints without an explicit port default to `LMESH_DEFAULTS.mux_tcp_port` (`5229`).
+/// TCP endpoints without an explicit port default to `5229`.
 pub fn parse_mux_destination(value: &str) -> Result<Option<MuxEndpoint>> {
     let trimmed = value.trim();
     if let Some(path) = trimmed
@@ -487,8 +493,7 @@ pub fn parse_mux_destination(value: &str) -> Result<Option<MuxEndpoint>> {
     if scheme == "mux" && (target.starts_with('/') || target.starts_with("./")) {
         return Ok(Some(MuxEndpoint::Uds(std::path::PathBuf::from(target))));
     }
-    let default_port = crate::mesh_runtime::LMESH_DEFAULTS.mux_tcp_port;
-    let addr = quic_link::parse_udp_peer(target, default_port)
+    let addr = quic_link::parse_udp_peer(target, DEFAULT_MUX_TCP_PORT)
         .with_context(|| format!("invalid mux TCP endpoint {trimmed:?}"))?;
     Ok(Some(MuxEndpoint::Tcp(require_live_udp6_scope(addr)?)))
 }
@@ -529,6 +534,7 @@ pub fn nan_object_dry_run(_image_size: usize, _mtu: usize) -> serde_json::Value 
 struct LinuxFacts {
     network: std::sync::Mutex<Option<String>>,
     udp_port: std::sync::atomic::AtomicU16,
+    fallback_link_local_v6: std::sync::Mutex<Option<[u8; 16]>>,
 }
 
 impl dmesh_discovery::LocalFacts for LinuxFacts {
@@ -543,7 +549,12 @@ impl dmesh_discovery::LocalFacts for LinuxFacts {
         let network = self.network.lock().ok().and_then(|network| network.clone());
         if let Some(network) = network
             && port != 0
-            && let Some(address) = local_network_link_local_v6(&network)
+            && let Some(address) = local_network_link_local_v6(&network).or_else(|| {
+                self.fallback_link_local_v6
+                    .lock()
+                    .ok()
+                    .and_then(|slot| *slot)
+            })
         {
             announce.set_udp_port(port);
             announce.set_udp_link_local_v6(address);
@@ -592,6 +603,7 @@ impl LocalDiscovery {
         let facts = Arc::new(LinuxFacts {
             network: std::sync::Mutex::new(None),
             udp_port: std::sync::atomic::AtomicU16::new(0),
+            fallback_link_local_v6: std::sync::Mutex::new(None),
         });
         let engine = Arc::new(dmesh_discovery::Engine::new(identity.clone(), facts.clone()));
         let public_key_b64 = base64_url_encode(identity.public_key());
@@ -613,6 +625,14 @@ impl LocalDiscovery {
             *label = Some(network.into());
         }
         self.facts.udp_port.store(port, Ordering::Relaxed);
+    }
+
+    /// Register a fallback IPv6 link-local address for signed announces when
+    /// `LMESH_UDP6_NETWORKS` does not resolve one explicitly.
+    pub fn set_fallback_link_local_v6(&self, address: Option<Ipv6Addr>) {
+        if let Ok(mut slot) = self.facts.fallback_link_local_v6.lock() {
+            *slot = address.map(|ip| ip.octets());
+        }
     }
 
     /// Install the local semantic sink for common tagged-CBOR announces: a
@@ -3014,13 +3034,25 @@ mod tests {
         server_task.await.unwrap();
 
         // 2. `LmeshService::forward_tagged_record_with_timeout` and `probe_exchange` over `mux://` TCP listener.
-        let listener = crate::mesh_runtime::bind_mux_tcp_listener("127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let tcp_task = tokio::spawn(crate::mesh_runtime::serve_mux_tcp_listener(
-            listener, handler,
-        ));
+        let tcp_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let _ = stream.set_nodelay(true);
+                let h = handler.clone();
+                tokio::spawn(async move {
+                    crate::mesh_runtime::serve_mux_stream_connection(
+                        stream,
+                        h,
+                        quic_mux::TokioMuxConfig::default(),
+                    )
+                    .await;
+                });
+            }
+        });
 
         let discovery = Arc::new(LocalDiscovery::new(None).await.unwrap());
         let service = LmeshService::new(discovery);

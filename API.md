@@ -1144,6 +1144,210 @@ dmesh-cli OBSERVER nan.pair_wakeup --to=aa:bb:cc:dd:ee:ff
 
 <!-- dmesh-api:end -->
 
+<!-- dmesh-api:net -->
+
+# `net` API (225)
+
+Host network management, BSSID signal checks, roaming, IPv6 link-local stability,
+static IPv4/IPv6 addressing, and Wi-Fi power-save control on `lmesh`.
+
+## 1. `status` — Return active host interface, association, IP, power-save, and roaming state
+
+**Platforms:** L
+
+**Tier:** core
+
+**UI:** default
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name; defaults to the primary owned WLAN. |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Owned interface name. |
+| 2 | `state` | `string` | Current link/transport mode (`sta`, `fallback_ap`, `nan_open_ap`, `nan_wpa2_ap`, `off`, `waiting`). |
+| 3 | `ssid` | `string` | Associated or fallback AP SSID. |
+| 4 | `bssid` | `string` | Associated AP BSSID (`aa:bb:cc:dd:ee:ff`). |
+| 5 | `freq_mhz` | `u32` | Current operating frequency in MHz. |
+| 6 | `channel` | `u8` | Current operating Wi-Fi channel. |
+| 7 | `rssi_dbm` | `i32` | Current STA signal strength in dBm from `SIGNAL_POLL`. |
+| 8 | `power_save` | `bool` | Current 802.11 power-save state (`false` means off). |
+| 9 | `link_local_v6` | `string` | Active stable IPv6 link-local address. |
+| 10 | `ipv4` | `string` | Configured static or active IPv4 CIDR (`a.b.c.d/prefix`). |
+| 11 | `gateway_v4` | `string` | Configured IPv4 default gateway. |
+| 12 | `hostname` | `string` | System hostname used for auto-matched static IPv4. |
+| 13 | `host_index` | `u16` | Numeric suffix parsed from `host<N>`, when present. |
+| 14 | `fallback_active` | `bool` | True when STA fallback to DMesh quasi-open AP and ESP-NOW is active. |
+| 15 | `roam_enabled` | `bool` | True when periodic BSSID signal monitoring and roaming is enabled. |
+| 16 | `last_roam_reason` | `string` | Reason recorded by the last BSSID roam check or switch. |
+| 17 | `ap_iface` | `string` | Concurrent P2P GO or OpenAP interface name, when active. |
+
+## 2. `bssid_check` — Scan visible BSSIDs for the target SSID and optionally switch to a stronger BSSID
+
+**Platforms:** L
+
+**Tier:** core
+
+**UI:** default
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name. |
+| 2 | `ssid` | `string` | Target SSID to filter scan candidates; defaults to the active STA SSID. |
+| 3 | `fresh` | `bool` | Trigger a fresh scan before evaluating BSSIDs (default true). |
+| 4 | `apply` | `bool` | Execute a BSSID switch immediately when `should_switch` is true. |
+| 5 | `force` | `bool` | Bypass signal hysteresis and cooldown gates when evaluating a stronger BSSID. |
+| 6 | `min_delta_dbm` | `u8` | Optional override for minimum dBm gain before recommending a roam. |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `ssid` | `string` | Evaluated SSID. |
+| 2 | `current_bssid` | `string` | Currently associated BSSID, if any. |
+| 3 | `current_rssi_dbm` | `i32` | Current BSSID signal strength in dBm. |
+| 4 | `best_bssid` | `string` | Strongest observed BSSID matching `ssid`. |
+| 5 | `best_rssi_dbm` | `i32` | Strongest observed BSSID signal strength in dBm. |
+| 6 | `best_freq_mhz` | `u32` | Strongest observed BSSID frequency in MHz. |
+| 7 | `candidate_count` | `u32` | Number of deduplicated BSSIDs observed for `ssid`. |
+| 8 | `should_switch` | `bool` | True when switching to `best_bssid` satisfies policy or `force`. |
+| 9 | `switched` | `bool` | True when `apply=true` switched the STA to `best_bssid`. |
+| 10 | `reason` | `string` | Evaluation outcome (`already_best`, `switched`, `roam_recommended`, `below_threshold`, `cooldown`, `no_candidates`, `pinned`). |
+| 11 | `candidates` | `BssidCandidate[]` | Deduplicated BSSID scan rows sorted strongest first. |
+
+`BssidCandidate` fields:
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `bssid` | `string` | Candidate AP BSSID (`aa:bb:cc:dd:ee:ff`). |
+| 2 | `ssid` | `string` | Candidate SSID. |
+| 3 | `freq_mhz` | `u32` | Candidate frequency in MHz. |
+| 4 | `channel` | `u8` | Candidate Wi-Fi channel. |
+| 5 | `rssi_dbm` | `i8` | Candidate signal level in dBm. |
+| 6 | `seen_ms_ago` | `u32` | Age of scan result in milliseconds. |
+| 7 | `current` | `bool` | True if this is the currently associated BSSID. |
+
+## 3. `bssid_switch` — Steer the STA to an explicit BSSID
+
+**Platforms:** L
+
+**Tier:** core
+
+**UI:** default
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name. |
+| 2 | `bssid` | `string` | Target BSSID (`aa:bb:cc:dd:ee:ff`); optional when `clear_pin=true`. |
+| 3 | `ssid` | `string` | Optional SSID if switching profiles or reconnecting. |
+| 4 | `pin` | `bool` | Pin this BSSID in wpa_supplicant and pause automatic BSSID roaming. |
+| 5 | `clear_pin` | `bool` | Clear any prior BSSID pin and re-enable automatic roaming. |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `ok` | `bool` | True when the switch or pin update succeeded. |
+| 2 | `previous_bssid` | `string` | BSSID before the switch. |
+| 3 | `bssid` | `string` | Active BSSID after the switch. |
+| 4 | `freq_mhz` | `u32` | Active frequency in MHz after the switch. |
+| 5 | `channel` | `u8` | Active channel after the switch. |
+| 6 | `rssi_dbm` | `i32` | Signal strength in dBm after the switch. |
+| 7 | `power_save` | `bool` | Power-save state re-verified after the switch. |
+
+## 4. `reconcile` — Re-run network reconciliation (STA selection, quasi-open AP fallback, IP, power-save)
+
+**Platforms:** L
+
+**Tier:** core
+
+**UI:** default
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name. |
+| 2 | `allow_fallback` | `bool` | Fall back to DMesh quasi-open AP + ESP-NOW when no configured SSID is visible (default true). |
+| 3 | `prefer_ssid` | `string` | Optional configured SSID to prefer on this reconciliation pass. |
+| 4 | `clear_override` | `bool` | Clear any prior `transport.set` manual override so automatic reconciliation resumes. |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `state` | `string` | Resulting transport mode (`sta`, `fallback_ap`, `nan_open_ap`, `nan_wpa2_ap`). |
+| 2 | `ssid` | `string` | Resulting SSID. |
+| 3 | `bssid` | `string` | Associated BSSID when in STA mode. |
+| 4 | `channel` | `u8` | Operating Wi-Fi channel. |
+| 5 | `link_local_v6` | `string` | Active stable IPv6 link-local address. |
+| 6 | `ipv4` | `string` | Active static IPv4 CIDR, if configured. |
+| 7 | `fallback_active` | `bool` | True when DMesh quasi-open AP + ESP-NOW fallback is active. |
+
+## 5. `power_save` — Set or clear 802.11 power-save mode on the owned interface
+
+**Platforms:** L
+
+**Tier:** internal
+
+**UI:** advanced
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name. |
+| 2 | `enabled` | `bool` | Desired power-save state (`false` disables power saving). |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Target interface name. |
+| 2 | `enabled` | `bool` | Resulting kernel power-save state. |
+
+## 6. `configure_ip` — Configure stable IPv6 link-local, static IPv4/IPv6, gateway, or optional DHCP
+
+**Platforms:** L
+
+**Tier:** internal
+
+**UI:** advanced
+
+### Request
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Optional owned interface name. |
+| 2 | `link_local_v6` | `string` | Explicit link-local IPv6 (`fe80::...`) or scheme (`eui64`, `device_id`, `host_index`). |
+| 3 | `ipv4` | `string` | Static IPv4 address or CIDR (`a.b.c.d/prefix`). |
+| 4 | `auto_ipv4` | `bool` | Derive static IPv4 from system hostname (`host<N>`). |
+| 5 | `gateway_v4` | `string` | IPv4 default gateway address. |
+| 6 | `ipv6` | `string` | Static global or ULA IPv6 address or CIDR. |
+| 7 | `gateway_v6` | `string` | IPv6 default gateway address. |
+| 8 | `dhcp` | `bool` | Optionally run non-blocking DHCP client (`udhcpc`); failures never block IPv6 LL. |
+
+### Response
+
+| Tag | Field | Type | Description |
+|---:|---|---|---|
+| 1 | `iface` | `string` | Target interface name. |
+| 2 | `link_local_v6` | `string` | Active stable IPv6 link-local address. |
+| 3 | `ipv4` | `string` | Active static IPv4 CIDR, if configured. |
+| 4 | `gateway_v4` | `string` | Configured IPv4 gateway, if any. |
+| 5 | `dhcp_started` | `bool` | True if an optional DHCP client pass was launched. |
+
+<!-- dmesh-api:end -->
+
 <!-- Linux-only methods (`lmesh.*`, `link.steer`, `object.nan.dry_run`, `wifi.interface.*`,
 `wifi.ap.*`, `wifi.sta.*`) are implemented only by the experimental `lmesh-wifi`
 crate and are documented in [`crates/lmesh-wifi/API.md`](crates/lmesh-wifi/API.md). -->

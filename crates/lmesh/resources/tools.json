@@ -3070,6 +3070,567 @@
       "x-tier": "core"
     },
     {
+      "description": "Return active host interface, association, IP, power-save, and roaming state",
+      "inputSchema": {
+        "properties": {
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.status",
+      "outputSchema": {
+        "properties": {
+          "ap_iface": {
+            "type": "string",
+            "x-protobuf-index": 17,
+            "x-protobuf-type": "string"
+          },
+          "bssid": {
+            "type": "string",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "u8"
+          },
+          "fallback_active": {
+            "type": "boolean",
+            "x-protobuf-index": 14,
+            "x-protobuf-type": "bool"
+          },
+          "freq_mhz": {
+            "type": "integer",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "u32"
+          },
+          "gateway_v4": {
+            "type": "string",
+            "x-protobuf-index": 11,
+            "x-protobuf-type": "string"
+          },
+          "host_index": {
+            "type": "integer",
+            "x-protobuf-index": 13,
+            "x-protobuf-type": "u16"
+          },
+          "hostname": {
+            "type": "string",
+            "x-protobuf-index": 12,
+            "x-protobuf-type": "string"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "ipv4": {
+            "type": "string",
+            "x-protobuf-index": 10,
+            "x-protobuf-type": "string"
+          },
+          "last_roam_reason": {
+            "type": "string",
+            "x-protobuf-index": 16,
+            "x-protobuf-type": "string"
+          },
+          "link_local_v6": {
+            "type": "string",
+            "x-protobuf-index": 9,
+            "x-protobuf-type": "string"
+          },
+          "power_save": {
+            "type": "boolean",
+            "x-protobuf-index": 8,
+            "x-protobuf-type": "bool"
+          },
+          "roam_enabled": {
+            "type": "boolean",
+            "x-protobuf-index": 15,
+            "x-protobuf-type": "bool"
+          },
+          "rssi_dbm": {
+            "type": "integer",
+            "x-protobuf-index": 7,
+            "x-protobuf-type": "i32"
+          },
+          "ssid": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          },
+          "state": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 1,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "core",
+      "x-ui-visibility": "default"
+    },
+    {
+      "description": "Scan visible BSSIDs for the target SSID and optionally switch to a stronger BSSID",
+      "inputSchema": {
+        "properties": {
+          "apply": {
+            "type": "boolean",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "bool"
+          },
+          "force": {
+            "type": "boolean",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "bool"
+          },
+          "fresh": {
+            "type": "boolean",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "bool"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "min_delta_dbm": {
+            "type": "integer",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "u8"
+          },
+          "ssid": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.bssid_check",
+      "outputSchema": {
+        "properties": {
+          "best_bssid": {
+            "type": "string",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "string"
+          },
+          "best_freq_mhz": {
+            "type": "integer",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "u32"
+          },
+          "best_rssi_dbm": {
+            "type": "integer",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "i32"
+          },
+          "candidate_count": {
+            "type": "integer",
+            "x-protobuf-index": 7,
+            "x-protobuf-type": "u32"
+          },
+          "candidates": {
+            "type": "array",
+            "x-protobuf-index": 11,
+            "x-protobuf-type": "BssidCandidate[]"
+          },
+          "current_bssid": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          },
+          "current_rssi_dbm": {
+            "type": "integer",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "i32"
+          },
+          "reason": {
+            "type": "string",
+            "x-protobuf-index": 10,
+            "x-protobuf-type": "string"
+          },
+          "should_switch": {
+            "type": "boolean",
+            "x-protobuf-index": 8,
+            "x-protobuf-type": "bool"
+          },
+          "ssid": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "switched": {
+            "type": "boolean",
+            "x-protobuf-index": 9,
+            "x-protobuf-type": "bool"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 2,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "core",
+      "x-ui-visibility": "default"
+    },
+    {
+      "description": "Steer the STA to an explicit BSSID",
+      "inputSchema": {
+        "properties": {
+          "bssid": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          },
+          "clear_pin": {
+            "type": "boolean",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "bool"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "pin": {
+            "type": "boolean",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "bool"
+          },
+          "ssid": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.bssid_switch",
+      "outputSchema": {
+        "properties": {
+          "bssid": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "u8"
+          },
+          "freq_mhz": {
+            "type": "integer",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "u32"
+          },
+          "ok": {
+            "type": "boolean",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "bool"
+          },
+          "power_save": {
+            "type": "boolean",
+            "x-protobuf-index": 7,
+            "x-protobuf-type": "bool"
+          },
+          "previous_bssid": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          },
+          "rssi_dbm": {
+            "type": "integer",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "i32"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 3,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "core",
+      "x-ui-visibility": "default"
+    },
+    {
+      "description": "Re-run network reconciliation (STA selection, quasi-open AP fallback, IP, power-save)",
+      "inputSchema": {
+        "properties": {
+          "allow_fallback": {
+            "type": "boolean",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "bool"
+          },
+          "clear_override": {
+            "type": "boolean",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "bool"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "prefer_ssid": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.reconcile",
+      "outputSchema": {
+        "properties": {
+          "bssid": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "u8"
+          },
+          "fallback_active": {
+            "type": "boolean",
+            "x-protobuf-index": 7,
+            "x-protobuf-type": "bool"
+          },
+          "ipv4": {
+            "type": "string",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "string"
+          },
+          "link_local_v6": {
+            "type": "string",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "string"
+          },
+          "ssid": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          },
+          "state": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 4,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "core",
+      "x-ui-visibility": "default"
+    },
+    {
+      "description": "Set or clear 802.11 power-save mode on the owned interface",
+      "inputSchema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "bool"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.power_save",
+      "outputSchema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "bool"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 5,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "internal",
+      "x-ui-visibility": "advanced"
+    },
+    {
+      "description": "Configure stable IPv6 link-local, static IPv4/IPv6, gateway, or optional DHCP",
+      "inputSchema": {
+        "properties": {
+          "auto_ipv4": {
+            "type": "boolean",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "bool"
+          },
+          "dhcp": {
+            "type": "boolean",
+            "x-protobuf-index": 8,
+            "x-protobuf-type": "bool"
+          },
+          "gateway_v4": {
+            "type": "string",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "string"
+          },
+          "gateway_v6": {
+            "type": "string",
+            "x-protobuf-index": 7,
+            "x-protobuf-type": "string"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "ipv4": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          },
+          "ipv6": {
+            "type": "string",
+            "x-protobuf-index": 6,
+            "x-protobuf-type": "string"
+          },
+          "link_local_v6": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "net.configure_ip",
+      "outputSchema": {
+        "properties": {
+          "dhcp_started": {
+            "type": "boolean",
+            "x-protobuf-index": 5,
+            "x-protobuf-type": "bool"
+          },
+          "gateway_v4": {
+            "type": "string",
+            "x-protobuf-index": 4,
+            "x-protobuf-type": "string"
+          },
+          "iface": {
+            "type": "string",
+            "x-protobuf-index": 1,
+            "x-protobuf-type": "string"
+          },
+          "ipv4": {
+            "type": "string",
+            "x-protobuf-index": 3,
+            "x-protobuf-type": "string"
+          },
+          "link_local_v6": {
+            "type": "string",
+            "x-protobuf-index": 2,
+            "x-protobuf-type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "x-component-index": 225,
+      "x-method-index": 6,
+      "x-standard-errors": [
+        "unauthenticated",
+        "permission_denied",
+        "timeout",
+        "remote_exception",
+        "invalid_argument",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "internal"
+      ],
+      "x-tier": "internal",
+      "x-ui-visibility": "advanced"
+    },
+    {
       "description": "Send a payload through the selected mesh radio",
       "inputSchema": {
         "properties": {

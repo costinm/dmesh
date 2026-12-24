@@ -32,8 +32,9 @@ pub mod settings;
 
 pub use infra_credentials::{
     INFRA_STA_CREDENTIALS_PATH, InfrastructureCredentials, InfrastructureProfile,
-    InfrastructureSecurity, load_default_infrastructure_credentials,
-    load_infrastructure_credentials,
+    InfrastructureSecurity, NetworkPolicy, auto_ipv4_for_hostname, host_index_from_hostname,
+    load_default_infrastructure_credentials, load_infrastructure_credentials, load_network_config,
+    parse_wpa_supplicant_conf, resolve_credentials_paths, system_hostname,
 };
 pub use radio::{RadioService, station_links};
 

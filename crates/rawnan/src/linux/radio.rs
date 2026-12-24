@@ -490,6 +490,17 @@ impl Radio {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
+    /// Remove just the monitor, preserving a live station association.
+    pub fn stop_monitor_only(&self) -> Result<()> {
+        self.stop();
+        let monitor = &self.core.config.monitor;
+        let mut ops = SysOps::default();
+        if ops.state(monitor)?.is_some() {
+            ops.delete(monitor)?;
+        }
+        Ok(())
+    }
+
     /// Stop the capture threads, delete the monitor VIF if present, release any open AP
     /// on the base interface, and leave the base interface in station (`Managed`) mode.
     pub fn stop_and_release(&self) -> Result<()> {

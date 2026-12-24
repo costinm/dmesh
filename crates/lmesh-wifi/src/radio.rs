@@ -41,7 +41,7 @@ const DMESH_P2P_SSID: &str = "DIRECT-dmesh";
 const DMESH_P2P_PASSPHRASE: &str = "untrusted-open-mode";
 const DMESH_P2P_FREQUENCY_MHZ: u32 = 2437;
 const DEFAULT_RAW_WIFI_LISTEN_SECS: u64 = 60;
-const DEFAULT_LMESH_CONFIG_FILE: &str = "/home/system/etc/lmesh/lmesh.toml";
+const DEFAULT_LMESH_CONFIG_FILE: &str = "/home/admin/etc/lmesh/lmesh.toml";
 // Raw monitor traffic is high volume (especially with an APSTA ESP peer), so
 // a short global ring could evict the semantic NAN event before a diagnostic
 // client reads it. Keep enough history for one discovery/benchmark interval.
@@ -557,6 +557,7 @@ impl DiscoveredDeviceRegistry {
         }
     }
 
+    #[cfg(test)]
     fn observe_announce(
         &mut self,
         source: &str,
@@ -2926,6 +2927,17 @@ impl RadioService {
             }
         };
         let association = match security {
+            crate::infra_credentials::InfrastructureSecurity::Open => supplicant.connect_profile(
+                &lmesh_wpa::WpaNetworkProfile {
+                    ssid: ssid.as_bytes().to_vec(),
+                    security: lmesh_wpa::WpaSecurity::Open,
+                    psk: None,
+                    bssid: None,
+                    priority: None,
+                    bgscan: None,
+                },
+                Duration::from_secs(20),
+            ).map(|_| ()),
             crate::infra_credentials::InfrastructureSecurity::Wpa2Psk => {
                 supplicant.connect_wpa2(ssid.as_bytes(), &passphrase, Duration::from_secs(20))
             }

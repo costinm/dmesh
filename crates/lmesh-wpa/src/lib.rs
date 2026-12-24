@@ -29,6 +29,160 @@ pub enum P2pRole {
     Client,
 }
 
+/// Parsed output of `wpa_cli status`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WpaStaStatus {
+    pub wpa_state: String,
+    pub bssid: Option<[u8; 6]>,
+    pub ssid: Option<String>,
+    pub freq_mhz: Option<u32>,
+    pub network_id: Option<u32>,
+    pub key_mgmt: Option<String>,
+}
+
+/// Parsed output of `wpa_cli signal_poll`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WpaSignalPoll {
+    pub rssi_dbm: Option<i32>,
+    pub linkspeed_mbps: Option<i32>,
+    pub noise_dbm: Option<i32>,
+    pub frequency_mhz: Option<u32>,
+}
+
+/// One row from `wpa_cli scan_results`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WpaScanEntry {
+    pub bssid: [u8; 6],
+    pub frequency_mhz: u32,
+    pub signal_dbm: i8,
+    pub flags: String,
+    pub ssid: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WpaSecurity {
+    Open,
+    Wpa2Psk,
+    Wpa3Sae,
+}
+
+/// WPA pre-shared key. Deliberately does not implement `Debug` to prevent
+/// accidental secret exposure in logs.
+#[derive(Clone, Eq, PartialEq)]
+pub enum WpaPsk {
+    Passphrase(String),
+    RawHex(String),
+}
+
+/// Full network profile for `WpaSupplicant::connect_profile`.
+#[derive(Clone)]
+pub struct WpaNetworkProfile {
+    pub ssid: Vec<u8>,
+    pub security: WpaSecurity,
+    pub psk: Option<WpaPsk>,
+    pub bssid: Option<[u8; 6]>,
+    pub priority: Option<i32>,
+    pub bgscan: Option<String>,
+}
+
+pub fn format_mac(mac: [u8; 6]) -> String {
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+pub fn parse_mac(value: &str) -> Option<[u8; 6]> {
+    let mut parts = value.trim().split(':');
+    let mut out = [0_u8; 6];
+    for slot in &mut out {
+        *slot = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+pub fn is_valid_raw_hex_psk(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_wpa_status(text: &str) -> WpaStaStatus {
+    let mut status = WpaStaStatus::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "wpa_state" => status.wpa_state = value.trim().to_owned(),
+            "bssid" => status.bssid = parse_mac(value),
+            "ssid" => status.ssid = Some(value.to_owned()),
+            "freq" => status.freq_mhz = value.trim().parse::<u32>().ok().filter(|f| *f > 0),
+            "id" => status.network_id = value.trim().parse::<u32>().ok(),
+            "key_mgmt" => status.key_mgmt = Some(value.trim().to_owned()),
+            _ => {}
+        }
+    }
+    status
+}
+
+pub fn parse_signal_poll(text: &str) -> WpaSignalPoll {
+    let mut poll = WpaSignalPoll::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "RSSI" => poll.rssi_dbm = value.parse::<i32>().ok(),
+            "LINKSPEED" => poll.linkspeed_mbps = value.parse::<i32>().ok(),
+            "NOISE" => poll.noise_dbm = value.parse::<i32>().ok(),
+            "FREQUENCY" => poll.frequency_mhz = value.parse::<u32>().ok().filter(|f| *f > 0),
+            _ => {}
+        }
+    }
+    poll
+}
+
+pub fn parse_scan_results(text: &str) -> Vec<WpaScanEntry> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() || trimmed.starts_with("bssid ") || trimmed.starts_with("bssid\t") {
+            continue;
+        }
+        let mut cols = trimmed.splitn(5, '\t');
+        let Some(bssid_str) = cols.next() else {
+            continue;
+        };
+        let Some(freq_str) = cols.next() else {
+            continue;
+        };
+        let Some(sig_str) = cols.next() else {
+            continue;
+        };
+        let Some(flags_str) = cols.next() else {
+            continue;
+        };
+        let ssid_str = cols.next().unwrap_or("");
+        let Some(bssid) = parse_mac(bssid_str) else {
+            continue;
+        };
+        let Ok(frequency_mhz) = freq_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let Ok(sig_i32) = sig_str.trim().parse::<i32>() else {
+            continue;
+        };
+        out.push(WpaScanEntry {
+            bssid,
+            frequency_mhz,
+            signal_dbm: sig_i32.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
+            flags: flags_str.to_owned(),
+            ssid: ssid_str.to_owned(),
+        });
+    }
+    out
+}
+
 /// Attached, service-owned WPA event socket. It must be separate from the
 /// command socket because control replies and asynchronous P2P events can
 /// otherwise race each other.
@@ -208,36 +362,133 @@ impl WpaSupplicant {
     }
 
     pub fn connect_wpa2(&self, ssid: &[u8], passphrase: &str, timeout: Duration) -> Result<()> {
-        if ssid.is_empty()
-            || ssid.len() > 32
-            || !(8..=63).contains(&passphrase.len())
-            || passphrase.contains('\0')
+        let profile = WpaNetworkProfile {
+            ssid: ssid.to_vec(),
+            security: WpaSecurity::Wpa2Psk,
+            psk: Some(WpaPsk::Passphrase(passphrase.to_owned())),
+            bssid: None,
+            priority: None,
+            bgscan: None,
+        };
+        self.connect_profile(&profile, timeout).map(|_| ())
+    }
+
+    /// Connect to a WPA3-Personal SAE network.  SAE is deliberately separate
+    /// from WPA2-PSK: PMF is required and callers get an explicit command
+    /// failure instead of a security downgrade.
+    pub fn connect_wpa3_sae(&self, ssid: &[u8], passphrase: &str, timeout: Duration) -> Result<()> {
+        let profile = WpaNetworkProfile {
+            ssid: ssid.to_vec(),
+            security: WpaSecurity::Wpa3Sae,
+            psk: Some(WpaPsk::Passphrase(passphrase.to_owned())),
+            bssid: None,
+            priority: None,
+            bgscan: None,
+        };
+        self.connect_profile(&profile, timeout).map(|_| ())
+    }
+
+    /// Configure a station network profile (`Open`, `Wpa2Psk`, or `Wpa3Sae`)
+    /// with optional passphrase or 64-hex raw PSK, BSSID hint, priority, and
+    /// `bgscan`, select it, and wait until `wpa_state=COMPLETED`.
+    pub fn connect_profile(&self, profile: &WpaNetworkProfile, timeout: Duration) -> Result<u32> {
+        if profile.ssid.is_empty() || profile.ssid.len() > 32 {
+            bail!("invalid WPA SSID length");
+        }
+        if let Some(bgscan) = &profile.bgscan
+            && bgscan.contains(['\0', '\r', '\n'])
         {
-            bail!("invalid WPA profile");
+            bail!("invalid bgscan value");
+        }
+        match (profile.security, &profile.psk) {
+            (WpaSecurity::Open, Some(_)) => bail!("open network profile must not carry a PSK"),
+            (WpaSecurity::Open, None) => {}
+            (WpaSecurity::Wpa2Psk | WpaSecurity::Wpa3Sae, None) => {
+                bail!("secured WPA profile requires a PSK or passphrase")
+            }
+            (_, Some(WpaPsk::Passphrase(passphrase))) => {
+                if !(8..=63).contains(&passphrase.len()) || passphrase.contains('\0') {
+                    bail!("invalid WPA passphrase length");
+                }
+            }
+            (WpaSecurity::Wpa3Sae, Some(WpaPsk::RawHex(_))) => bail!("SAE requires a passphrase"),
+            (_, Some(WpaPsk::RawHex(raw_hex))) => {
+                if !is_valid_raw_hex_psk(raw_hex) {
+                    bail!("invalid 64-hex raw WPA PSK");
+                }
+            }
         }
         let network = self
             .command_ok("ADD_NETWORK", timeout)
-            .context("WPA2 ADD_NETWORK")?;
-        let id = network.parse::<u32>().context("parse WPA2 network id")?;
-        self.command_ok(&format!("SET_NETWORK {id} ssid {}", hex(ssid)), timeout)
-            .context("WPA2 SET_NETWORK ssid")?;
-        self.command_ok(&format!("SET_NETWORK {id} key_mgmt WPA-PSK"), timeout)
-            .context("WPA2 SET_NETWORK key_mgmt")?;
+            .context("WPA ADD_NETWORK")?;
+        let id = network.parse::<u32>().context("parse WPA network id")?;
         self.command_ok(
-            &format!("SET_NETWORK {id} psk \"{}\"", escape_wpa(passphrase)),
+            &format!("SET_NETWORK {id} ssid {}", hex(&profile.ssid)),
             timeout,
         )
-        .context("WPA2 SET_NETWORK credential")?;
+        .context("WPA SET_NETWORK ssid")?;
+        match profile.security {
+            WpaSecurity::Open => {
+                self.command_ok(&format!("SET_NETWORK {id} key_mgmt NONE"), timeout)
+                    .context("WPA SET_NETWORK key_mgmt NONE")?;
+            }
+            WpaSecurity::Wpa2Psk => {
+                self.command_ok(&format!("SET_NETWORK {id} key_mgmt WPA-PSK"), timeout)
+                    .context("WPA2 SET_NETWORK key_mgmt")?;
+            }
+            WpaSecurity::Wpa3Sae => {
+                self.command_ok(&format!("SET_NETWORK {id} key_mgmt SAE"), timeout)
+                    .context("WPA3 SET_NETWORK key_mgmt")?;
+                self.command_ok(&format!("SET_NETWORK {id} ieee80211w 2"), timeout)
+                    .context("WPA3 SET_NETWORK PMF")?;
+                self.command_ok(&format!("SET_NETWORK {id} sae_pwe 2"), timeout)
+                    .context("WPA3 SET_NETWORK SAE PWE")?;
+            }
+        }
+        match &profile.psk {
+            Some(WpaPsk::Passphrase(passphrase)) => {
+                self.command_ok(
+                    &format!("SET_NETWORK {id} psk \"{}\"", escape_wpa(passphrase)),
+                    timeout,
+                )
+                .context("WPA SET_NETWORK credential")?;
+            }
+            Some(WpaPsk::RawHex(raw_hex)) => {
+                self.command_ok(
+                    &format!("SET_NETWORK {id} psk {}", raw_hex.to_ascii_lowercase()),
+                    timeout,
+                )
+                .context("WPA SET_NETWORK raw PSK")?;
+            }
+            None => {}
+        }
+        if let Some(bssid) = profile.bssid {
+            self.command_ok(
+                &format!("SET_NETWORK {id} bssid {}", format_mac(bssid)),
+                timeout,
+            )
+            .context("WPA SET_NETWORK bssid")?;
+        }
+        if let Some(priority) = profile.priority {
+            self.command_ok(&format!("SET_NETWORK {id} priority {priority}"), timeout)
+                .context("WPA SET_NETWORK priority")?;
+        }
+        if let Some(bgscan) = &profile.bgscan
+            && !bgscan.is_empty()
+        {
+            self.command_ok(
+                &format!("SET_NETWORK {id} bgscan \"{}\"", escape_wpa(bgscan)),
+                timeout,
+            )
+            .context("WPA SET_NETWORK bgscan")?;
+        }
         self.command_ok(&format!("SELECT_NETWORK {id}"), timeout)
-            .context("WPA2 SELECT_NETWORK")?;
+            .context("WPA SELECT_NETWORK")?;
         let deadline = Instant::now() + timeout;
         loop {
-            let status = self
-                .control
-                .command("STATUS", Duration::from_secs(1))
-                .context("WPA2 STATUS")?;
-            if status.lines().any(|line| line == "wpa_state=COMPLETED") {
-                return Ok(());
+            let status = self.status(Duration::from_secs(1)).context("WPA STATUS")?;
+            if status.wpa_state == "COMPLETED" {
+                return Ok(id);
             }
             if Instant::now() >= deadline {
                 bail!("timed out waiting for WPA association");
@@ -246,47 +497,119 @@ impl WpaSupplicant {
         }
     }
 
-    /// Connect to a WPA3-Personal SAE network.  SAE is deliberately separate
-    /// from WPA2-PSK: PMF is required and callers get an explicit command
-    /// failure instead of a security downgrade.
-    pub fn connect_wpa3_sae(&self, ssid: &[u8], passphrase: &str, timeout: Duration) -> Result<()> {
-        if ssid.is_empty()
-            || ssid.len() > 32
-            || !(8..=63).contains(&passphrase.len())
-            || passphrase.contains('\0')
-        {
-            bail!("invalid WPA3 SAE profile");
+    pub fn status(&self, timeout: Duration) -> Result<WpaStaStatus> {
+        let text = self.control.command("STATUS", timeout)?;
+        Ok(parse_wpa_status(&text))
+    }
+
+    pub fn signal_poll(&self, timeout: Duration) -> Result<WpaSignalPoll> {
+        let text = self.command_ok("SIGNAL_POLL", timeout)?;
+        Ok(parse_signal_poll(&text))
+    }
+
+    pub fn scan(&self, timeout: Duration) -> Result<()> {
+        let response = self.control.command("SCAN", timeout)?;
+        if response == "OK" || response == "FAIL-BUSY" {
+            return Ok(());
         }
-        let network = self
-            .command_ok("ADD_NETWORK", timeout)
-            .context("WPA3 ADD_NETWORK")?;
-        let id = network.parse::<u32>().context("parse WPA3 network id")?;
-        self.command_ok(&format!("SET_NETWORK {id} ssid {}", hex(ssid)), timeout)
-            .context("WPA3 SET_NETWORK ssid")?;
-        self.command_ok(&format!("SET_NETWORK {id} key_mgmt SAE"), timeout)
-            .context("WPA3 SET_NETWORK key_mgmt")?;
-        self.command_ok(&format!("SET_NETWORK {id} ieee80211w 2"), timeout)
-            .context("WPA3 SET_NETWORK PMF")?;
-        self.command_ok(&format!("SET_NETWORK {id} sae_pwe 2"), timeout)
-            .context("WPA3 SET_NETWORK SAE PWE")?;
-        self.command_ok(
-            &format!("SET_NETWORK {id} psk \"{}\"", escape_wpa(passphrase)),
-            timeout,
-        )
-        .context("WPA3 SET_NETWORK credential")?;
-        self.command_ok(&format!("SELECT_NETWORK {id}"), timeout)
-            .context("WPA3 SELECT_NETWORK")?;
+        bail!("wpa_supplicant SCAN returned {response:?}");
+    }
+
+    pub fn scan_results(&self, timeout: Duration) -> Result<Vec<WpaScanEntry>> {
+        let text = self.control.command("SCAN_RESULTS", timeout)?;
+        Ok(parse_scan_results(&text))
+    }
+
+    pub fn select_network(&self, network_id: u32, timeout: Duration) -> Result<()> {
+        self.command_ok(&format!("SELECT_NETWORK {network_id}"), timeout)
+            .map(|_| ())
+    }
+
+    pub fn disconnect(&self, timeout: Duration) -> Result<()> {
+        self.command_ok("DISCONNECT", timeout).map(|_| ())
+    }
+
+    pub fn reassociate(&self, timeout: Duration) -> Result<()> {
+        self.command_ok("REASSOCIATE", timeout).map(|_| ())
+    }
+
+    pub fn clear_bssid_pin(&self, network_id: u32, timeout: Duration) -> Result<()> {
+        self.command_ok(&format!("SET_NETWORK {network_id} bssid any"), timeout)
+            .map(|_| ())
+    }
+
+    /// Steer the STA to `bssid`. Tries `ROAM <bssid>` first; if `ROAM` is
+    /// rejected and `network_id` is known, falls back to `SET_NETWORK <id>
+    /// bssid <bssid>` + `REASSOCIATE`, then clears the pin when `!pin`.
+    pub fn roam_bssid(
+        &self,
+        bssid: [u8; 6],
+        network_id: Option<u32>,
+        pin: bool,
+        timeout: Duration,
+    ) -> Result<WpaStaStatus> {
+        self.roam_with_previous_pin(bssid, network_id, pin, None, timeout)
+    }
+
+    /// Restore the previous network constraint if steering fails.
+    pub fn roam_with_previous_pin(
+        &self,
+        bssid: [u8; 6],
+        network_id: Option<u32>,
+        pin: bool,
+        previous: Option<[u8; 6]>,
+        timeout: Duration,
+    ) -> Result<WpaStaStatus> {
+        let mac = format_mac(bssid);
+        if pin && network_id.is_none() {
+            bail!("pinning requires a network id");
+        }
+        let mut changed = None;
+        let result = (|| {
+            let mut set_pin = || -> Result<()> {
+                let id = network_id.context("REASSOCIATE requires a network id")?;
+                changed = Some(id);
+                self.command_ok(&format!("SET_NETWORK {id} bssid {mac}"), timeout)?;
+                Ok(())
+            };
+            if pin {
+                set_pin()?;
+            }
+            if self.command_ok(&format!("ROAM {mac}"), timeout).is_err() {
+                if !pin {
+                    set_pin()?;
+                }
+                self.reassociate(timeout)?;
+            }
+            self.wait_for_bssid(bssid, timeout)
+        })();
+        if (!pin || result.is_err())
+            && let Some(id) = changed
+        {
+            let restore = previous.map(format_mac).unwrap_or_else(|| "any".to_owned());
+            self.command_ok(
+                &format!("SET_NETWORK {id} bssid {restore}"),
+                Duration::from_secs(2),
+            )
+            .context("undo roam BSSID pin")?;
+        }
+        result
+    }
+
+    fn wait_for_bssid(&self, bssid: [u8; 6], timeout: Duration) -> Result<WpaStaStatus> {
         let deadline = Instant::now() + timeout;
         loop {
-            let status = self
-                .control
-                .command("STATUS", Duration::from_secs(1))
-                .context("WPA3 STATUS")?;
-            if status.lines().any(|line| line == "wpa_state=COMPLETED") {
-                return Ok(());
+            if let Ok(status) = self.status(Duration::from_secs(1))
+                && status.wpa_state == "COMPLETED"
+                && status.bssid == Some(bssid)
+            {
+                break Ok(status);
             }
             if Instant::now() >= deadline {
-                bail!("timed out waiting for WPA3 SAE association");
+                break Err(anyhow::anyhow!(
+                    "timed out waiting for roam to BSSID {}",
+                    format_mac(bssid)
+                ));
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -646,6 +969,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_roam_restores_network_constraint() {
+        let dir = std::env::temp_dir();
+        let iface = format!("roam-test-{}", unique_nonce());
+        let path = dir.join(&iface);
+        let socket = UnixDatagram::bind(&path).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let server = thread::spawn(move || {
+            let mut buf = [0; 512];
+            let mut commands = Vec::new();
+            loop {
+                let (len, peer) = socket.recv_from(&mut buf).unwrap();
+                let cmd = std::str::from_utf8(&buf[..len]).unwrap();
+                let reply = if cmd.starts_with("ROAM ") || cmd == "REASSOCIATE" {
+                    "FAIL"
+                } else {
+                    "OK"
+                };
+                socket
+                    .send_to(reply.as_bytes(), peer.as_pathname().unwrap())
+                    .unwrap();
+                if cmd == "TERMINATE" {
+                    return commands;
+                }
+                commands.push(cmd.to_string());
+            }
+        });
+        let sup = WpaSupplicant {
+            child: std::process::Command::new("true").spawn().unwrap(),
+            control: WpaClient::new(path),
+            control_dir: dir,
+            iface,
+            diagnostics: Default::default(),
+        };
+        let timeout = Duration::from_secs(1);
+        assert!(sup.roam_bssid([1; 6], Some(7), true, timeout).is_err());
+        assert!(
+            sup.roam_with_previous_pin([2; 6], Some(7), false, Some([3; 6]), timeout)
+                .is_err()
+        );
+        drop(sup);
+        let commands = server.join().unwrap();
+        assert_eq!(commands[3], "SET_NETWORK 7 bssid any");
+        assert_eq!(commands[7], "SET_NETWORK 7 bssid 03:03:03:03:03:03");
+    }
+
+    #[test]
     fn parses_go_group_event_with_priority_prefix() {
         let group = parse_p2p_group_started(
             "<3>P2P-GROUP-STARTED p2p-wlan1-0 GO ssid=4449524543542d646d657368 freq=2437",
@@ -669,5 +1040,53 @@ mod tests {
         assert!(validate_hex("0", "query").is_err());
         assert!(validate_hex("xz", "query").is_err());
         assert!(validate_hex("aabb", "query").is_ok());
+    }
+
+    #[test]
+    fn parses_wpa_status_fields() {
+        let status = parse_wpa_status(
+            "bssid=60:e3:27:fb:80:47\nfreq=5220\nssid=costin\nid=0\nkey_mgmt=WPA2-PSK\nwpa_state=COMPLETED\n",
+        );
+        assert_eq!(status.wpa_state, "COMPLETED");
+        assert_eq!(status.bssid, Some([0x60, 0xe3, 0x27, 0xfb, 0x80, 0x47]));
+        assert_eq!(status.ssid.as_deref(), Some("costin"));
+        assert_eq!(status.freq_mhz, Some(5220));
+        assert_eq!(status.network_id, Some(0));
+        assert_eq!(status.key_mgmt.as_deref(), Some("WPA2-PSK"));
+    }
+
+    #[test]
+    fn parses_signal_poll_fields() {
+        let poll = parse_signal_poll("RSSI=-56\nLINKSPEED=300\nNOISE=-92\nFREQUENCY=5220\n");
+        assert_eq!(poll.rssi_dbm, Some(-56));
+        assert_eq!(poll.linkspeed_mbps, Some(300));
+        assert_eq!(poll.noise_dbm, Some(-92));
+        assert_eq!(poll.frequency_mhz, Some(5220));
+    }
+
+    #[test]
+    fn parses_scan_results_including_spaces_and_empty_ssid() {
+        let text = "\
+bssid / frequency / signal level / flags / ssid
+60:e3:27:fb:80:47\t5220\t-56\t[WPA2-PSK-CCMP][ESS]\tcostin
+50:d4:f7:fe:75:59\t5220\t-77\t[WPA2-PSK-CCMP][ESS]\tmy mesh ssid
+aa:bb:cc:dd:ee:ff\t2437\t-81\t[ESS]\t
+bad_line_ignored
+";
+        let entries = parse_scan_results(text);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].bssid, [0x60, 0xe3, 0x27, 0xfb, 0x80, 0x47]);
+        assert_eq!(entries[0].frequency_mhz, 5220);
+        assert_eq!(entries[0].signal_dbm, -56);
+        assert_eq!(entries[0].ssid, "costin");
+        assert_eq!(entries[1].ssid, "my mesh ssid");
+        assert_eq!(entries[2].ssid, "");
+    }
+
+    #[test]
+    fn validates_raw_hex_psk() {
+        assert!(is_valid_raw_hex_psk(&"a1".repeat(32)));
+        assert!(!is_valid_raw_hex_psk(&"a1".repeat(31)));
+        assert!(!is_valid_raw_hex_psk(&"z1".repeat(32)));
     }
 }

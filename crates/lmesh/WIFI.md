@@ -10,12 +10,14 @@ are in [the radio README](../lmesh-wifi/README.md).
 
 - **Control: Unix domain socket** `/run/mesh/lmesh/mesh.sock.fval`. Local
   interaction (the `mesh lmesh <method>` client, `dmesh-cli`, tests) uses this
-  socket. It is mode 0660 owned by the service user.
+  socket. It is mode 0666 and enforces `SO_PEERCRED` + `auth.toml` (`LMESH_AUTH_FILE`
+  or `$HOME/etc/auth.toml`).
 - **Multiplexed streams: Unix domain socket** `/run/mesh/lmesh/mesh.mux.sock`
-  (`LMESH_MUX_UDS`) and **TCP 5229** (`LMESH_MUX_TCP`). Serves `quic-mux`
-  handler streams from the same registry (local permissions on UDS, network
-  permissions on TCP).
-- **UDP 3339**: the DMesh QUIC-lite port shared with ESP32 and Android.
+  (`LMESH_MUX_UDS`). Serves `quic-mux` handler streams from the same registry
+  with `SO_PEERCRED` + `auth.toml` authorization.
+- **UDP 3339**: the DMesh QUIC-lite port shared with ESP32 and Android (assigned
+  caller `anon` until `quic-link` peer auth is in place; mutating methods require
+  an authenticated caller).
 - **HTTP: not served by lmesh.** HTTP, auth and certificates belong to
   ssh-mesh. The intended design is an ssh-mesh HTTP forwarder configured to
   forward to the lmesh UDS; it is not configured yet (planned, low priority,
@@ -37,8 +39,63 @@ enabled. There are no wifi-specific scan, P2P or arbitrary-AP methods.
   the common, transport-independent `discovery.*` methods.
 
 Some of this is the target rather than the current state; the gaps are listed
-in the note above. The supervised service template is
-[lmesh.toml](mesh-init/lmesh.toml). Select the host interface there.
+in the note above. The supervised service templates are
+[lmesh.toml](mesh-init/lmesh.toml) and the `/home/net` UID `1006` template
+[lmesh-net.toml](mesh-init/lmesh-net.toml) (walkthrough in
+[the golden-path guide](../../docs/lmesh-net-golden-path.md)). Select the host
+interface in the template (`LMESH_INTERFACES`) or in `/home/net/net.toml`.
+
+## Host networking (`/home/net`, UID `1006`)
+
+`lmesh` can run as the dedicated `net` user (`UID 1006`, `GID 1006`) under
+`/home/net` with `AmbientCapabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW"]` and
+`CapabilityBoundingSet = ["CAP_SETPCAP", "CAP_NET_ADMIN", "CAP_NET_RAW"]`:
+
+- **Configuration sources (no rootfs `/etc` dependencies)**: `LMESH_NET_CONFIG` /
+  `LMESH_INFRA_STA_FILE`, `$HOME/net.toml`, `$HOME/infra-sta.toml`,
+  `$HOME/etc/infra-sta.toml`, `/home/admin/etc/lmesh/infra-sta.toml`, and
+  `/z/c/initos/etc/lmesh/infra-sta.toml`, plus fallback STA profile import from
+  `LMESH_WPA_CONF`, `$HOME/wpa_supplicant-<iface>.conf`, `$HOME/wpa_supplicant.conf`,
+  `$HOME/wpa-supplicant.conf`, `/z/c/initos/etc/wpa_supplicant/wpa_supplicant-<iface>.conf`,
+  or `/z/c/initos/etc/wpa_supplicant/wpa_supplicant.conf` (`mode=0` STA blocks only).
+  WPA2 accepts passphrases or 64-hex raw PSKs. WPA3-SAE requires a passphrase.
+- **Non-blocking startup & hotplug events**: `lmesh` never blocks boot waiting
+  for a wireless interface. If the target interface is absent at startup, it
+  enters `waiting` state, listens asynchronously on `NETLINK_ROUTE`
+  (`RTNLGRP_LINK`) and wakes on changes to the owned interface index.
+  No `mesh-init` link handler is needed. `transport.set` overrides automatic
+  selection until `net.reconcile clear_override=true`.
+- **STA selection and quasi-open AP fallback**: Once the interface is present,
+  `lmesh` scans visible BSSIDs and picks the highest-priority visible SSID. If no
+  configured SSID is visible (or association fails), it falls back to the DMesh
+  quasi-open AP (`DIRECT-dmesh` with WPA2 passphrase `dmesh-p2p`, falling back to
+  `NanOpenAp` if unsupported) plus NAN/ESP-NOW on channel 6, and re-scans every
+  `sta_retry_interval_secs` (default `180s`) to return when a configured SSID
+  reappears.
+- **Periodic BSSID roaming**: While unpinned in STA mode, `lmesh` checks
+  visible BSSIDs every `roam_interval_secs` (default `60s`). Automatic roaming
+  requires RSSI at or below `roam_rssi_threshold_dbm` (default `-72 dBm`),
+  sufficient gain (`roam_hysteresis_dbm`, default `8 dB`) and an expired cooldown.
+- **Power save, stable IPv6 LL, static/auto IPv4, DNS, optional DHCP**:
+  `power_save` is explicitly disabled via `nl80211` (`power_save = false`
+  default) unless `net.power_save` overrides it for the service lifetime. A deterministic
+  `fe80::` link-local address (`eui64`, `device_id`, `host_index`, or explicit
+  `fe80::...` via rtnetlink `IFA_F_NODAD`) is configured and published for UDP6
+  discovery. Optional static IPv4/gateway or hostname-matched IPv4
+  (`ipv4_auto = true`, deriving `<ipv4_auto_base + N>/<ipv4_prefix>` from
+  `host<N>`, default base `192.168.0.0/22`, reading hostname from
+  `/proc/sys/kernel/hostname`, `$HOSTNAME`, or `/z/c/initos/etc/hostname`) and
+  best-effort one-shot `udhcpc` (`dhcp = true`, using `lmesh` as lease hook)
+  are non-fatal and never block IPv6 LL or
+  discovery. DNS defaults to `1.1.1.1` and `8.8.8.8` (overridable via
+  `LMESH_DNS_SERVERS` or `dns = [...]`; `dns = []` disables) and is written to
+  `LMESH_RESOLV_CONF` (default `/run/mesh/lmesh/resolv.conf`).
+- **`net.*` control RPCs (`API.md` component `225`)**: `net.status`,
+  `net.bssid_check` (`fresh`, `apply`, `force`, `min_delta_dbm`),
+  `net.bssid_switch` (`bssid`, `ssid`, `pin`, `clear_pin`), `net.reconcile`
+  (`allow_fallback`, `prefer_ssid`, `clear_override`), `net.power_save`
+  (`enabled`), and `net.configure_ip` (`link_local_v6`, `ipv4`, `auto_ipv4`,
+  `gateway_v4`, `ipv6`, `gateway_v6`, `dhcp`).
 
 ## Interactive `wpa_supplicant` control
 

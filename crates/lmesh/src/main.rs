@@ -6,11 +6,15 @@ use quic_link::{AssocConfig, ConnectionId, LinkId, LinkProfile, TokioAssocDriver
 use quic_mux::{TokioMux, TokioMuxConfig};
 
 mod companion;
+mod net;
 mod radio;
 
 /// Linux mesh daemon with radio and BLE adapters.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    if let Some(iface) = std::env::var_os("LMESH_UDHCPC_IFACE") {
+        return net::dhcp_event(&iface.to_string_lossy());
+    }
     tokio::task::LocalSet::new().run_until(run()).await
 }
 

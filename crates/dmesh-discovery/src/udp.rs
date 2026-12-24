@@ -281,7 +281,6 @@ impl UdpDiscovery {
                 }
                 Err(error) => {
                     tracing::debug!(index, %error, "discovery multicast join skipped");
-                    joined.insert(index);
                 }
             }
         }

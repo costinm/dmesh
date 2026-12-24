@@ -39,7 +39,10 @@ RUN set -eu; \
             echo "ERROR: $p is not stripped" >&2; exit 1; \
         fi; \
     done && \
-    cp /src/crates/lmesh/resources/tools.json /staging/opt/dmesh/share/mesh/schemas/lmesh/1/tools.json
+    mkdir -p /staging/opt/dmesh/etc/mesh-init /staging/opt/dmesh/share/doc && \
+    cp /src/crates/lmesh/resources/tools.json /staging/opt/dmesh/share/mesh/schemas/lmesh/1/tools.json && \
+    cp /src/crates/lmesh/mesh-init/lmesh-net.toml /staging/opt/dmesh/etc/mesh-init/lmesh.toml && \
+    ln -sfn ../share/mesh/schemas /staging/opt/dmesh/etc/schemas
 
 FROM scratch
 COPY --from=build /staging /

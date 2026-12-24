@@ -32,6 +32,14 @@ pub const BEARERS_METHOD: u64 = 9;
 pub const MEMORY_METHOD: u64 = 10;
 pub const DEVICE_METHOD: u64 = 13;
 
+pub const NET_COMPONENT: u64 = 225;
+pub const NET_STATUS_METHOD: u64 = 1;
+pub const NET_BSSID_CHECK_METHOD: u64 = 2;
+pub const NET_BSSID_SWITCH_METHOD: u64 = 3;
+pub const NET_RECONCILE_METHOD: u64 = 4;
+pub const NET_POWER_SAVE_METHOD: u64 = 5;
+pub const NET_CONFIGURE_IP_METHOD: u64 = 6;
+
 /// Fixed capacity of registrable methods per registry instance.
 pub const REGISTRY_CAPACITY: usize = 128;
 
@@ -45,20 +53,48 @@ pub enum Delivery {
 }
 
 /// Provenance and timeout metadata supplied by the ingress that owns the stream.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CallContext {
     pub delivery: Delivery,
     pub local: bool,
     pub timeout_ms: Option<u64>,
+    pub peer: Option<mesh::auth::PeerIdentity>,
 }
 
 impl CallContext {
-    pub const fn local() -> Self {
+    pub fn local() -> Self {
         Self {
             delivery: Delivery::Stream,
             local: true,
             timeout_ms: None,
+            peer: None,
         }
+    }
+
+    pub fn local_peer(peer: mesh::auth::PeerIdentity) -> Self {
+        Self {
+            delivery: Delivery::Stream,
+            local: true,
+            timeout_ms: None,
+            peer: Some(peer),
+        }
+    }
+
+    pub fn remote_peer(peer: mesh::auth::PeerIdentity) -> Self {
+        Self {
+            delivery: Delivery::Stream,
+            local: false,
+            timeout_ms: None,
+            peer: Some(peer),
+        }
+    }
+
+    pub fn anon() -> Self {
+        Self::remote_peer(mesh::auth::PeerIdentity::anon())
+    }
+
+    pub fn is_authenticated(&self) -> bool {
+        self.peer.as_ref().is_some_and(|p| !p.is_anonymous())
     }
 }
 
@@ -222,10 +258,20 @@ pub mod methods {
         quic_tools::PROBE_HANDLER,
         "handler",
     );
+
+    const fn net(method: u64, name: &'static str) -> Method {
+        Method::new(super::NET_COMPONENT, "net", method, name)
+    }
+    pub const NET_STATUS: Method = net(super::NET_STATUS_METHOD, "status");
+    pub const NET_BSSID_CHECK: Method = net(super::NET_BSSID_CHECK_METHOD, "bssid_check");
+    pub const NET_BSSID_SWITCH: Method = net(super::NET_BSSID_SWITCH_METHOD, "bssid_switch");
+    pub const NET_RECONCILE: Method = net(super::NET_RECONCILE_METHOD, "reconcile");
+    pub const NET_POWER_SAVE: Method = net(super::NET_POWER_SAVE_METHOD, "power_save");
+    pub const NET_CONFIGURE_IP: Method = net(super::NET_CONFIGURE_IP_METHOD, "configure_ip");
 }
 
 /// One inbound request header seen by a unary handler.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Call<'a> {
     pub record: Record<'a>,
     pub data: &'a [u8],
@@ -250,6 +296,37 @@ impl<H: Handler> Handler for LocalOnly<H> {
         } else {
             Box::pin(core::future::ready(None))
         }
+    }
+}
+
+/// Policy wrapper requiring an authenticated (non-anonymous) caller identity.
+#[derive(Clone)]
+pub struct Authorized<H>(pub H);
+
+impl<H: Handler> Handler for Authorized<H> {
+    fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
+        if call.context.is_authenticated() {
+            return self.0.call(call);
+        }
+        let reply = (|| {
+            let (Name::Tag(component), Name::Tag(method)) =
+                (call.record.component?, call.record.method?)
+            else {
+                return None;
+            };
+            let outcome = error_outcome(
+                &call.record,
+                call.context.delivery,
+                component,
+                method,
+                b"unauthorized: authentication required",
+            )?;
+            match outcome {
+                StreamOutcome::Header(bytes) => Some(bytes),
+                StreamOutcome::Nodes { .. } | StreamOutcome::Probe { .. } => None,
+            }
+        })();
+        Box::pin(core::future::ready(reply))
     }
 }
 
@@ -379,6 +456,7 @@ impl Registry {
         mut context: CallContext,
     ) -> Option<StreamOutcome> {
         context.timeout_ms = record.timeout.or(context.timeout_ms);
+        let delivery = context.delivery;
         let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?) else {
             return None;
         };
@@ -393,11 +471,12 @@ impl Registry {
                 return Some(outcome);
             }
         }
-        error_outcome(&record, context.delivery, component, method, b"unsupported or invalid stream request")
+        error_outcome(&record, delivery, component, method, b"unsupported or invalid stream request")
     }
 
     pub async fn dispatch(&self, data: &[u8], _fin: bool, context: CallContext) -> Option<Vec<u8>> {
         let record = decode(data)?;
+        let delivery = context.delivery;
         let outcome = self.open(record, data, context).await?;
         match outcome {
             StreamOutcome::Header(header) => Some(header),
@@ -409,7 +488,7 @@ impl Registry {
                 };
                 match error_outcome(
                     &record,
-                    context.delivery,
+                    delivery,
                     component,
                     method,
                     b"method requires a stream body",
@@ -449,11 +528,23 @@ pub trait StreamHandler: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 }
 
+/// How [`RegistryStreamHandler`] resolves caller identity for incoming streams.
+#[derive(Clone)]
+pub enum StreamPeerMode {
+    Anon,
+    Fixed(CallContext),
+    Uds {
+        peer_uid: u32,
+        current_uid: u32,
+        auth: Arc<mesh::auth::AuthConfig>,
+    },
+}
+
 /// Serves handler streams (header + optional body + FIN) from a [`Registry`].
 #[derive(Clone)]
 pub struct RegistryStreamHandler {
     registry: Arc<Registry>,
-    local: bool,
+    peer: StreamPeerMode,
     rewrite: Option<fn(&[u8]) -> Option<Vec<u8>>>,
 }
 
@@ -461,13 +552,18 @@ impl RegistryStreamHandler {
     pub fn new(registry: Arc<Registry>) -> Self {
         Self {
             registry,
-            local: false,
+            peer: StreamPeerMode::Anon,
             rewrite: None,
         }
     }
 
     pub fn local(mut self) -> Self {
-        self.local = true;
+        self.peer = StreamPeerMode::Fixed(CallContext::local());
+        self
+    }
+
+    pub fn with_peer_mode(mut self, peer: StreamPeerMode) -> Self {
+        self.peer = peer;
         self
     }
 
@@ -504,15 +600,46 @@ impl RegistryStreamHandler {
         };
         let pending = buffer.split_off(header_len);
         let mut header = buffer;
+        let delegated = match &self.peer {
+            StreamPeerMode::Uds { .. } => {
+                mesh::cbor::decode_record(&header).ok().and_then(|r| r.from)
+            }
+            StreamPeerMode::Anon | StreamPeerMode::Fixed(_) => None,
+        };
         if let Some(rewritten) = self.rewrite.and_then(|rewrite| rewrite(&header)) {
             header = rewritten;
         }
-        let Some((record, _)) = decode_prefix(&header) else {
+        let record = if decode_prefix(&header).is_some() {
+            decode_prefix(&header).expect("checked above").0
+        } else if delegated.is_some() {
+            // If frpc::envelope rejects unknown root key 12 (`from`), strip it
+            // after extracting `delegated` above.
+            if let Ok(mut parsed) = mesh::cbor::decode_record(&header) {
+                parsed.from = None;
+                if let Ok(stripped) = mesh::cbor::encode_record(&parsed) {
+                    header = stripped;
+                }
+            }
+            let Some((record, _)) = decode_prefix(&header) else {
+                return write_error_and_shutdown(stream, None, b"invalid request header").await;
+            };
+            record
+        } else {
             return write_error_and_shutdown(stream, None, b"invalid request header").await;
         };
-        let context = CallContext {
-            local: self.local,
-            ..Default::default()
+        let context = match &self.peer {
+            StreamPeerMode::Anon => CallContext::anon(),
+            StreamPeerMode::Fixed(ctx) => ctx.clone(),
+            StreamPeerMode::Uds {
+                peer_uid,
+                current_uid,
+                auth,
+            } => match auth.resolve_uds_peer(*peer_uid, *current_uid, delegated.as_ref()) {
+                Ok(peer) => CallContext::local_peer(peer),
+                Err(reason) => {
+                    return write_error_and_shutdown(stream, record.id, reason.as_bytes()).await;
+                }
+            },
         };
         let timeout = record.timeout.map(Duration::from_millis);
         let id = record.id;
@@ -2142,5 +2269,815 @@ impl TaggedCbor for TelemetryMemoryResponse {
             }
         }
         Ok(out)
+    }
+}
+
+fn enc_str(e: &mut Encoder<SliceSink<'_>>, tag: u64, value: &Option<String>) -> Option<()> {
+    if let Some(v) = value {
+        e.uint(tag).ok()?;
+        e.bytes(v.as_bytes()).ok()?;
+    }
+    Some(())
+}
+
+fn enc_u64(e: &mut Encoder<SliceSink<'_>>, tag: u64, value: Option<u64>) -> Option<()> {
+    if let Some(v) = value {
+        e.uint(tag).ok()?;
+        e.uint(v).ok()?;
+    }
+    Some(())
+}
+
+fn enc_i64(e: &mut Encoder<SliceSink<'_>>, tag: u64, value: Option<i64>) -> Option<()> {
+    if let Some(v) = value {
+        e.uint(tag).ok()?;
+        e.int(v).ok()?;
+    }
+    Some(())
+}
+
+fn enc_bool(e: &mut Encoder<SliceSink<'_>>, tag: u64, value: Option<bool>) -> Option<()> {
+    if let Some(v) = value {
+        e.uint(tag).ok()?;
+        e.bool(v).ok()?;
+    }
+    Some(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct BssidCandidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_ms_ago: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+}
+
+impl TaggedCbor for BssidCandidate {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.bssid)?;
+            enc_str(&mut e, 2, &self.ssid)?;
+            enc_u64(&mut e, 3, self.freq_mhz.map(u64::from))?;
+            enc_u64(&mut e, 4, self.channel.map(u64::from))?;
+            enc_i64(&mut e, 5, self.rssi_dbm.map(i64::from))?;
+            enc_u64(&mut e, 6, self.seen_ms_ago.map(u64::from))?;
+            enc_bool(&mut e, 7, self.current)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.bssid = Some(read_text(&mut d)?),
+                2 => out.ssid = Some(read_text(&mut d)?),
+                3 => out.freq_mhz = Some(read_u32(&mut d)?),
+                4 => out.channel = Some(read_u8(&mut d)?),
+                5 => out.rssi_dbm = Some(read_i8(&mut d)?),
+                6 => out.seen_ms_ago = Some(read_u32(&mut d)?),
+                7 => out.current = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetStatusRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+}
+
+impl TaggedCbor for NetStatusRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetStatusResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_save: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_local_v6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_v4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_index: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roam_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_roam_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ap_iface: Option<String>,
+}
+
+impl TaggedCbor for NetStatusResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_str(&mut e, 2, &self.state)?;
+            enc_str(&mut e, 3, &self.ssid)?;
+            enc_str(&mut e, 4, &self.bssid)?;
+            enc_u64(&mut e, 5, self.freq_mhz.map(u64::from))?;
+            enc_u64(&mut e, 6, self.channel.map(u64::from))?;
+            enc_i64(&mut e, 7, self.rssi_dbm.map(i64::from))?;
+            enc_bool(&mut e, 8, self.power_save)?;
+            enc_str(&mut e, 9, &self.link_local_v6)?;
+            enc_str(&mut e, 10, &self.ipv4)?;
+            enc_str(&mut e, 11, &self.gateway_v4)?;
+            enc_str(&mut e, 12, &self.hostname)?;
+            enc_u64(&mut e, 13, self.host_index.map(u64::from))?;
+            enc_bool(&mut e, 14, self.fallback_active)?;
+            enc_bool(&mut e, 15, self.roam_enabled)?;
+            enc_str(&mut e, 16, &self.last_roam_reason)?;
+            enc_str(&mut e, 17, &self.ap_iface)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.state = Some(read_text(&mut d)?),
+                3 => out.ssid = Some(read_text(&mut d)?),
+                4 => out.bssid = Some(read_text(&mut d)?),
+                5 => out.freq_mhz = Some(read_u32(&mut d)?),
+                6 => out.channel = Some(read_u8(&mut d)?),
+                7 => out.rssi_dbm = Some(read_i32(&mut d)?),
+                8 => out.power_save = Some(read_bool(&mut d)?),
+                9 => out.link_local_v6 = Some(read_text(&mut d)?),
+                10 => out.ipv4 = Some(read_text(&mut d)?),
+                11 => out.gateway_v4 = Some(read_text(&mut d)?),
+                12 => out.hostname = Some(read_text(&mut d)?),
+                13 => out.host_index = Some(read_u16(&mut d)?),
+                14 => out.fallback_active = Some(read_bool(&mut d)?),
+                15 => out.roam_enabled = Some(read_bool(&mut d)?),
+                16 => out.last_roam_reason = Some(read_text(&mut d)?),
+                17 => out.ap_iface = Some(read_text(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetBssidCheckRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_delta_dbm: Option<u8>,
+}
+
+impl TaggedCbor for NetBssidCheckRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_str(&mut e, 2, &self.ssid)?;
+            enc_bool(&mut e, 3, self.fresh)?;
+            enc_bool(&mut e, 4, self.apply)?;
+            enc_bool(&mut e, 5, self.force)?;
+            enc_u64(&mut e, 6, self.min_delta_dbm.map(u64::from))?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.ssid = Some(read_text(&mut d)?),
+                3 => out.fresh = Some(read_bool(&mut d)?),
+                4 => out.apply = Some(read_bool(&mut d)?),
+                5 => out.force = Some(read_bool(&mut d)?),
+                6 => out.min_delta_dbm = Some(read_u8(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetBssidCheckResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub should_switch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<BssidCandidate>>,
+}
+
+impl TaggedCbor for NetBssidCheckResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.ssid)?;
+            enc_str(&mut e, 2, &self.current_bssid)?;
+            enc_i64(&mut e, 3, self.current_rssi_dbm.map(i64::from))?;
+            enc_str(&mut e, 4, &self.best_bssid)?;
+            enc_i64(&mut e, 5, self.best_rssi_dbm.map(i64::from))?;
+            enc_u64(&mut e, 6, self.best_freq_mhz.map(u64::from))?;
+            enc_u64(&mut e, 7, self.candidate_count.map(u64::from))?;
+            enc_bool(&mut e, 8, self.should_switch)?;
+            enc_bool(&mut e, 9, self.switched)?;
+            enc_str(&mut e, 10, &self.reason)?;
+            if let Some(items) = &self.candidates {
+                e.uint(11).ok()?;
+                e.begin_list().ok()?;
+                for item in items {
+                    e.encoded_value(&item.encode_cbor()).ok()?;
+                }
+                e.end().ok()?;
+            }
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.ssid = Some(read_text(&mut d)?),
+                2 => out.current_bssid = Some(read_text(&mut d)?),
+                3 => out.current_rssi_dbm = Some(read_i32(&mut d)?),
+                4 => out.best_bssid = Some(read_text(&mut d)?),
+                5 => out.best_rssi_dbm = Some(read_i32(&mut d)?),
+                6 => out.best_freq_mhz = Some(read_u32(&mut d)?),
+                7 => out.candidate_count = Some(read_u32(&mut d)?),
+                8 => out.should_switch = Some(read_bool(&mut d)?),
+                9 => out.switched = Some(read_bool(&mut d)?),
+                10 => out.reason = Some(read_text(&mut d)?),
+                11 => {
+                    d.begin_list().map_err(|_| "not a CBOR array")?;
+                    let mut items = Vec::new();
+                    while !d.at_container_end() {
+                        let start = d.position();
+                        d.skip().map_err(|_| "invalid row")?;
+                        items.push(BssidCandidate::decode_cbor(&input[start..d.position()])?);
+                    }
+                    out.candidates = Some(items);
+                }
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetBssidSwitchRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_pin: Option<bool>,
+}
+
+impl TaggedCbor for NetBssidSwitchRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_str(&mut e, 2, &self.bssid)?;
+            enc_str(&mut e, 3, &self.ssid)?;
+            enc_bool(&mut e, 4, self.pin)?;
+            enc_bool(&mut e, 5, self.clear_pin)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.bssid = Some(read_text(&mut d)?),
+                3 => out.ssid = Some(read_text(&mut d)?),
+                4 => out.pin = Some(read_bool(&mut d)?),
+                5 => out.clear_pin = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetBssidSwitchResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_save: Option<bool>,
+}
+
+impl TaggedCbor for NetBssidSwitchResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_bool(&mut e, 1, self.ok)?;
+            enc_str(&mut e, 2, &self.previous_bssid)?;
+            enc_str(&mut e, 3, &self.bssid)?;
+            enc_u64(&mut e, 4, self.freq_mhz.map(u64::from))?;
+            enc_u64(&mut e, 5, self.channel.map(u64::from))?;
+            enc_i64(&mut e, 6, self.rssi_dbm.map(i64::from))?;
+            enc_bool(&mut e, 7, self.power_save)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.ok = Some(read_bool(&mut d)?),
+                2 => out.previous_bssid = Some(read_text(&mut d)?),
+                3 => out.bssid = Some(read_text(&mut d)?),
+                4 => out.freq_mhz = Some(read_u32(&mut d)?),
+                5 => out.channel = Some(read_u8(&mut d)?),
+                6 => out.rssi_dbm = Some(read_i32(&mut d)?),
+                7 => out.power_save = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetReconcileRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fallback: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer_ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_override: Option<bool>,
+}
+
+impl TaggedCbor for NetReconcileRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_bool(&mut e, 2, self.allow_fallback)?;
+            enc_str(&mut e, 3, &self.prefer_ssid)?;
+            enc_bool(&mut e, 4, self.clear_override)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.allow_fallback = Some(read_bool(&mut d)?),
+                3 => out.prefer_ssid = Some(read_text(&mut d)?),
+                4 => out.clear_override = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetReconcileResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_local_v6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_active: Option<bool>,
+}
+
+impl TaggedCbor for NetReconcileResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.state)?;
+            enc_str(&mut e, 2, &self.ssid)?;
+            enc_str(&mut e, 3, &self.bssid)?;
+            enc_u64(&mut e, 4, self.channel.map(u64::from))?;
+            enc_str(&mut e, 5, &self.link_local_v6)?;
+            enc_str(&mut e, 6, &self.ipv4)?;
+            enc_bool(&mut e, 7, self.fallback_active)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.state = Some(read_text(&mut d)?),
+                2 => out.ssid = Some(read_text(&mut d)?),
+                3 => out.bssid = Some(read_text(&mut d)?),
+                4 => out.channel = Some(read_u8(&mut d)?),
+                5 => out.link_local_v6 = Some(read_text(&mut d)?),
+                6 => out.ipv4 = Some(read_text(&mut d)?),
+                7 => out.fallback_active = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetPowerSaveRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl TaggedCbor for NetPowerSaveRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_bool(&mut e, 2, self.enabled)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.enabled = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetPowerSaveResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl TaggedCbor for NetPowerSaveResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_bool(&mut e, 2, self.enabled)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.enabled = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetConfigureIpRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_local_v6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_ipv4: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_v4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_v6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhcp: Option<bool>,
+}
+
+impl TaggedCbor for NetConfigureIpRequest {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_str(&mut e, 2, &self.link_local_v6)?;
+            enc_str(&mut e, 3, &self.ipv4)?;
+            enc_bool(&mut e, 4, self.auto_ipv4)?;
+            enc_str(&mut e, 5, &self.gateway_v4)?;
+            enc_str(&mut e, 6, &self.ipv6)?;
+            enc_str(&mut e, 7, &self.gateway_v6)?;
+            enc_bool(&mut e, 8, self.dhcp)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.link_local_v6 = Some(read_text(&mut d)?),
+                3 => out.ipv4 = Some(read_text(&mut d)?),
+                4 => out.auto_ipv4 = Some(read_bool(&mut d)?),
+                5 => out.gateway_v4 = Some(read_text(&mut d)?),
+                6 => out.ipv6 = Some(read_text(&mut d)?),
+                7 => out.gateway_v6 = Some(read_text(&mut d)?),
+                8 => out.dhcp = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct NetConfigureIpResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_local_v6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_v4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhcp_started: Option<bool>,
+}
+
+impl TaggedCbor for NetConfigureIpResponse {
+    fn encode_cbor(&self) -> Vec<u8> {
+        encode_with_growth(|out| {
+            let mut e = Encoder::from_slice(out);
+            e.begin_tagged().ok()?;
+            enc_str(&mut e, 1, &self.iface)?;
+            enc_str(&mut e, 2, &self.link_local_v6)?;
+            enc_str(&mut e, 3, &self.ipv4)?;
+            enc_str(&mut e, 4, &self.gateway_v4)?;
+            enc_bool(&mut e, 5, self.dhcp_started)?;
+            e.end().ok()?;
+            Some(e.len())
+        })
+    }
+
+    fn decode_cbor(input: &[u8]) -> Result<Self, String> {
+        let mut d = Decoder::new(input);
+        d.begin_tagged_or_map().map_err(|_| "not a CBOR map")?;
+        let mut out = Self::default();
+        while !d.at_container_end() {
+            match d.uint().map_err(|_| "invalid field tag")? {
+                1 => out.iface = Some(read_text(&mut d)?),
+                2 => out.link_local_v6 = Some(read_text(&mut d)?),
+                3 => out.ipv4 = Some(read_text(&mut d)?),
+                4 => out.gateway_v4 = Some(read_text(&mut d)?),
+                5 => out.dhcp_started = Some(read_bool(&mut d)?),
+                _ => d.skip().map_err(|_| "invalid value")?,
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+
+    #[test]
+    fn net_structs_round_trip_tagged_cbor() {
+        let check = NetBssidCheckResponse {
+            ssid: Some("costin".into()),
+            current_bssid: Some("50:d4:f7:fe:75:59".into()),
+            current_rssi_dbm: Some(-77),
+            best_bssid: Some("60:e3:27:fb:80:47".into()),
+            best_rssi_dbm: Some(-56),
+            best_freq_mhz: Some(5220),
+            candidate_count: Some(2),
+            should_switch: Some(true),
+            switched: Some(false),
+            reason: Some("roam_recommended".into()),
+            candidates: Some(vec![
+                BssidCandidate {
+                    bssid: Some("60:e3:27:fb:80:47".into()),
+                    ssid: Some("costin".into()),
+                    freq_mhz: Some(5220),
+                    channel: Some(44),
+                    rssi_dbm: Some(-56),
+                    seen_ms_ago: Some(120),
+                    current: Some(false),
+                },
+                BssidCandidate {
+                    bssid: Some("50:d4:f7:fe:75:59".into()),
+                    ssid: Some("costin".into()),
+                    freq_mhz: Some(5220),
+                    channel: Some(44),
+                    rssi_dbm: Some(-77),
+                    seen_ms_ago: Some(120),
+                    current: Some(true),
+                },
+            ]),
+        };
+        let encoded = check.encode_cbor();
+        let decoded = NetBssidCheckResponse::decode_cbor(&encoded).unwrap();
+        assert_eq!(decoded, check);
+
+        let status = NetStatusResponse {
+            iface: Some("wlan0".into()),
+            state: Some("sta".into()),
+            ssid: Some("costin".into()),
+            bssid: Some("60:e3:27:fb:80:47".into()),
+            freq_mhz: Some(5220),
+            channel: Some(44),
+            rssi_dbm: Some(-56),
+            power_save: Some(false),
+            link_local_v6: Some("fe80::4".into()),
+            ipv4: Some("192.168.0.4/22".into()),
+            gateway_v4: Some("192.168.1.254".into()),
+            hostname: Some("host4".into()),
+            host_index: Some(4),
+            fallback_active: Some(false),
+            roam_enabled: Some(true),
+            last_roam_reason: Some("already_best".into()),
+            ap_iface: Some("p2p-wlan0-0".into()),
+        };
+        assert_eq!(
+            NetStatusResponse::decode_cbor(&status.encode_cbor()).unwrap(),
+            status
+        );
+
+        let cfg = NetConfigureIpRequest {
+            iface: Some("wlan0".into()),
+            link_local_v6: Some("device_id".into()),
+            ipv4: Some("192.168.0.17/22".into()),
+            auto_ipv4: Some(true),
+            gateway_v4: Some("192.168.1.254".into()),
+            ipv6: None,
+            gateway_v6: None,
+            dhcp: Some(false),
+        };
+        assert_eq!(
+            NetConfigureIpRequest::decode_cbor(&cfg.encode_cbor()).unwrap(),
+            cfg
+        );
     }
 }
