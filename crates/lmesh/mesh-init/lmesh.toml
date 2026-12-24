@@ -1,15 +1,12 @@
-# Linux mesh service with radio and BLE adapters.
-# Install as lmesh.toml in the mesh-init service directory.
+# Linux mesh service and host networking. InitOS reserves UID/GID 1006 for net.
 
 [Service]
 Type = "exec"
 ExecStart = "lmesh"
 Priority = 20
-WorkingDirectory = "/home/lmesh"
-User = "build"
-Group = "build"
-# plugdev: BLE/HCI; dialout: the USB serial ports of paired companions (companion.pair kind=uart).
-SupplementaryGroups = ["plugdev", "dialout"]
+WorkingDirectory = "/home/net"
+User = "1006"
+Group = "1006"
 Restart = "always"
 RestartSec = "1s"
 KillMode = "control-group"
@@ -17,46 +14,19 @@ TimeoutStopSec = "2s"
 NoNewPrivileges = false
 CapabilityBoundingSet = ["CAP_SETPCAP", "CAP_NET_ADMIN", "CAP_NET_RAW"]
 AmbientCapabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW"]
-# tracing writes to the rotated MESH_LOG_FILE; do not send a duplicate stream
-# through mesh-init's shared stderr (often /tmp/log.json).
 StandardOutput = "null"
 StandardError = "null"
 
 [Environment]
-HOME = "/home/lmesh"
-MESH_LOG_DIR = "/home/lmesh/log"
-MESH_LOG_FILE = "/home/lmesh/log/lmesh.log"
-# lmesh serves no HTTP. Local control is the UDS below; HTTP is to be provided
-# by an ssh-mesh forwarder to that socket (not configured yet).
-# The spawned wpa_supplicant lives in the repo Nix profile; a boot-time
-# mesh-init inherits no useful PATH, so lmesh must receive it explicitly.
-PATH = "/ws/dmesh/target/x86_64-unknown-linux-musl/release:/ws/dmesh/target/nix/profile/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
-# The binary owns its endpoint defaults: /run/mesh/lmesh/mesh.sock.fval,
-# /run/mesh/lmesh/mesh.mux.sock, and the DMesh UDP port
-# 3339 shared with ESP32 and Android.
-# mesh-init supplies HOME and creates /run/mesh/lmesh before launch.
-# Change this per host; do not hardcode a physical wlan name in the binary.
-# Owned-device files written by companion.pair (mode 0600 files in a 0700 directory).
-DMESH_PAIRED_DEVICES_DIR = "/home/lmesh/etc/paired"
-# For companion-link debugging add QUIC_LITE_PCAP=<file.pcap> and UART_CODEC_LOG=<file> here
-# (both grow without limit; remove them again).
-LMESH_INTERFACES = "wlan0"
-LMESH_WIFI_IFACE = "wlan0"
-# `costin` is the shared UDP6 LAN label. This host reaches it through br-lan;
-# other hosts may map the same label to eth0 or their associated STA instead.
-LMESH_UDP6_NETWORKS = "costin=br-lan"
-# The recovery watcher is scoped in-process to this service's owned interface
-# set. lmesh/wlan1 link transitions cannot trigger lmesh/wlan0 recovery.
-# Keep wlan0 on the shared Android/Linux/ESP WPA2-PSK identity. The identity
-# and passphrase are code-owned, never supplied by a control request.
-LMESH_AP_CHANNEL = "6"
-# Start a conventional WPA2 infrastructure AP. Android sees an ordinary
-# secured network rather than a P2P group or an open-network confirmation.
-# Set `p2p` or `open` only for the corresponding diagnostic comparison.
-LMESH_AP_BACKEND = "wpa2-ap"
-# WPA2 AP and P2P use the same service-owned control runtime.
+HOME = "/home/net"
+MESH_LOG_DIR = "/home/net/log"
+MESH_LOG_FILE = "/home/net/log/lmesh.log"
+PATH = "/mnt/dmesh/opt/dmesh/bin:/mnt/initos/opt/dmesh/bin:/opt/dmesh/bin:/mnt/initos/opt/ssh-mesh/bin:/opt/ssh-mesh/bin:/mnt/initos/opt/busybox/bin:/opt/busybox/bin:/usr/bin:/bin"
+DMESH_PAIRED_DEVICES_DIR = "/home/net/etc/paired"
+LMESH_RESOLV_CONF = "/run/mesh/lmesh/resolv.conf"
+# Empty selects the configured iface or first wlanN. Use "none" for UDP only.
+LMESH_INTERFACES = ""
 LMESH_WPA_RUNTIME_DIR = "/run/mesh/lmesh/wpa"
-# Raw-NAN is provided by dmesh-rawnan.
 
 [Mesh]
 Address = "unix:///run/mesh/lmesh/mesh.sock.fval"

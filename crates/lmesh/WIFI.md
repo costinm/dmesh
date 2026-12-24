@@ -38,12 +38,11 @@ enabled. There are no wifi-specific scan, P2P or arbitrary-AP methods.
 - Scan results and peers (Wi-Fi, BLE, serial, NAN) are meant to appear through
   the common, transport-independent `discovery.*` methods.
 
-Some of this is the target rather than the current state; the gaps are listed
-in the note above. The supervised service templates are
-[lmesh.toml](mesh-init/lmesh.toml) and the `/home/net` UID `1006` template
-[lmesh-net.toml](mesh-init/lmesh-net.toml) (walkthrough in
-[the golden-path guide](../../docs/lmesh-net-golden-path.md)). Select the host
-interface in the template (`LMESH_INTERFACES`) or in `/home/net/net.toml`.
+The packaged [lmesh.toml](mesh-init/lmesh.toml) selects the interface from
+`/home/net/net.toml` or detects it at startup. For host-specific settings,
+install the unit in `/home/admin/etc/mesh-init/lmesh.toml`. Add
+`SupplementaryGroups = ["plugdev", "dialout"]` under `[Service]` only where
+required for BLE and USB serial companions.
 
 ## Host networking (`/home/net`, UID `1006`)
 

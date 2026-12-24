@@ -219,8 +219,7 @@
             ];
             postInstall = ''
               install -Dm644 crates/lmesh/resources/tools.json "$out/share/mesh/schemas/lmesh/1/tools.json"
-              install -Dm644 crates/lmesh/mesh-init/lmesh-net.toml "$out/etc/mesh-init/lmesh.toml"
-              install -Dm644 docs/lmesh-net-golden-path.md "$out/share/doc/lmesh-net-golden-path.md"
+              install -Dm644 crates/lmesh/mesh-init/lmesh.toml "$out/etc/mesh-init/lmesh.toml"
               ln -sfn ../share/mesh/schemas "$out/etc/schemas"
               mkdir -p "$out/opt"
               ln -sfn .. "$out/opt/dmesh"
