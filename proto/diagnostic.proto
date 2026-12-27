@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package mesh.diagnostic;
+
+message Empty {}
+
+service Diagnostic {
+  option (fval.component) = "";
+  option (fval.component_id) = 9;
+  // Read compact device health and application state
+  rpc Status(Empty) returns (Empty) {
+    option (fval.method) = "status";
+    option (fval.method_id) = 1;
+    option (fval.tier) = "debug";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"android\"]}";
+  }
+  // List registered service handlers
+  rpc Services(Empty) returns (Empty) {
+    option (fval.method) = "services";
+    option (fval.method_id) = 2;
+    option (fval.tier) = "debug";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\"]}";
+  }
+}

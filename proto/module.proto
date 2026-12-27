@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package mesh.module;
+
+message Empty {}
+
+service Module {
+  option (fval.component) = "module";
+  option (fval.component_id) = 1000;
+  // Refresh and read the installed module header and loader result
+  rpc Status(Empty) returns (Empty) {
+    option (fval.method) = "status";
+    option (fval.method_id) = 1;
+    option (fval.tier) = "internal";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true}";
+  }
+  // Initialize the installed module loader
+  rpc Init(Empty) returns (Empty) {
+    option (fval.method) = "init";
+    option (fval.method_id) = 2;
+    option (fval.tier) = "internal";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true}";
+  }
+  // Request module shutdown with a deadline before flash work
+  rpc Stop(Empty) returns (Empty) {
+    option (fval.method) = "stop";
+    option (fval.method_id) = 3;
+    option (fval.tier) = "internal";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true}";
+  }
+}

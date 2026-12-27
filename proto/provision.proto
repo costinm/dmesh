@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package mesh.provision;
+
+message ProvisionInstallRequest {
+  // Name to persist in NVS.
+  string name = 1;
+  // Compressed P-256 control-plane root, 33 bytes.
+  bytes root_public_key = 2;
+  // Newly generated shared secret, 32 bytes.
+  bytes secret = 3;
+}
+
+message Empty {}
+
+// This device-side internal API is used after the targeted NAN pairing wake.
+// It accepts direct UART/USB, which may replace an existing secret, and a
+// BLE CoC (plain, unencrypted), which is accepted only for a device with no secret and an
+// open pairing window. It rejects Wi-Fi, NAN, and relayed requests. The device commits name and root first,
+// then the secret last. The caller verifies the correlated result and durably
+// saves the signed identity, name, root and secret before reporting completion.
+// Credential bytes are never logged.
+service Provision {
+  option (fval.component) = "provision";
+  option (fval.component_id) = 210;
+  // Commit an unpaired device's companion credentials
+  rpc Install(ProvisionInstallRequest) returns (Empty) {
+    option (fval.method) = "install";
+    option (fval.method_id) = 1;
+    option (fval.visibility) = "private";
+    option (fval.tier) = "internal";
+  }
+  // Forget the companion credentials and BLE bonds
+  // Wired UART/USB only; a radio bearer is refused whatever the request claims.
+  // The device erases the shared secret, the control-plane root and every BLE bond,
+  // so it behaves as unpaired again, and answers `true` only when all of that
+  // succeeded. No proof of the current secret is needed: physical access already
+  // permits reflashing the device. The request has no fields.
+  rpc Unpair(Empty) returns (Empty) {
+    option (fval.method) = "unpair";
+    option (fval.method_id) = 2;
+    option (fval.visibility) = "private";
+    option (fval.tier) = "internal";
+  }
+}

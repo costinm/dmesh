@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package mesh.runtime;
+
+message Empty {}
+
+service Runtime {
+  option (fval.component) = "runtime";
+  option (fval.component_id) = 101;
+  // Reset runtime diagnostic counters
+  rpc Reset(Empty) returns (Empty) {
+    option (fval.method) = "reset";
+    option (fval.method_id) = 2;
+    option (fval.tier) = "debug";
+    option (fval.ui) = "advanced";
+    option (fval.method_options) = "{\"dmesh-device\":true}";
+  }
+}
