@@ -1,4 +1,4 @@
-# Sourced from env.sh: runtime service defaults, not build paths.
+# Runtime service defaults, not build paths.
 #
 # Schema discovery uses $HOME/var/schemas and /var/schemas by default (or
 # MESH_SCHEMA_DIR). Service names such as `lmesh` resolve through mesh-init

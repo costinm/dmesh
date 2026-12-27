@@ -3,82 +3,24 @@
 
 set -euo pipefail
 
+# Auto-sources android-dev from ~/opt (or /mnt, /opt) when tools are missing.
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/env.sh"
-
-DMESH_NIX_PROFILE="${NIX_PROFILE:-${DMESH_NIX_PROFILE:-$SCRIPT_DIR/target/nix/profile}}"
-export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$SCRIPT_DIR/target/.gradle}"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/gradle}"
 export TMPDIR="${TMPDIR:-/tmp}"
 mkdir -p "$GRADLE_USER_HOME" "$TMPDIR" 2>/dev/null || true
 
-load_nix_profile_env() {
-    if [ -f "$DMESH_NIX_PROFILE/bin/dmesh-setenv" ]; then
-        # shellcheck disable=SC1090
-        . "$DMESH_NIX_PROFILE/bin/dmesh-setenv"
-    elif command -v dmesh-setenv >/dev/null 2>&1; then
-        # shellcheck disable=SC1090
-        . "$(command -v dmesh-setenv)"
-    elif [ -d "$DMESH_NIX_PROFILE/bin" ]; then
-        export PATH="$DMESH_NIX_PROFILE/bin:$PATH"
-    fi
-}
-
-nix_cmd() {
-    if command -v nix >/dev/null 2>&1; then
-        command -v nix
-    elif [ -x /nix/var/nix/profiles/default/bin/nix ]; then
-        echo /nix/var/nix/profiles/default/bin/nix
-    else
-        echo "ERROR: nix not found on PATH." >&2
-        exit 1
-    fi
-}
-
-install_nix_deps() {
-    mkdir -p "$(dirname "$DMESH_NIX_PROFILE")"
-    "$(nix_cmd)" profile install \
-        --profile "$DMESH_NIX_PROFILE" \
-        "path:$SCRIPT_DIR#deps"
-    # The profile may already contain this local flake.  Upgrade it explicitly
-    # so `deps` reflects the current flake.nix instead of silently retaining
-    # an earlier closure.
-    "$(nix_cmd)" profile upgrade --profile "$DMESH_NIX_PROFILE" --all
-    echo "Installed DMesh build dependencies in $DMESH_NIX_PROFILE"
-    echo "Load with: . target/nix/profile/bin/dmesh-setenv"
-
-    local sdk_link="${ANDROID_HOME:-${HOME:-}/opt/android-sdk}"
-    if [ ! -d "$sdk_link/ndk" ]; then
-        local sdk_out
-        sdk_out="$("$(nix_cmd)" build --no-link --print-out-paths "path:$SCRIPT_DIR#dev-android-sdk")"
-        mkdir -p "$(dirname "$sdk_link")"
-        if [ -L "$sdk_link" ]; then
-            rm -f "$sdk_link"
-        fi
-        ln -sfn "$sdk_out/android-sdk" "$sdk_link"
-        echo "Linked Android SDK: $sdk_link -> $sdk_out/android-sdk"
-    fi
+use_env() {
+    local env=$1 ref=$2 check=${3:-} p
+    [[ -n $check ]] && command -v "$check" >/dev/null 2>&1 && return 0
+    for p in "${HOME:-}/opt/$env/bin/activate" "/mnt/$env/bin/activate" "/opt/$env/bin/activate"; do
+        if [[ -r $p ]]; then . "$p"; return 0; fi
+    done
+    printf 'Missing %s. Setup:\n  nix build %s -o ~/opt/%s\n' "$env" "$ref" "$env" >&2
+    return 1
 }
 
 detect_android_env() {
-    load_nix_profile_env
-
-    if [ -z "${ANDROID_HOME:-}" ]; then
-        echo "ERROR: ANDROID_HOME is unset. Run scripts/build-android.sh deps, then source env.sh."
-        exit 1
-    fi
-
-    if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-        local ndk_dir
-        ndk_dir=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)
-        if [ -z "$ndk_dir" ]; then
-            echo "ERROR: No Android NDK found under $ANDROID_HOME/ndk."
-            echo "Run: dmesh-android-sdk"
-            exit 1
-        fi
-        export ANDROID_NDK_HOME="$ndk_dir"
-    fi
-
+    use_env android-dev "path:devenv#android-dev" adb || exit 1
     export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 }
 
@@ -710,7 +652,6 @@ usage() {
 Usage: $0 [command] [release|debug]
 
 Commands:
-  deps                    Install Nix build dependencies into target/nix/profile.
   build [release|debug]   Build Android APKs with Gradle (reuses existing .so native libs). Default: build release.
   emulator                Start a headless emulator and wait for boot.
   install [release|debug] Build and install all apps on selected physical devices (default: release).
@@ -728,7 +669,6 @@ Commands:
 
 Environment:
   DMESH_REBUILD_RUST=1    Force rebuilding Rust native libraries before Gradle packaging.
-  DMESH_NIX_PROFILE       Nix profile path. Default: target/nix/profile.
   DMESH_ANDROID_ABIS      ABIs for libdmesh.so. Default: arm64-v8a.
   DMESH_UI_ANDROID_ABIS   ABIs for libdmeshui.so. Default: arm64-v8a.
   DMESH_UI_APPS           Apps receiving libdmeshui.so. Default: app-chat.
@@ -756,9 +696,6 @@ EOF
 main() {
     local cmd="${1:-build}"
     case "$cmd" in
-        deps)
-            install_nix_deps
-            ;;
         build)
             detect_android_env
             build_apps "${2:-release}"

@@ -7,7 +7,7 @@
 #   scripts/dev-mode.sh off     remove both (git-pinned standalone mode)
 #   scripts/dev-mode.sh status  show override, hook, sibling, and lockfile state
 #
-# env.sh stays passive: it only sets paths and never changes this state.
+# Activate rust-dev (. ~/opt/rust-dev/bin/activate) before running cargo.
 # scripts/build.sh follows it by default; DMESH_USE_LOCAL_SSH_MESH=1/0
 # (or CI=true) overrides for a single run.
 set -euo pipefail

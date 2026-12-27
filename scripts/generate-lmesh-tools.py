@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compose the one installed catalog from device entries and Linux handler API."""
+"""Generate and cross-check the lmesh JSON, CBOR and FVAL catalogs."""
 import json
 import os
 import shutil
@@ -7,105 +7,116 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from dmesh_api import TIERS, check_additional_device_methods, extract, private_methods, section_platforms, section_tiers
+
+TIERS = ('core', 'debug', 'internal')
+FORBIDDEN_DESC_SUBSTRINGS = (
+    'QUIC stream handler',
+    'on the local Linux mesh daemon',
+)
+
+LMESH_PROTOS = (
+    'proto/settings.proto',
+    'proto/transport.proto',
+    'proto/discovery.proto',
+    'proto/nan.proto',
+    'proto/telemetry.proto',
+    'proto/log.proto',
+    'proto/runtime.proto',
+    'proto/probe.proto',
+    'proto/module.proto',
+    'proto/boot.proto',
+    'proto/ble.proto',
+    'proto/diagnostic.proto',
+    'proto/radio.proto',
+    'proto/companion.proto',
+    'proto/net.proto',
+    'proto/linux/lmesh.proto',
+    'proto/linux/link.proto',
+    'proto/linux/object.proto',
+    'proto/linux/wifi.proto',
+)
 
 
-def run_fval_gen(api_path: str, out_tools: str, root: Path) -> None:
+def find_fval_gen(root: Path) -> tuple[list[str], Path | None]:
+    explicit = os.environ.get('DMESH_API_GEN')
+    if explicit:
+        return [explicit], None
     fval_dir = Path(os.environ.get('DMESH_FVAL_DIR') or os.environ.get('FVAL_DIR') or (root.parent / 'fval'))
     for rel in ('target/release/fval-gen', 'target/debug/fval-gen'):
         candidate = fval_dir / rel
         if candidate.is_file():
-            subprocess.run([str(candidate), '--api', api_path, '--out-tools', out_tools], check=True)
-            return
-    if (fval_dir / 'crates/fval-gen/Cargo.toml').is_file():
-        env = os.environ.copy()
-        env.pop('CARGO_TARGET_DIR', None)
-        subprocess.run(['cargo', 'run', '-p', 'fval-gen', '--', '--api', api_path, '--out-tools', out_tools],
-                       cwd=fval_dir, env=env, check=True)
-        return
+            return [str(candidate)], None
     gen_bin = shutil.which('fval-gen')
     if gen_bin:
-        subprocess.run([gen_bin, '--api', api_path, '--out-tools', out_tools], check=True)
-        return
-    upstream = Path(os.environ.get('DMESH_SSH_MESH_DIR', '/ws/rust/ssh-mesh'))
-    gen_pkg = 'fval-gen' if (upstream / 'crates/fval-gen/Cargo.toml').is_file() else 'mesh-api-gen'
-    upstream_env = os.environ.copy()
-    upstream_env.pop('CARGO_TARGET_DIR', None)
-    subprocess.run(['cargo', 'run', '-p', gen_pkg, '--', '--api', api_path, '--out-tools', out_tools],
-                   cwd=upstream, env=upstream_env, check=True)
+        return [gen_bin], None
+    if (fval_dir / 'crates/fval-gen/Cargo.toml').is_file():
+        return ['cargo', 'run', '-p', 'fval-gen', '--'], fval_dir
+    raise SystemExit('fval-gen not found; build /ws/fval or set DMESH_API_GEN')
 
 
-root = Path(__file__).resolve().parent.parent
-path = root / 'crates/lmesh/resources/tools.json'
-catalog = json.loads(path.read_text())
-check_additional_device_methods(catalog)
-if '--local-tools' in sys.argv:
-    local_path = Path(sys.argv[sys.argv.index('--local-tools') + 1])
-    local = json.loads(local_path.read_text())
-else:
-    with tempfile.NamedTemporaryFile(suffix='.json') as output:
-        with tempfile.NamedTemporaryFile(suffix='.md') as api:
-            Path(api.name).write_text(
-                extract('portable', 'L') + '\n' + extract('net', 'L') + '\n' + extract('linux')
-            )
-            run_fval_gen(api.name, output.name, root)
-        local = json.loads(Path(output.name).read_text())
-device = [tool for tool in catalog['tools'] if tool.get('x-dmesh-device')]
-seen = {tool['name'] for tool in device}
-# A device entry keeps its hand-maintained check flags, but its response schema
-# comes from the API.md table so the UI and CLI name the response tags.
-generated = {tool['name']: tool for tool in local}
-# Methods that only a device registers are not in the Linux catalog above, so
-# take their schemas from every portable method.
-if '--local-tools' not in sys.argv:
-    with tempfile.NamedTemporaryFile(suffix='.json') as output:
-        with tempfile.NamedTemporaryFile(suffix='.md') as api:
-            Path(api.name).write_text(extract('portable'))
-            run_fval_gen(api.name, output.name, root)
-        for tool in json.loads(Path(output.name).read_text()):
-            generated.setdefault(tool['name'], tool)
-for tool in device:
-    source = generated.get(tool['name'], {})
-    schema = source.get('outputSchema', {})
-    if schema.get('properties'):
-        tool['outputSchema'] = schema
-    # Probe's portable API tables own both schemas. Older device methods keep
-    # their hand-checked request tables until migrated to the same model.
-    request = source.get('inputSchema', {})
-    if request.get('properties') and (
-        tool['name'] in ('probe.start', 'probe.handler', 'transport.set')
-        or not tool['inputSchema'].get('properties')
-    ):
-        tool['inputSchema'] = request
-catalog['tools'] = device + [tool for tool in local if tool['name'] not in seen]
-# A section method that firmware (E) registers is addressable by the CLI: it is a device method
-# whether or not its entry was written by hand, so the catalog flag follows the Platforms line.
-by_name = {tool['name']: tool for tool in catalog['tools']}
-for name, platforms in section_platforms().items():
-    if 'E' not in platforms or name in private_methods():
-        continue
-    tool = by_name.get(name) or dict(generated.get(name) or {})
-    if not tool:
-        raise SystemExit(f'{name} is an E method with no generated schema')
-    if name not in by_name:
-        catalog['tools'].append(tool)
-        by_name[name] = tool
-    tool['x-dmesh-device'] = True
-    tool.setdefault('x-ui-visibility', 'advanced')
-    tool.setdefault('x-check-all', None)
-    tool.setdefault('x-check-all-platforms', None)
-# The tier of a section method is its `**Tier:**` line in the formal API document; a table-only
-# device method keeps the tier of its hand-written entry (check_additional_device_methods compares
-# it with the API.md table). Every tool must end up with one.
-tiers = section_tiers()
-for tool in catalog['tools']:
-    if tool['name'] in tiers:
-        tool['x-tier'] = tiers[tool['name']]
-    if tool.get('x-tier') not in TIERS:
-        raise SystemExit(f"{tool['name']} has no tier: add **Tier:** to its API.md section or a Tier column entry")
-generated = json.dumps(catalog, indent=2) + '\n'
-if '--check' in sys.argv:
-    if path.read_text() != generated:
-        raise SystemExit(f'{path} is stale; run scripts/generate-lmesh-tools.py')
-else:
-    path.write_text(generated)
+def main() -> int:
+    check = '--check' in sys.argv
+    root = Path(__file__).resolve().parent.parent
+    out_tools = root / 'crates/lmesh/resources/tools.json'
+    out_cbor = root / 'crates/lmesh/resources/api.cbor'
+    out_fval = out_cbor.with_name('schema.fval')
+
+    cmd_prefix, cwd = find_fval_gen(root)
+    env = os.environ.copy()
+    if cwd is not None:
+        env.pop('CARGO_TARGET_DIR', None)
+
+    with tempfile.TemporaryDirectory(prefix='lmesh-proto-') as tmp:
+        tmp_tools = Path(tmp) / 'tools.json'
+        tmp_cbor = Path(tmp) / 'api.cbor'
+        tmp_fval = Path(tmp) / 'schema.fval'
+        cmd = list(cmd_prefix)
+        for rel in LMESH_PROTOS:
+            cmd.extend(['--proto', str(root / rel)])
+        cmd.extend(['--out-tools', str(tmp_tools), '--out-api-cbor', str(tmp_cbor)])
+        cmd.extend(['--out-schema-fval', str(tmp_fval)])
+        subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+        tools = json.loads(tmp_tools.read_text())
+        if not isinstance(tools, list) or not tools:
+            raise SystemExit('generated tools catalog is empty or not a list')
+
+        for tool in tools:
+            name = tool.get('name', '<unnamed>')
+            desc = (tool.get('description') or '').strip()
+            if not desc:
+                raise SystemExit(f'{name} has an empty description')
+            for forbidden in FORBIDDEN_DESC_SUBSTRINGS:
+                if forbidden in desc:
+                    raise SystemExit(f'{name} description contains forbidden placeholder {forbidden!r}: {desc!r}')
+            tier = tool.get('x-tier')
+            if tier not in TIERS:
+                raise SystemExit(f'{name} has invalid or missing x-tier: {tier!r}')
+
+        rendered_tools = json.dumps({'tools': tools}, indent=2) + '\n'
+        rendered_cbor = tmp_cbor.read_bytes()
+        rendered_fval = tmp_fval.read_bytes()
+        decoded = Path(tmp) / 'decoded.json'
+        subprocess.run([*cmd_prefix, '--schema', str(tmp_fval), '--out-tools', str(decoded)],
+                       cwd=cwd, env=env, check=True)
+        if json.loads(decoded.read_text()) != tools:
+            raise SystemExit('schema.fval round trip changed the lmesh tools catalog')
+
+    if check:
+        if not out_tools.is_file() or out_tools.read_text() != rendered_tools:
+            raise SystemExit(f'{out_tools} is stale; run scripts/generate-lmesh-tools.py')
+        if not out_cbor.is_file() or out_cbor.read_bytes() != rendered_cbor:
+            raise SystemExit(f'{out_cbor} is stale; run scripts/generate-lmesh-tools.py')
+        if not out_fval.is_file() or out_fval.read_bytes() != rendered_fval:
+            raise SystemExit(f'{out_fval} is stale; run scripts/generate-lmesh-tools.py')
+        return 0
+
+    out_tools.parent.mkdir(parents=True, exist_ok=True)
+    out_tools.write_text(rendered_tools)
+    out_cbor.write_bytes(rendered_cbor)
+    out_fval.write_bytes(rendered_fval)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
