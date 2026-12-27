@@ -57,6 +57,22 @@ fn flatten_value(value: &Value, prefix: &str, out: &mut String, depth: usize) {
                 out.push_str(": [");
                 out.push_str(&items.join(", "));
                 out.push_str("]\n");
+            } else if let Some(first) = arr[0].as_object()
+                && !first.is_empty()
+                && arr.iter().all(|v| {
+                    v.as_object().is_some_and(|row| {
+                        row.keys().eq(first.keys())
+                            && row
+                                .values()
+                                .all(|cell| !cell.is_object() && !cell.is_array())
+                    })
+                })
+            {
+                if !prefix.is_empty() {
+                    out.push_str(prefix);
+                    out.push_str(":\n");
+                }
+                out.push_str(&render_table(value));
             } else if arr.iter().all(|v| v.is_object()) {
                 for (i, item) in arr.iter().enumerate() {
                     let key = format!("{}.{}", prefix, i);
@@ -81,7 +97,7 @@ fn render_scalar(value: &Value) -> String {
         Value::Null => "(empty)".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
+        Value::String(s) => s.replace(char::is_control, " "),
         Value::Array(a) => {
             if a.len() <= 3 {
                 let items: Vec<String> = a.iter().map(render_scalar).collect();
@@ -205,6 +221,16 @@ fn render_table(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scan_rows_render_as_a_table_without_terminal_controls() {
+        let text = render_json_flat(&json!({"entries":[
+            {"ssid":"a\u{1b}b", "channel":6}, {"ssid":"c", "channel":11}
+        ]}));
+        assert!(text.contains("channel | ssid"));
+        assert!(text.contains("a b"));
+        assert!(!text.contains("entries.0"));
+    }
 
     #[test]
     fn flat_object() {

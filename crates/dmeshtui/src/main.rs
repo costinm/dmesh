@@ -1,5 +1,7 @@
 use std::io;
 use std::time::Duration;
+mod hosts;
+mod wifi;
 
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -8,8 +10,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use dmeshtui::browser::CommandBrowser;
-use dmeshtui::commands::{discover_commands, discover_services};
-use dmeshtui::local::{LocalMeshSocket, MeshSocketOptions};
+use dmeshtui::commands::discover_commands;
+use dmeshtui::local::LocalMeshSocket as Client;
 use dmeshtui::{MeshClient, Role, UiModel};
 use ratatui::Frame;
 use ratatui::Terminal;
@@ -28,51 +30,60 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "dmeshtui", about = "Terminal UI for local mesh JSONL sockets")]
+#[command(name = "dmeshtui", about = "Terminal UI for mesh services")]
 struct Args {
-    #[arg(long)]
-    app: Option<String>,
+    /// FVal4 service socket (absolute path or unix:///path).
+    #[arg(long, conflicts_with_all = ["gateway", "remote"], value_parser = socket_path)]
+    endpoint: Option<std::path::PathBuf>,
+    /// FVal4 gateway socket for directed requests.
+    #[arg(long, value_parser = socket_path)]
+    gateway: Option<std::path::PathBuf>,
+    /// Device name, FQDN or ID resolved by the local mesh gateway.
     #[arg(long)]
     remote: Option<String>,
-    #[arg(long)]
-    target_app: Option<String>,
-    #[arg(long, default_value = "mesh.remote.jsonl")]
-    remote_method: String,
+    /// Service catalog to use for raw commands.
+    #[arg(long, alias = "target-app", default_value = "lmesh")]
+    app: String,
     #[arg(long)]
     max_messages: Option<usize>,
 }
 
-fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> anyhow::Result<()> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let services = discover_services(&cwd);
-    let commands = discover_commands(&cwd);
+fn socket_path(value: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(value.strip_prefix("unix://").unwrap_or(value));
+    if !path.is_absolute() {
+        return Err("Expected an absolute FVal4 seqpacket socket path".into());
+    }
+    Ok(path)
+}
 
-    let mut model = UiModel::new("DMesh TUI");
+fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> anyhow::Result<()> {
+    let mut client = Client::new(args.app.clone(), args.endpoint, args.gateway, args.remote)?;
+    let (commands, services) = discover_commands();
+    let mut model = UiModel::new(client.label());
+    model.active_service = args.app;
     if let Some(max) = args.max_messages {
         model.max_messages = max;
     }
-
-    let first_connected = services.iter().find(|s| s.connected);
-    if let Some(svc) = first_connected {
-        model.active_service = svc.name.clone();
-    } else if let Some(svc) = services.first() {
-        model.active_service = svc.name.clone();
+    if commands.is_empty() {
+        model.push_error("No installed schemas. Check the DMesh package or MESH_SCHEMA_DIR.");
     }
+    let mut browser = CommandBrowser::new(commands, services);
 
-    let mut browser = CommandBrowser::new(commands, services.clone());
-    let mut client = LocalMeshSocket::from_options(MeshSocketOptions {
-        app: Some(model.active_service.clone()),
-        socket: None,
-        remote: args.remote,
-        target_app: args.target_app,
-        remote_method: Some(args.remote_method),
-    })?;
-
+    let mut wifi = None;
+    let mut picker: Option<hosts::Picker> = None;
     loop {
         for event_line in client.poll()? {
             model.push_response(event_line.clone(), event_line);
         }
-        terminal.draw(|frame| draw(frame, &model, &browser))?;
+        terminal.draw(|frame| {
+            if let Some(view) = &mut picker {
+                view.draw(frame);
+            } else if let Some(view) = &wifi {
+                wifi::draw(frame, view, &model.title);
+            } else {
+                draw(frame, &model, &browser);
+            }
+        })?;
 
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -83,12 +94,93 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
         if key.kind != KeyEventKind::Press {
             continue;
         }
-
-        handle_key(&mut model, &mut browser, &mut client, &key)?;
-
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(());
         }
+        if let Some(view) = &mut wifi {
+            if !view.key(key.code, &mut client) {
+                wifi = None;
+            }
+            continue;
+        }
+        if let Some(view) = &mut picker {
+            match key.code {
+                KeyCode::Esc => picker = None,
+                KeyCode::Up => view.state.select_previous(),
+                KeyCode::Down => view.state.select_next(),
+                KeyCode::Char('r') => *view = hosts::Picker::load(),
+                KeyCode::Enter => {
+                    if let Some(dest) = view.selected() {
+                        select_target(&mut model, &mut client, Some(dest));
+                        picker = None;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if !model.show_palette
+            && (key.code == KeyCode::F(3)
+                || (key.code == KeyCode::Enter && model.input.trim() == "/hosts"))
+        {
+            model.input.clear();
+            picker = Some(hosts::Picker::load());
+            continue;
+        }
+        if !model.show_palette
+            && (key.code == KeyCode::F(2)
+                || (key.code == KeyCode::Enter && model.input.trim() == "/wifi"))
+        {
+            model.input.clear();
+            let mut view = wifi::View::default();
+            view.key(KeyCode::Char('r'), &mut client);
+            wifi = Some(view);
+            continue;
+        }
+        if key.code == KeyCode::Enter && !model.show_palette {
+            let line = model.input.trim();
+            if line == "/quit" {
+                return Ok(());
+            }
+            if line == "/local" || line.starts_with("/connect ") {
+                let target = line
+                    .strip_prefix("/connect ")
+                    .map(str::trim)
+                    .map(str::to_owned);
+                select_target(&mut model, &mut client, target.as_deref());
+                model.input.clear();
+                continue;
+            }
+            if matches!(line, "/inbox" | "/chat") {
+                // Reuse the owner's local Maildir UI. No content enters the RPC
+                // history or the selected remote service.
+                let view = if line == "/chat" { "chat" } else { "mail" };
+                model.input.clear();
+                restore_terminal(terminal)?;
+                let result = std::process::Command::new("remote-notify")
+                    .args(["tui", "--view", view])
+                    .status();
+                *terminal = setup_terminal()?;
+                match result {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => model.push_error(format!("Local inbox exited: {status}")),
+                    Err(err) => model.push_error(format!("Local remote-notify: {err}")),
+                }
+                continue;
+            }
+        }
+
+        handle_key(&mut model, &mut browser, &mut client, &key)?;
+    }
+}
+
+fn select_target(model: &mut UiModel, client: &mut Client, target: Option<&str>) {
+    match client.select_target(target) {
+        Ok(()) => {
+            model.title = client.label();
+            model.push_system(format!("Destination: {}", model.title));
+        }
+        Err(e) => model.push_error(e.to_string()),
     }
 }
 
@@ -97,7 +189,7 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
 fn handle_key(
     model: &mut UiModel,
     browser: &mut CommandBrowser,
-    client: &mut LocalMeshSocket,
+    client: &mut Client,
     key: &crossterm::event::KeyEvent,
 ) -> anyhow::Result<bool> {
     // Ctrl-P: toggle command palette
@@ -135,7 +227,7 @@ fn handle_key(
 fn handle_palette_key(
     model: &mut UiModel,
     browser: &mut CommandBrowser,
-    client: &mut LocalMeshSocket,
+    client: &mut Client,
     key: &crossterm::event::KeyEvent,
 ) -> anyhow::Result<bool> {
     let exiting = match key.code {
@@ -174,7 +266,7 @@ fn handle_palette_key(
                     if param.required {
                         model.input.push(' ');
                         model.input.push_str(&param.name);
-                        model.input.push_str(": ");
+                        model.input.push('=');
                     }
                 }
             }
@@ -190,7 +282,7 @@ fn handle_palette_key(
 fn handle_normal_key(
     model: &mut UiModel,
     browser: &CommandBrowser,
-    client: &mut LocalMeshSocket,
+    client: &mut Client,
     key: &crossterm::event::KeyEvent,
 ) -> anyhow::Result<bool> {
     match key.code {
@@ -264,7 +356,7 @@ fn draw_content(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
     }
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    let max_width = area.width.saturating_sub(4) as usize;
+    let max_width = area.width.saturating_sub(2).max(1) as usize;
 
     for msg in messages {
         let (prefix, color) = match msg.role {
@@ -273,24 +365,19 @@ fn draw_content(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
             Role::System => ("  ", Color::Cyan),
         };
 
-        let content_lines: Vec<&str> = msg.content.lines().collect();
-        if content_lines.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!("{}(empty)", prefix),
-                Style::default().fg(color),
-            )));
-        } else {
-            let first_line: String = content_lines[0].chars().take(max_width).collect();
-            lines.push(Line::from(Span::styled(
-                format!("{}{}", prefix, first_line),
-                Style::default().fg(color),
-            )));
-            for line in content_lines.iter().skip(1) {
-                let truncated: String = line.chars().take(max_width).collect();
+        let mut indent = prefix;
+        for line in msg.content.split('\n') {
+            let mut chars = line.chars();
+            loop {
+                let chunk: String = chars.by_ref().take(max_width).collect();
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", truncated),
+                    format!("{indent}{chunk}"),
                     Style::default().fg(color),
                 )));
+                indent = "  ";
+                if chars.as_str().is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -313,8 +400,8 @@ fn draw_status_bar(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(format!(
-            "{} | {} msgs | Ctrl-P:commands Ctrl-N:switch /help{}",
-            service, msg_count, palette_indicator
+            "{} | {} | {} msgs | F2:Wi-Fi F3:hosts Ctrl-P:commands /help{}",
+            model.title, service, msg_count, palette_indicator
         ))
         .style(Style::default().fg(Color::Black).bg(Color::Gray)),
         area,
@@ -324,18 +411,18 @@ fn draw_status_bar(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
 // ============ COMMAND PALETTE (centered overlay) ============
 
 fn draw_palette(frame: &mut Frame<'_>, browser: &CommandBrowser, screen: Rect) {
-    let palette_w = (screen.width.max(40)).min(100);
+    let palette_w = screen.width.min(100);
     let matches = browser.matches();
     let command_count = matches.len();
     let max_visible = (screen.height.saturating_sub(6)) as usize;
     let visible_count = command_count.min(max_visible);
-    let palette_h = (2 + visible_count as u16).min(screen.height.saturating_sub(1));
+    let palette_h = (3 + visible_count as u16).min(screen.height.saturating_sub(2));
 
     let palette_area = Rect {
         x: (screen.width - palette_w) / 2,
         y: 2,
         width: palette_w,
-        height: palette_h.min(screen.height - 1),
+        height: palette_h,
     };
 
     frame.render_widget(Clear, palette_area);
@@ -359,8 +446,8 @@ fn draw_palette(frame: &mut Frame<'_>, browser: &CommandBrowser, screen: Rect) {
 
     if !matches.is_empty() && inner[1].height > 0 {
         let sel = browser.selected_index();
-        let entries = browser.entries();
-        let visible_height = inner[1].height as usize;
+        let entries = browser.all_commands();
+        let visible_height = inner[1].height.saturating_sub(2) as usize;
 
         let skip = if sel >= visible_height {
             sel - visible_height + 1
@@ -376,31 +463,28 @@ fn draw_palette(frame: &mut Frame<'_>, browser: &CommandBrowser, screen: Rect) {
                 break;
             }
             let entry = &entries[idx];
-            if entry.kind == dmeshtui::browser::EntryKind::Header {
-                continue;
-            }
             let is_selected = match_idx == sel;
             let style = if is_selected {
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::Yellow)
                     .add_modifier(Modifier::BOLD)
-            } else if !entry.connected {
-                Style::default().fg(Color::DarkGray)
             } else {
                 Style::default().fg(Color::White)
             };
-            let params: Vec<String> = browser
-                .all_commands()
-                .get(entry.index)
-                .map(|cmd| {
-                    cmd.params
-                        .iter()
-                        .filter(|p| p.required)
-                        .map(|p| format!("{}:{}", p.name, p.param_type))
-                        .collect()
+            let params: Vec<String> = entry
+                .params
+                .iter()
+                .filter(|p| is_selected || p.required)
+                .map(|p| {
+                    format!(
+                        "{}{}:{}",
+                        p.name,
+                        if p.required { "" } else { "?" },
+                        p.param_type
+                    )
                 })
-                .unwrap_or_default();
+                .collect();
             let param_str = if params.is_empty() {
                 String::new()
             } else {
@@ -411,7 +495,7 @@ fn draw_palette(frame: &mut Frame<'_>, browser: &CommandBrowser, screen: Rect) {
             } else {
                 &entry.description
             };
-            let text = format!("{}: {}{}", entry.name, desc, param_str);
+            let text = format!("{} · {}{}: {}", entry.service, entry.name, param_str, desc);
             items.push(ListItem::new(text).style(style));
             shown += 1;
         }

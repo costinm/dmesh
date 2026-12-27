@@ -1,244 +1,238 @@
 use crate::MeshClient;
-use anyhow::Context;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use anyhow::{Context, Result, ensure};
+use mesh::{catalog::service_catalog_resolver, tagged::TaggedRecord};
+use serde_json::Value;
+use std::os::unix::fs::FileTypeExt;
+use std::{path::PathBuf, time::Duration};
+use tokio::runtime::Runtime;
+
+fn socket_path_for(service: &str) -> PathBuf {
+    let candidates = mesh::paths::service_socket_candidates(service);
+    candidates
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "fval"))
+        .find(|path| path.metadata().is_ok_and(|m| m.file_type().is_socket()))
+        .unwrap_or_else(|| mesh::paths::system_service_cbor_socket(service))
+}
+
+fn logical_destination(dest: &str) -> bool {
+    !dest.is_empty()
+        && dest.len() <= 253
+        && dest.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+}
 
 pub struct LocalMeshSocket {
-    active_service: String,
-    socket_path: PathBuf,
-    remote: Option<RemoteTarget>,
+    service: String,
+    endpoint: Option<PathBuf>,
+    gateway: Option<PathBuf>,
+    remote: Option<String>,
+    runtime: Runtime,
 }
 
 impl LocalMeshSocket {
-    pub fn from_env() -> Self {
-        Self::from_options(MeshSocketOptions::default()).unwrap_or_else(|err| {
-            eprintln!("failed to configure dmeshtui mesh socket: {err}");
-            let app = "mesh-init".to_owned();
-            Self {
-                socket_path: socket_path_for(&app),
-                active_service: app,
-                remote: None,
-            }
-        })
-    }
-
-    pub fn from_options(options: MeshSocketOptions) -> anyhow::Result<Self> {
-        let remote = options
-            .remote
-            .or_else(|| std::env::var("DMESHTUI_REMOTE").ok())
-            .filter(|remote| !remote.is_empty());
-        let app = options
-            .app
-            .or_else(|| std::env::var("DMESHTUI_MESH_APP").ok())
-            .unwrap_or_else(|| {
-                if remote.is_some() {
-                    "ssh-mesh".to_owned()
-                } else {
-                    "mesh-init".to_owned()
-                }
-            });
-
-        let socket_path = options
-            .socket
-            .or_else(|| std::env::var_os("DMESHTUI_MESH_SOCK").map(PathBuf::from))
-            .unwrap_or_else(|| socket_path_for(&app));
-        let remote = remote.map(|node| RemoteTarget {
-            node,
-            app: options
-                .target_app
-                .or_else(|| std::env::var("DMESHTUI_TARGET_APP").ok())
-                .unwrap_or_else(|| "mesh-init".to_owned()),
-            method: options
-                .remote_method
-                .or_else(|| std::env::var("DMESHTUI_REMOTE_METHOD").ok())
-                .unwrap_or_else(|| "mesh.remote.jsonl".to_owned()),
-        });
-        Ok(Self {
-            active_service: app,
-            socket_path,
-            remote,
-        })
-    }
-
-    pub fn new_for_service(service: &str, socket_path: PathBuf) -> Self {
-        Self {
-            active_service: service.to_string(),
-            socket_path,
+    pub fn new(
+        service: String,
+        endpoint: Option<PathBuf>,
+        gateway: Option<PathBuf>,
+        remote: Option<String>,
+    ) -> Result<Self> {
+        mesh::catalog::validate_component(&service)?;
+        let mut client = Self {
+            service,
+            endpoint: endpoint
+                .or_else(|| std::env::var_os("DMESHTUI_MESH_SOCK").map(PathBuf::from)),
+            gateway: gateway.or_else(|| {
+                ["MESH_GATEWAY_SOCKET", "SSH_MESH_SOCKET"]
+                    .into_iter()
+                    .filter_map(std::env::var_os)
+                    .map(PathBuf::from)
+                    .find(|p| p.is_absolute())
+            }),
             remote: None,
-        }
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
+        };
+        client.select_target(remote.as_deref())?;
+        Ok(client)
     }
 
-    pub fn active_service(&self) -> &str {
-        &self.active_service
+    pub fn select_target(&mut self, target: Option<&str>) -> Result<()> {
+        if let Some(dest) = target {
+            ensure!(
+                logical_destination(dest),
+                "Use a device name, FQDN or device ID; the mesh selects the route"
+            );
+            ensure!(
+                self.endpoint.is_none(),
+                "Use --gateway instead of a fixed service socket for remote calls"
+            );
+        }
+        self.remote = target.map(str::to_owned);
+        Ok(())
     }
 
     pub fn set_active_service(&mut self, service: &str) {
-        self.active_service = service.to_string();
-        self.socket_path = socket_path_for(service);
+        self.service = service.to_owned();
     }
 
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+    pub fn label(&self) -> String {
+        match (&self.remote, &self.endpoint) {
+            (Some(dest), _) => format!("Via gateway → {dest}"),
+            (_, Some(path)) => format!("FVal4 · {}", path.display()),
+            _ => "Local · FVal4".into(),
+        }
     }
 
-    pub fn is_socket_available(&self) -> bool {
-        self.socket_path.exists()
+    fn exchange(
+        &self,
+        mut request: TaggedRecord,
+        service: &str,
+        catalog: &mesh::tagged::TaggedCatalog,
+    ) -> Result<Value> {
+        if let Some(dest) = &self.remote {
+            ensure!(
+                request.to.is_none(),
+                "A destination is already selected; use /local to change it"
+            );
+            request.to = Some(dest.clone().into());
+        }
+        if let Some(to) = &request.to {
+            ensure!(
+                to.as_str().is_some_and(logical_destination),
+                "Expected a logical device destination"
+            );
+        }
+        let directed = request.to.is_some();
+        let socket = if directed {
+            ensure!(self.endpoint.is_none(), "Directed calls require a gateway");
+            self.gateway
+                .clone()
+                .unwrap_or_else(|| socket_path_for("ssh-mesh"))
+        } else {
+            self.endpoint
+                .clone()
+                .unwrap_or_else(|| socket_path_for(service))
+        };
+        request.id = Some(1.into());
+        let wire = catalog.prepare_cbor_record(&request);
+        let reply = self
+            .runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(18),
+                    mesh::rpc::call_seqpacket_record(&socket, &wire),
+                )
+                .await
+            })
+            .context("RPC timed out")?
+            .with_context(|| {
+                format!(
+                    "{} FVal4 seqpacket {} unavailable",
+                    if directed { "Gateway" } else { "Service" },
+                    socket.display()
+                )
+            })?
+            .context("Missing RPC reply")?;
+        ensure!(reply.id == request.id, "Mismatched RPC reply");
+        if let Some(err) = &reply.error {
+            anyhow::bail!("{err}");
+        }
+        Ok(catalog.to_jsonl_response(&request, &reply))
+    }
+
+    pub fn wifi_call(&self, method: &str, args: Value) -> Result<Value> {
+        let resolved = service_catalog_resolver().require("lmesh")?;
+        let catalog = &resolved.catalog;
+        ensure!(
+            catalog.method(method).is_some(),
+            "Missing lmesh method {method}"
+        );
+        let request = catalog.record_from_value(method, &args)?;
+        let reply = self.exchange(request, "lmesh", catalog)?;
+        reply.get("result").cloned().context("Missing Wi-Fi result")
     }
 }
 
 impl MeshClient for LocalMeshSocket {
-    fn send_command(&mut self, line: &str) -> anyhow::Result<String> {
-        let request = MeshRequest::parse(line)?;
-        let request = match &self.remote {
-            Some(remote) => remote.wrap_request(request.to_json_value()),
-            None => request.to_json_value(),
-        };
-        let mut stream = UnixStream::connect(&self.socket_path).with_context(|| {
-            format!(
-                "failed to connect to {} socket at {}",
-                self.active_service,
-                self.socket_path.display()
-            )
-        })?;
-
-        serde_json::to_writer(&mut stream, &request)?;
-        stream.write_all(b"\n")?;
-        stream.flush()?;
-        stream.shutdown(std::net::Shutdown::Write).ok();
-
-        let mut response = String::new();
-        let mut reader = BufReader::new(stream);
-        reader.read_line(&mut response).with_context(|| {
-            format!(
-                "failed to read response from {} socket at {}",
-                self.active_service,
-                self.socket_path.display()
-            )
-        })?;
-
-        let response = response.trim();
-        if response.is_empty() {
-            anyhow::bail!("empty response from {}", self.socket_path.display());
-        }
-        Ok(response.to_string())
-    }
-}
-
-pub type LocalMeshCommand = LocalMeshSocket;
-
-#[derive(Default)]
-pub struct MeshSocketOptions {
-    pub app: Option<String>,
-    pub socket: Option<PathBuf>,
-    pub remote: Option<String>,
-    pub target_app: Option<String>,
-    pub remote_method: Option<String>,
-}
-
-struct RemoteTarget {
-    node: String,
-    app: String,
-    method: String,
-}
-
-impl RemoteTarget {
-    fn wrap_request(&self, request: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
-            "method": self.method,
-            "node": self.node,
-            "app": self.app,
-            "data": request,
-        })
-    }
-}
-
-struct MeshRequest {
-    method: String,
-    params: Option<String>,
-}
-
-impl MeshRequest {
-    fn parse(line: &str) -> anyhow::Result<Self> {
-        let line = line.trim();
-        if line.is_empty() {
-            anyhow::bail!("empty command");
-        }
-
-        let (method, rest) = line
+    fn send_command(&mut self, line: &str) -> Result<String> {
+        let (name, args) = line
+            .trim()
             .split_once(char::is_whitespace)
-            .map(|(method, rest)| (method, rest.trim()))
-            .unwrap_or((line, ""));
-        if method.is_empty() {
-            anyhow::bail!("missing method");
-        }
-
-        let params = if rest.is_empty() {
-            None
-        } else if rest.starts_with('{') {
-            let value: serde_json::Value = serde_json::from_str(rest)
-                .with_context(|| format!("invalid JSON object params: {}", rest))?;
-            if !value.is_object() {
-                anyhow::bail!("params must be a JSON object");
-            }
-            Some(rest.to_owned())
+            .unwrap_or((line.trim(), ""));
+        let resolved = service_catalog_resolver().require(&self.service)?;
+        let catalog = &resolved.catalog;
+        let qualified = format!("{}.{name}", self.service);
+        let method = if catalog.method(name).is_some() {
+            name
         } else {
-            let mut params = serde_json::Map::new();
-            params.insert(
-                "text".to_owned(),
-                serde_json::Value::String(rest.to_owned()),
-            );
-            Some(serde_json::Value::Object(params).to_string())
+            &qualified
         };
-
-        Ok(Self {
-            method: method.to_owned(),
-            params,
-        })
-    }
-
-    fn to_json_value(&self) -> serde_json::Value {
-        let mut request = serde_json::Map::new();
-        request.insert(
-            "method".to_owned(),
-            serde_json::Value::String(self.method.clone()),
+        ensure!(
+            catalog.method(method).is_some(),
+            "Unknown method {name} in {}. Ctrl-P selects a service and method.",
+            self.service
         );
-        if let Some(params) = &self.params {
-            if let Ok(serde_json::Value::Object(params)) =
-                serde_json::from_str::<serde_json::Value>(params)
-            {
-                for (key, value) in params {
-                    request.insert(key, value);
-                }
-            }
-        }
-        serde_json::Value::Object(request)
+        let request = if args.trim_start().starts_with('{') {
+            catalog.record_from_value(method, &serde_json::from_str(args)?)?
+        } else {
+            catalog.parse_text(&format!("{method} {args}"))?
+        };
+        Ok(self.exchange(request, &self.service, catalog)?.to_string())
     }
 }
 
-pub fn socket_path_for(app: &str) -> PathBuf {
-    if let Some(path) = std::env::var_os("DMESHTUI_MESH_SOCK") {
-        return PathBuf::from(path);
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh::{seqpacket::UnixSeqpacketListener, tagged::TaggedCatalog, wire::response_ok};
+    use serde_json::json;
 
-    let env_prefix = app.to_uppercase().replace('-', "_");
-    if let Some(path) = std::env::var_os(format!("{}_UDS", env_prefix)) {
-        return PathBuf::from(path);
+    #[test]
+    fn local_and_directed_fval4_calls() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let socket = dir.path().join("test.fval");
+        let catalog =
+            TaggedCatalog::from_api_cbor(include_bytes!("../../lmesh/resources/schema.fval"))?;
+        let mut client = LocalMeshSocket::new("lmesh".into(), Some(socket.clone()), None, None)?;
+        assert!(client.select_target(Some("example.test")).is_err());
+        let listener = {
+            let _guard = client.runtime.enter();
+            UnixSeqpacketListener::bind(&socket)?
+        };
+        let server = client.runtime.spawn(async move {
+            for dest in [None, Some(json!("example.test"))] {
+                let peer = listener.accept().await?;
+                let (req, _) = peer.recv_fval_record().await?.unwrap();
+                assert_eq!(req.to, dest);
+                assert_eq!(req.component, mesh::tagged::NameOrTag::Tag(225));
+                assert_eq!(req.method, mesh::tagged::NameOrTag::Tag(1));
+                peer.send_fval_record(&response_ok(req.id.unwrap(), json!({"iface":"test"})), &[])
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        let raw = catalog.parse_text("net.status iface=test")?;
+        assert_eq!(
+            client.exchange(raw, "lmesh", &catalog)?["result"]["iface"],
+            "test"
+        );
+        client.gateway = client.endpoint.take();
+        client.select_target(Some("example.test"))?;
+        let request = catalog.record_from_value("net.status", &json!({"iface":"test"}))?;
+        assert_eq!(
+            client.exchange(request, "lmesh", &catalog)?["result"]["iface"],
+            "test"
+        );
+        client.runtime.block_on(server)??;
+        client.select_target(None)?;
+        assert!(client.remote.is_none());
+        Ok(())
     }
-    if let Some(run_dir) = std::env::var_os(format!("{}_RUN", env_prefix)) {
-        return PathBuf::from(run_dir).join("control.sock");
-    }
-
-    if let Some(base) = std::env::var_os("MESH_RUN_BASE") {
-        return PathBuf::from(base).join(app).join("mesh.sock");
-    }
-    if let Some(root) = std::env::var_os("MESH_HOME") {
-        return PathBuf::from(root)
-            .join("run")
-            .join("mesh")
-            .join(app)
-            .join("mesh.sock");
-    }
-
-    PathBuf::from("/run/mesh").join(app).join("mesh.sock")
 }

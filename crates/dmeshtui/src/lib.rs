@@ -68,7 +68,7 @@ impl UiModel {
         let mut conv = Conversation::new("local");
         conv.push(
             Role::System,
-            "dmeshtui ready. Ctrl-P=commands, Ctrl-Tab=switch service, /help for keys.",
+            "F2 Wi-Fi · F3 hosts · Ctrl-P commands · Tab switch service · /help for keys",
         );
         Self {
             title: title.into(),
@@ -186,7 +186,7 @@ impl UiModel {
                 let formatted = format_response(&reply);
                 self.push_response(formatted, reply);
             }
-            Err(err) => self.push_error(err.to_string()),
+            Err(err) => self.push_error(format!("{err:#}")),
         }
     }
 
@@ -266,6 +266,12 @@ Ctrl-N       - Cycle active service
 Tab          - Cycle active service
 Esc          - Close palette
 /help        - Show this help
+/wifi or F2  - Wi-Fi status, scan, check best access point, connect
+/hosts or F3 - Browse configuration and retained discovery files
+/connect DEST - Select a destination through the local FVal4 gateway
+/local       - Return to the local service
+/inbox       - Local notification mail (remote-notify; q returns)
+/chat        - Local notification topics (remote-notify; q returns)
 /save        - Save current conversation
 /sessions    - List saved conversations
 /quit        - Exit

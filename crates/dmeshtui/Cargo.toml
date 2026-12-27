@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = ["terminal"]
-terminal = ["dep:clap", "dep:crossterm", "dep:ratatui"]
+terminal = ["dep:clap", "dep:crossterm", "dep:ratatui", "dep:mesh", "dep:tokio", "dep:base64", "dep:toml"]
 
 [lib]
 name = "dmeshtui"
@@ -18,6 +18,10 @@ required-features = ["terminal"]
 
 [dependencies]
 anyhow = "1"
+base64 = { version = "0.22", optional = true }
+mesh = { workspace = true, optional = true }
+toml = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["rt", "net", "time"], optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,3 +29,6 @@ fuzzy-matcher = "0.3"
 
 crossterm = { version = "0.28", optional = true }
 ratatui = { version = "0.29", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
