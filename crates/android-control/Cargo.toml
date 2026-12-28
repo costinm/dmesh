@@ -40,7 +40,7 @@ hkdf = "0.12.4"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 rustls-pemfile = "2"
-tokio-rustls = "0.26"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rcgen = "0.14"
 
 # Host-side mDNS discovery of pairing/connect services.

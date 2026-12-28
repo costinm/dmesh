@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate discovery schema artifacts from canonical proto/discovery.proto."""
+"""Generate Linux Rust codecs, the edge schema and Android assets with fval-gen."""
 import os
 import shutil
 import subprocess
@@ -11,16 +11,16 @@ def find_fval_gen(root: Path) -> tuple[list[str], Path | None]:
     explicit = os.environ.get('DMESH_API_GEN')
     if explicit:
         return [explicit], None
+    gen_bin = shutil.which('fval-gen')
+    if gen_bin:
+        return [gen_bin], None
     fval_root = Path(os.environ.get('DMESH_FVAL_DIR') or os.environ.get('FVAL_DIR') or (root.parent / 'fval'))
     for rel in ('target/release/fval-gen', 'target/debug/fval-gen'):
         candidate = fval_root / rel
         if candidate.is_file():
             return [str(candidate)], None
-    gen_bin = shutil.which('fval-gen')
-    if gen_bin:
-        return [gen_bin], None
     if (fval_root / 'crates/fval-gen/Cargo.toml').is_file():
-        return ['cargo', 'run', '-p', 'fval-gen', '--'], fval_root
+        return ['cargo', 'run', '--manifest-path', str(fval_root / 'crates/fval-gen/Cargo.toml'), '--'], root
     raise SystemExit('fval-gen is required; build /ws/fval or set DMESH_API_GEN')
 
 
@@ -32,10 +32,22 @@ def main() -> int:
     if cwd is not None:
         env.pop('CARGO_TARGET_DIR', None)
 
-    lmesh_cmd = [sys.executable, str(root / 'scripts/generate-lmesh-tools.py')]
-    if check:
-        lmesh_cmd.append('--check')
-    subprocess.run(lmesh_cmd, check=True)
+    linux = ('lmesh', 'link', 'object', 'wifi')
+    common = ('settings', 'transport', 'discovery', 'nan', 'telemetry', 'log',
+              'runtime', 'probe', 'module', 'boot', 'ble', 'diagnostic', 'radio',
+              'companion', 'net')
+    sources = [root / f'proto/{name}.proto' for name in common]
+    sources.extend(root / f'proto/linux/{name}.proto' for name in linux)
+    args = [arg for source in sources for arg in ('--proto', str(source.relative_to(root)))]
+    subprocess.run([*cmd_prefix, *args, '--out-schema-fval',
+                    str(root / 'crates/lmesh/resources/schema.fval'),
+                    *(['--check'] if check else [])], cwd=root, env=env, check=True)
+
+    for name in linux:
+        output = root / 'crates/lmesh-wifi/src/mesh_core/api' / f'{name}.rs'
+        subprocess.run([*cmd_prefix, '--proto', str(root / f'proto/linux/{name}.proto'),
+                        '--out-rust', str(output), '--rust-tags', *(['--check'] if check else [])],
+                       cwd=cwd, env=env, check=True)
 
     fval_args = list(cmd_prefix) + [
         '--proto', str(root / 'proto/discovery.proto'),

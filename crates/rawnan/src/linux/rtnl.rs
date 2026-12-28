@@ -140,6 +140,190 @@ fn interface_inet6_entries(iface: &str) -> Vec<(std::net::Ipv6Addr, u32)> {
         .collect()
 }
 
+fn parse_if_inet6_has_ready_global(contents: &str, iface: &str) -> bool {
+    contents.lines().any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() != 6 || fields[5] != iface || fields[0].len() != 32 {
+            return false;
+        }
+        let (Ok(scope), Ok(flags)) = (
+            u32::from_str_radix(fields[3], 16),
+            u32::from_str_radix(fields[4], 16),
+        ) else {
+            return false;
+        };
+        if scope != 0x00 || (flags & (IPV6_ADDR_TENTATIVE | IPV6_ADDR_DEPRECATED)) != 0 {
+            return false;
+        }
+        let mut bytes = [0_u8; 16];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            let Ok(value) = u8::from_str_radix(&fields[0][index * 2..index * 2 + 2], 16) else {
+                return false;
+            };
+            *byte = value;
+        }
+        let addr = std::net::Ipv6Addr::from(bytes);
+        !addr.is_unicast_link_local() && !addr.is_loopback() && !addr.is_unspecified()
+    })
+}
+
+pub fn has_ready_global_ipv6(iface: &str) -> bool {
+    std::fs::read_to_string("/proc/net/if_inet6")
+        .map(|contents| parse_if_inet6_has_ready_global(&contents, iface))
+        .unwrap_or(false)
+}
+
+fn parse_ipv6_route_has_default(contents: &str, iface: &str) -> bool {
+    const RTF_UP: u32 = 0x0001;
+    const RTF_REJECT: u32 = 0x0200;
+    contents.lines().any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() != 10
+            || fields[9] != iface
+            || fields[0] != "00000000000000000000000000000000"
+            || fields[1] != "00"
+        {
+            return false;
+        }
+        let Ok(flags) = u32::from_str_radix(fields[8], 16) else {
+            return false;
+        };
+        (flags & RTF_UP) != 0 && (flags & RTF_REJECT) == 0
+    })
+}
+
+pub fn has_ipv6_default_route(iface: &str) -> bool {
+    std::fs::read_to_string("/proc/net/ipv6_route")
+        .map(|contents| parse_ipv6_route_has_default(&contents, iface))
+        .unwrap_or(false)
+}
+
+pub fn build_router_solicitation_packet(source_mac: Option<[u8; 6]>) -> Vec<u8> {
+    // Kernel computes ICMPv6 checksum for IPPROTO_ICMPV6 raw sockets.
+    let mut pkt = vec![133, 0, 0, 0, 0, 0, 0, 0];
+    if let Some(mac) = source_mac {
+        // RFC 4861 §4.6.1 Source Link-Layer Address option (type 1, length 1 = 8 bytes).
+        pkt.extend_from_slice(&[1, 1, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]]);
+    }
+    pkt
+}
+
+pub fn send_ipv6_router_solicitation(iface: &str) -> std::result::Result<(), String> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let idx = ifindex(iface).map_err(|error| error.to_string())?;
+    // RFC 4861 §4.1 forbids SLLAO when source address is unspecified (::).
+    let source_mac = if ready_link_local_address(iface).is_some() {
+        iface_mac(iface).ok()
+    } else {
+        None
+    };
+    let packet = build_router_solicitation_packet(source_mac);
+    let raw = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::IPPROTO_ICMPV6) };
+    if raw < 0 {
+        return Err(format!(
+            "open ICMPv6 socket: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+
+    if let Ok(iface_c) = std::ffi::CString::new(iface.as_bytes()) {
+        let rc = unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                iface_c.as_ptr().cast(),
+                iface_c.as_bytes_with_nul().len() as libc::socklen_t,
+            )
+        };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EPERM) {
+                return Err(format!("SO_BINDTODEVICE({iface}): {err}"));
+            }
+        }
+    }
+
+    let mcast_if: libc::c_uint = idx;
+    if unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_IF,
+            (&mcast_if as *const libc::c_uint).cast(),
+            std::mem::size_of_val(&mcast_if) as libc::socklen_t,
+        )
+    } < 0
+    {
+        return Err(format!(
+            "IPV6_MULTICAST_IF({iface}): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    // RFC 4861 requires hop limit 255 on Router Solicitations.
+    let hops: libc::c_int = 255;
+    if unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_HOPS,
+            (&hops as *const libc::c_int).cast(),
+            std::mem::size_of_val(&hops) as libc::socklen_t,
+        )
+    } < 0
+    {
+        return Err(format!(
+            "IPV6_MULTICAST_HOPS(255): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    let mcast_loop: libc::c_int = 0;
+    let _ = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_LOOP,
+            (&mcast_loop as *const libc::c_int).cast(),
+            std::mem::size_of_val(&mcast_loop) as libc::socklen_t,
+        )
+    };
+
+    // Do NOT set IPV6_CHECKSUM on IPPROTO_ICMPV6; Linux always computes it and returns EINVAL.
+    let mut dest: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+    dest.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+    dest.sin6_addr = libc::in6_addr {
+        s6_addr: [0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+    };
+    dest.sin6_scope_id = idx;
+
+    let sent = unsafe {
+        libc::sendto(
+            fd.as_raw_fd(),
+            packet.as_ptr().cast(),
+            packet.len(),
+            0,
+            (&dest as *const libc::sockaddr_in6).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+        )
+    };
+    if sent < 0 {
+        return Err(format!(
+            "sendto ff02::2%{iface}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if sent as usize != packet.len() {
+        return Err(format!(
+            "short ICMPv6 RS send on {iface}: sent {sent}, expected {}",
+            packet.len()
+        ));
+    }
+    Ok(())
+}
+
 pub fn ready_link_local_address(iface: &str) -> Option<std::net::Ipv6Addr> {
     interface_inet6_entries(iface)
         .into_iter()
@@ -1133,5 +1317,58 @@ mod tests {
         );
         let err = parse_netlink_ack_for("RTM_NEWROUTE", &buf).unwrap_err();
         assert!(err.starts_with("RTM_NEWROUTE failed:"), "{err}");
+    }
+
+    #[test]
+    fn parses_if_inet6_ready_global_addresses() {
+        let ll_only = "\
+00000000000000000000000000000001 01 80 10 80       lo\n\
+fe80000000000000528492fffe151e95 02 40 20 82    wlan0\n";
+        assert!(!parse_if_inet6_has_ready_global(ll_only, "wlan0"));
+
+        let tentative = "\
+2600170054311000528492fffe151e95 02 40 00 40    wlan0\n";
+        assert!(!parse_if_inet6_has_ready_global(tentative, "wlan0"));
+
+        let deprecated = "\
+2600170054311000528492fffe151e95 02 40 00 20    wlan0\n";
+        assert!(!parse_if_inet6_has_ready_global(deprecated, "wlan0"));
+
+        let other_iface = "\
+2600170054311000528492fffe151e95 03 40 00 00     eth0\n";
+        assert!(!parse_if_inet6_has_ready_global(other_iface, "wlan0"));
+
+        let ready = "\
+fe80000000000000528492fffe151e95 02 40 20 82    wlan0\n\
+2600170054311000528492fffe151e95 02 40 00 00    wlan0\n";
+        assert!(parse_if_inet6_has_ready_global(ready, "wlan0"));
+    }
+
+    #[test]
+    fn parses_ipv6_route_default_entries() {
+        let no_default = "\
+fdb85c955020b2ce0000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 004c0001    wlan0\n\
+fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000002 00000000 00000001    wlan0\n\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+        assert!(!parse_ipv6_route_has_default(no_default, "wlan0"));
+        assert!(!parse_ipv6_route_has_default(no_default, "lo"));
+
+        let with_default = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000004ae2adfffe8a1c21 00000400 00000009 00000000 00450003    wlan0\n";
+        assert!(parse_ipv6_route_has_default(with_default, "wlan0"));
+        assert!(!parse_ipv6_route_has_default(with_default, "eth0"));
+    }
+
+    #[test]
+    fn builds_router_solicitation_with_and_without_sllao() {
+        assert_eq!(
+            build_router_solicitation_packet(None),
+            vec![133, 0, 0, 0, 0, 0, 0, 0]
+        );
+        let mac = [0x50, 0x84, 0x92, 0x15, 0x1e, 0x95];
+        assert_eq!(
+            build_router_solicitation_packet(Some(mac)),
+            vec![133, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0x50, 0x84, 0x92, 0x15, 0x1e, 0x95]
+        );
     }
 }

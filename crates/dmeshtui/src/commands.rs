@@ -121,10 +121,9 @@ mod tests {
     use super::*;
     #[test]
     fn lmesh_palette_reads_generated_inputs() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lmesh/resources/schema.fval");
-        let tools =
-            mesh::catalog::tools_from_binary_schema(&std::fs::read(&path).unwrap(), &path).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lmesh/resources/schema.fval");
+        let catalog = mesh::catalog::service_catalog_resolver().load_path("lmesh", path).unwrap();
+        let tools = catalog.tools.as_array().unwrap();
         let tool = tools.iter().find(|t| t["name"] == "net.status").unwrap();
         let cmd = MeshCommand::from_tool(ToolCommand::deserialize(tool).unwrap(), "lmesh");
         assert!(cmd.primary);

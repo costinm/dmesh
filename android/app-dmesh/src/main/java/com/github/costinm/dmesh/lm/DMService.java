@@ -448,18 +448,6 @@ public class DMService extends MeshService {
                     int read;
                     while ((read = in.read(buffer)) >= 0) os.write(buffer, 0, read);
                 }
-                if ("schemas".equals(assetBase) && (name.endsWith(".fval") || name.endsWith(".cbor")) && parent != null) {
-                    for (String legacyName : new String[]{"tools.json", "api.cbor"}) {
-                        if (legacyName.equals(name)) {
-                            continue;
-                        }
-                        File legacy = new File(parent, legacyName);
-                        if (legacy.isFile()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            legacy.delete();
-                        }
-                    }
-                }
             }
         } catch (IOException error) {
             Log.w(TAG, "Failed to copy assets from '" + assetBase + "'", error);

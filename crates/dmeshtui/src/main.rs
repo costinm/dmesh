@@ -97,6 +97,17 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(());
         }
+        if key.code == KeyCode::Char('/')
+            && (wifi.is_some() || picker.is_some() || model.show_palette)
+        {
+            // Leaving Wi-Fi also drops any pending switch confirmation.
+            wifi = None;
+            picker = None;
+            model.show_palette = false;
+            model.input = "/".into();
+            model.scroll_offset = 0;
+            continue;
+        }
         if let Some(view) = &mut wifi {
             if !view.key(key.code, &mut client) {
                 wifi = None;
@@ -119,55 +130,81 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
             }
             continue;
         }
-        if !model.show_palette
-            && (key.code == KeyCode::F(3)
-                || (key.code == KeyCode::Enter && model.input.trim() == "/hosts"))
-        {
-            model.input.clear();
-            picker = Some(hosts::Picker::load());
-            continue;
-        }
-        if !model.show_palette
-            && (key.code == KeyCode::F(2)
-                || (key.code == KeyCode::Enter && model.input.trim() == "/wifi"))
-        {
-            model.input.clear();
-            let mut view = wifi::View::default();
-            view.key(KeyCode::Char('r'), &mut client);
-            wifi = Some(view);
-            continue;
-        }
-        if key.code == KeyCode::Enter && !model.show_palette {
-            let line = model.input.trim();
-            if line == "/quit" {
-                return Ok(());
-            }
-            if line == "/local" || line.starts_with("/connect ") {
-                let target = line
-                    .strip_prefix("/connect ")
-                    .map(str::trim)
-                    .map(str::to_owned);
-                select_target(&mut model, &mut client, target.as_deref());
-                model.input.clear();
-                continue;
-            }
-            if matches!(line, "/inbox" | "/chat") {
-                // Reuse the owner's local Maildir UI. No content enters the RPC
-                // history or the selected remote service.
-                let view = if line == "/chat" { "chat" } else { "mail" };
-                model.input.clear();
-                restore_terminal(terminal)?;
-                let result = std::process::Command::new("remote-notify")
-                    .args(["tui", "--view", view])
-                    .status();
-                *terminal = setup_terminal()?;
-                match result {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => model.push_error(format!("Local inbox exited: {status}")),
-                    Err(err) => model.push_error(format!("Local remote-notify: {err}")),
+        let command = match key.code {
+            KeyCode::F(2) => Some("/wifi"),
+            KeyCode::F(3) => Some("/hosts"),
+            KeyCode::Enter if model.input.trim().starts_with('/') => Some(model.input.trim()),
+            _ => None,
+        };
+        if let Some(line) = command.filter(|_| !model.show_palette) {
+            model.scroll_offset = 0;
+            let (verb, arg) = line
+                .split_once(char::is_whitespace)
+                .map(|(v, a)| (v, a.trim()))
+                .unwrap_or((line, ""));
+            match verb {
+                "/hosts" if arg.is_empty() => picker = Some(hosts::Picker::load()),
+                "/wifi" => match wifi::View::open(arg, &mut client) {
+                    Ok(view) => wifi = Some(view),
+                    Err(e) => model.push_error(e.to_string()),
+                },
+                "/commands" => {
+                    browser.clear();
+                    for c in arg.chars() {
+                        browser.input(c);
+                    }
+                    model.show_palette = true;
                 }
-                continue;
+                "/service" => {
+                    if arg.is_empty() {
+                        let names = browser
+                            .services()
+                            .iter()
+                            .map(|s| s.name.as_str())
+                            .collect::<Vec<_>>();
+                        model.push_system(format!(
+                            "Active: {} · Installed: {}",
+                            model.active_service,
+                            names.join(", ")
+                        ));
+                    } else if browser.services().iter().any(|s| s.name == arg) {
+                        model.active_service = arg.to_owned();
+                        client.set_active_service(arg);
+                        model.push_system(format!("Active service: {arg}"));
+                    } else {
+                        model.push_error(
+                            "Unknown service. Use /service to list installed services.",
+                        );
+                    }
+                }
+                "/connect" if !arg.is_empty() => {
+                    let dest = arg.to_owned();
+                    select_target(&mut model, &mut client, Some(&dest));
+                }
+                "/local" if arg.is_empty() => select_target(&mut model, &mut client, None),
+                "/" | "/help" if arg.is_empty() => model.push_system(dmeshtui::HELP_TEXT),
+                "/save" | "/sessions" if arg.is_empty() => model.submit_current(&mut client),
+                "/quit" if arg.is_empty() => return Ok(()),
+                "/inbox" | "/chat" if arg.is_empty() => {
+                    // Reuse the owner's local Maildir UI. No content enters the RPC
+                    // history or the selected remote service.
+                    let view = if line == "/chat" { "chat" } else { "mail" };
+                    restore_terminal(terminal)?;
+                    let result = std::process::Command::new("remote-notify")
+                        .args(["tui", "--view", view])
+                        .status();
+                    *terminal = setup_terminal()?;
+                    match result {
+                        Ok(status) if status.success() => {}
+                        Ok(status) => model.push_error(format!("Local inbox exited: {status}")),
+                        Err(err) => model.push_error(format!("Local remote-notify: {err}")),
+                    }
+                }
+                _ => model
+                    .push_error("Unknown command or missing argument. Type /help for commands."),
             }
+            model.input.clear();
+            continue;
         }
 
         handle_key(&mut model, &mut browser, &mut client, &key)?;
@@ -348,7 +385,7 @@ fn draw_content(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
     let messages = &model.conversation.messages;
     if messages.is_empty() {
         frame.render_widget(
-            Paragraph::new("No messages. Ctrl-P for commands, /help for keys.")
+            Paragraph::new("Type / for help or /commands to browse methods.")
                 .style(Style::default().fg(Color::DarkGray)),
             area,
         );
@@ -400,7 +437,7 @@ fn draw_status_bar(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(format!(
-            "{} | {} | {} msgs | F2:Wi-Fi F3:hosts Ctrl-P:commands /help{}",
+            "{} | {} | {} msgs | /wifi /hosts /commands /help{}",
             model.title, service, msg_count, palette_indicator
         ))
         .style(Style::default().fg(Color::Black).bg(Color::Gray)),
@@ -437,7 +474,10 @@ fn draw_palette(frame: &mut Frame<'_>, browser: &CommandBrowser, screen: Rect) {
         .margin(0)
         .split(palette_area);
 
-    let filter_text = format!(" > {} (Esc:close)", browser.filter_text());
+    let filter_text = format!(
+        " > {} (Enter: select · /: command · Esc: close)",
+        browser.filter_text()
+    );
     let filter_style = Style::default()
         .fg(Color::Yellow)
         .bg(Color::Rgb(30, 30, 46))

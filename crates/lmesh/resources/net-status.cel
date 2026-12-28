@@ -1,0 +1,7 @@
+{
+  "text": target + " " + (has(result.iface) ? result.iface + " " : "") +
+    (has(result.state) ? (result.state == "sta" && has(result.ssid)
+      ? (result.ssid == "" ? "sta" : result.ssid) : result.state) : "unknown"),
+  "icon": (has(result.fallback_active) ? result.fallback_active : false) ? "!" :
+    (has(result.rssi_dbm) ? (result.rssi_dbm < -75 ? "▂" : "▆") : "·")
+}

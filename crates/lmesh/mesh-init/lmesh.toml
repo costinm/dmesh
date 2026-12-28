@@ -14,16 +14,17 @@ TimeoutStopSec = "2s"
 NoNewPrivileges = false
 CapabilityBoundingSet = ["CAP_SETPCAP", "CAP_NET_ADMIN", "CAP_NET_RAW"]
 AmbientCapabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW"]
-StandardOutput = "null"
-StandardError = "null"
 
 [Environment]
 HOME = "/home/net"
 MESH_LOG_DIR = "/home/net/log"
 MESH_LOG_FILE = "/home/net/log/lmesh.log"
-PATH = "/mnt/dmesh/opt/dmesh/bin:/mnt/initos/opt/dmesh/bin:/opt/dmesh/bin:/mnt/initos/opt/ssh-mesh/bin:/opt/ssh-mesh/bin:/mnt/initos/opt/busybox/bin:/opt/busybox/bin:/usr/bin:/bin"
+MESH_RUN_BASE = "/run/mesh"
+TRACE_SOCKET_DIR = "/run/mesh/lmesh"
+PATH = "/opt/dmesh/bin:/mnt/dmesh/opt/dmesh/bin:/mnt/initos/opt/dmesh/bin:/opt/ssh-mesh/bin:/mnt/initos/opt/ssh-mesh/bin:/opt/busybox/bin:/mnt/initos/opt/busybox/bin:/usr/bin:/bin"
 DMESH_PAIRED_DEVICES_DIR = "/home/net/etc/paired"
 LMESH_RESOLV_CONF = "/run/mesh/lmesh/resolv.conf"
+LMESH_DISCOVERY_DIR = "/run/mesh/lmesh/discovery"
 # Empty selects the configured iface or first wlanN. Use "none" for UDP only.
 LMESH_INTERFACES = ""
 LMESH_WPA_RUNTIME_DIR = "/run/mesh/lmesh/wpa"

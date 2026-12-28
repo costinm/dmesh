@@ -301,11 +301,29 @@ impl WpaSupplicant {
         let control_path = control_dir.join(iface);
         let _ = fs::remove_file(&control_path);
         let config_path = ensure_runtime_config(&control_dir, iface)?;
+        match Self::spawn_and_wait(iface, &control_dir, &control_path, &config_path, timeout) {
+            Ok(sup) => Ok(sup),
+            Err(first_err) if is_config_parse_failure(&first_err.to_string()) => {
+                let _ = write_clean_runtime_config(&control_dir, iface);
+                Self::spawn_and_wait(iface, &control_dir, &control_path, &config_path, timeout)
+            }
+            Err(first_err) => Err(first_err),
+        }
+    }
+
+    fn spawn_and_wait(
+        iface: &str,
+        control_dir: &Path,
+        control_path: &Path,
+        config_path: &Path,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let _ = fs::remove_file(control_path);
         let mut child = Command::new("wpa_supplicant")
             .args(["-Dnl80211", "-i", iface, "-c"])
-            .arg(&config_path)
+            .arg(config_path)
             .arg("-C")
-            .arg(&control_dir)
+            .arg(control_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -318,7 +336,7 @@ impl WpaSupplicant {
         if let Some(stderr) = child.stderr.take() {
             drain_child_output(stderr, diagnostics.clone());
         }
-        let control = WpaClient::new(&control_path);
+        let control = WpaClient::new(control_path);
         let deadline = Instant::now() + timeout;
         while !control_path.exists() {
             if Instant::now() >= deadline {
@@ -326,7 +344,7 @@ impl WpaSupplicant {
                 let _ = child.kill();
                 let status = child.wait().ok().and_then(|status| status.code());
                 thread::sleep(Duration::from_millis(25));
-                let detail = diagnostics.lock().ok().map(|text| text.clone());
+                let detail = diagnostics.lock().ok().map(|text| redact_child_output(&text));
                 bail!(
                     "timed out waiting for WPA control socket {} (status={status:?}, output={detail:?})",
                     control_path.display()
@@ -340,7 +358,7 @@ impl WpaSupplicant {
                 let mut child = child;
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = fs::remove_file(&control_path);
+                let _ = fs::remove_file(control_path);
                 return Err(error).context("PING wpa_supplicant");
             }
         };
@@ -348,14 +366,14 @@ impl WpaSupplicant {
             let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
-            let _ = fs::remove_file(&control_path);
-            let detail = diagnostics.lock().ok().map(|text| text.clone());
+            let _ = fs::remove_file(control_path);
+            let detail = diagnostics.lock().ok().map(|text| redact_child_output(&text));
             bail!("wpa_supplicant PING returned {response:?} (output={detail:?})");
         }
         Ok(Self {
             child,
             control,
-            control_dir,
+            control_dir: control_dir.to_path_buf(),
             iface: iface.to_owned(),
             diagnostics,
         })
@@ -780,7 +798,9 @@ fn redact_child_output(value: &str) -> String {
         if lower.contains("psk")
             || lower.contains("password")
             || lower.contains("passphrase")
-            || lower.contains("sae_password")
+            || lower.contains("dik=")
+            || lower.contains("invalid configuration line")
+            || lower.contains("unknown global field")
         {
             continue;
         }
@@ -798,20 +818,41 @@ fn redact_child_output(value: &str) -> String {
 /// starting the next per-interface child. A failure is intentionally ignored:
 /// stale filesystem entries are removed below and the new child still reports
 /// its own real startup error.
+fn is_config_parse_failure(message: &str) -> bool {
+    message.contains("Failed to read or parse configuration")
+}
+
 fn terminate_service_owned_supplicants(control_dir: &Path) {
     let Ok(entries) = fs::read_dir(control_dir) else {
         return;
     };
+    let mut sockets = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if fs::symlink_metadata(&path)
             .map(|metadata| metadata.file_type().is_socket())
             .unwrap_or(false)
         {
-            let _ = WpaClient::new(path).command("TERMINATE", Duration::from_secs(1));
+            let _ = WpaClient::new(&path).command("TERMINATE", Duration::from_secs(1));
+            sockets.push(path);
         }
     }
     thread::sleep(Duration::from_millis(50));
+    for path in sockets {
+        let is_p2p = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("p2p-"));
+        if !is_p2p {
+            continue;
+        }
+        let alive = WpaClient::new(&path)
+            .command("PING", Duration::from_millis(200))
+            .is_ok_and(|reply| reply == "PONG");
+        if !alive {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn wait_for_p2p_group(events: &WpaEventMonitor, timeout: Duration) -> Result<P2pGroup> {
@@ -930,20 +971,26 @@ impl Drop for WpaSupplicant {
     }
 }
 
+fn write_clean_runtime_config(control_dir: &Path, iface: &str) -> Result<PathBuf> {
+    let config_path = control_dir.join(format!("{iface}.conf"));
+    let content = format!(
+        "ctrl_interface={}\nupdate_config=1\n",
+        control_dir.display()
+    );
+    fs::write(&config_path, content)
+        .with_context(|| format!("write WPA runtime config {}", config_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(config_path)
+}
+
 fn ensure_runtime_config(control_dir: &Path, iface: &str) -> Result<PathBuf> {
     let config_path = control_dir.join(format!("{iface}.conf"));
     if !config_path.exists() {
-        let content = format!(
-            "ctrl_interface={}\nupdate_config=1\n",
-            control_dir.display()
-        );
-        fs::write(&config_path, content)
-            .with_context(|| format!("write WPA runtime config {}", config_path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600));
-        }
+        return write_clean_runtime_config(control_dir, iface);
     }
     Ok(config_path)
 }
@@ -967,6 +1014,20 @@ fn unique_nonce() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_diagnostics_omit_config_values() {
+        let output = "Line 3: unknown global field 'dik=private'.\nLine 4: Invalid configuration line 'key=private'.\ndik=private\nFailed to parse configuration";
+        assert_eq!(redact_child_output(output), "Failed to parse configuration");
+    }
+
+    #[test]
+    fn detects_config_parse_failure_message() {
+        assert!(is_config_parse_failure(
+            "timed out waiting for WPA control socket /run/mesh/lmesh/wpa/wlan0 (status=Some(255), output=Some(\"Failed to read or parse configuration '/run/mesh/lmesh/wpa/wlan0.conf'.\"))"
+        ));
+        assert!(!is_config_parse_failure("wpa_supplicant PING timed out"));
+    }
 
     #[test]
     fn failed_roam_restores_network_constraint() {

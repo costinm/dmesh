@@ -80,23 +80,6 @@ pub const LMESH_DEFAULTS: RuntimeDefaults = RuntimeDefaults {
 static COMMON_REGISTRY: LazyLock<mesh::registry::ServiceRegistry> =
     LazyLock::new(|| mesh::registry::ServiceRegistry::new("lmesh"));
 
-/// Resolve the installed lmesh schema catalog dynamically from disk via the
-/// shared `CatalogResolver` (re-reading automatically if the file changes).
-fn resolve_lmesh_catalog() -> Result<Arc<mesh::catalog::ResolvedCatalog>> {
-    if let Some(resolved) = mesh::catalog::service_catalog_resolver().resolve("lmesh") {
-        return resolved;
-    }
-    #[cfg(test)]
-    {
-        let dev_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../lmesh/resources/tools.json");
-        if dev_path.is_file() {
-            return mesh::catalog::service_catalog_resolver().load_path("lmesh", dev_path);
-        }
-    }
-    mesh::catalog::service_catalog_resolver().require("lmesh")
-}
-
 /// Registers an executable's own handlers (for example a bearer it owns) with
 /// the service registry. It receives this node's compressed P-256 public key,
 /// the default control-plane root a pairing installs.
@@ -1018,6 +1001,61 @@ fn resolve_relative_path(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
+// The control socket uses flat FVal4; the registry and QUIC use FVal2.
+// Only the routing/authentication header goes through ssh-mesh's
+// TaggedRecord adapter. Never project application fields into JSON.
+fn control_request(bytes: &[u8]) -> Result<(mesh::tagged::TaggedRecord, Vec<u8>)> {
+    use fval::flat::{Flat, Kind};
+    use fval::wire::Encoder;
+    let parse = || -> fval::Result<_> {
+        let flat = Flat::from_bytes(bytes)?;
+        flat.validate_all()?;
+        let root = flat.root();
+        let mut header = Encoder::to_vec();
+        let mut wire = Encoder::to_vec();
+        header.begin_tagged()?;
+        wire.begin_tagged()?;
+        let mut seen = 0u16;
+        for i in 0..root.len()? {
+            let (key, value) = root.pair_at(i)?;
+            let tag = key.as_u64()?;
+            if tag > 12 || tag == 0 || seen & (1 << tag) != 0 {
+                return Err(fval::Error::Invalid);
+            }
+            seen |= 1 << tag;
+            match tag {
+                4 if value.kind()? == Kind::List => {}
+                5 if matches!(value.kind()?, Kind::Tagged | Kind::Map) => {}
+                10 if value.kind()? == Kind::Bytes => {}
+                4..=7 | 10 => return Err(fval::Error::Invalid),
+                11 => continue, // bearer-local extensions
+                _ => {
+                    header.u64(tag)?;
+                    value.to_wire(&mut header)?;
+                }
+            }
+            // Delegation is consumed here; the destination is consumed by
+            // routing. Local methods that take `to` use the original packet.
+            if tag != 9 && tag != 12 {
+                wire.u64(tag)?;
+                value.to_wire(&mut wire)?;
+            }
+        }
+        header.end()?;
+        wire.end()?;
+        Ok((header.finish_vec(), wire.finish_vec()))
+    };
+    let (header, wire) = parse().map_err(|e| anyhow::anyhow!("invalid control request: {e:?}"))?;
+    Ok((mesh::cbor::decode_record(&header)?, wire))
+}
+
+fn flat_reply(bytes: &[u8], id: u64) -> Result<Vec<u8>> {
+    let reply = frpc::envelope::decode_any(bytes).context("invalid FVal2 reply")?;
+    anyhow::ensure!(reply.id == Some(id), "uncorrelated FVal reply");
+    anyhow::ensure!(reply.result.is_some() ^ reply.error.is_some(), "invalid terminal reply");
+    fval::flat::from_wire_value(bytes).map_err(|e| anyhow::anyhow!("invalid FVal reply: {e:?}"))
+}
+
 async fn handle_seqpacket_connection(
     stream: mesh::seqpacket::UnixSeqpacket,
     handler: LmeshCborHandler,
@@ -1025,11 +1063,12 @@ async fn handle_seqpacket_connection(
     current_uid: u32,
     auth: Arc<mesh::auth::AuthConfig>,
 ) -> Result<()> {
-    while let Some((mut record, fds)) = stream.recv_cbor_record().await? {
+    while let Some(packet) = stream.recv_packet().await? {
         anyhow::ensure!(
-            fds.is_empty(),
+            packet.fds.is_empty(),
             "lmesh control requests do not accept file descriptors"
         );
+        let (mut record, wire) = control_request(&packet.bytes)?;
         let kind = record.kind()?;
         let id = record.id.clone();
         let delegated = record.from.take();
@@ -1049,6 +1088,43 @@ async fn handle_seqpacket_connection(
             }
         };
         let ctx = CallContext::local_peer(peer);
+        if let Some(request_id) = id.as_ref().and_then(serde_json::Value::as_u64) {
+            if let Some(destination) = record.to.as_ref().and_then(serde_json::Value::as_str)
+                && !record_keeps_to_as_local_argument(&record)
+            {
+                if !ctx.is_authenticated() {
+                    let err = mesh::wire::response_error(request_id.into(),
+                        serde_json::json!({"message": "unauthorized: authentication required"}));
+                    stream.send_fval_record(&err, &[]).await?;
+                    continue;
+                }
+                let timeout = std::time::Duration::from_millis(record.timeout.unwrap_or(10_000));
+                match handler.service.forward_wire(destination, &wire, timeout).await
+                    .and_then(|bytes| flat_reply(&bytes, request_id))
+                {
+                    Ok(bytes) => stream.send_packet(&bytes, &[]).await?,
+                    Err(e) => {
+                        let err = mesh::wire::response_error(request_id.into(),
+                            serde_json::json!({"error": format!("{e:#}"), "to": destination}));
+                        stream.send_fval_record(&err, &[]).await?;
+                    }
+                }
+                continue;
+            }
+            if record.to.is_none()
+                && let mesh::tagged::NameOrTag::Tag(component) = record.component
+                && matches!(record.method, mesh::tagged::NameOrTag::Tag(_))
+                && !is_discovery_nodes_record(&record)
+                && !handler.components.has_component(frpc::envelope::Name::Tag(component.into()))
+            {
+                let reply = handler.dispatch_numbered(&wire, ctx).await.context("no registry reply")?;
+                stream.send_packet(&flat_reply(&reply, request_id)?, &[]).await?;
+                continue;
+            }
+        }
+        // Named gateway calls and passive components use the ssh-mesh adapter.
+        let mut record = mesh::cbor::decode_flat_record(&packet.bytes)?;
+        record.from = None;
         let response = if record.to.is_some() {
             handler.forward_record_with_context(record, ctx).await?
         } else {
@@ -1168,7 +1244,7 @@ const fn lmesh(
     Method::new(component, component_name, method, name)
 }
 
-/// Methods answered by the lmesh request adapter ([`decode_lmesh_tagged_request`]
+/// Methods answered by the lmesh request adapter ([`decode_common_fields`]
 /// and `LmeshService::handle_request`): the common methods Linux implements
 /// plus the Linux-only and development methods.
 const REQUEST_METHODS: &[Method] = &[
@@ -1208,11 +1284,11 @@ struct LinuxHandler {
 impl Handler for LinuxHandler {
     fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
         Box::pin(async move {
-            let record = mesh::cbor::decode_record(call.data).ok()?;
-            let id = record.id.clone()?;
+            let id = serde_json::Value::from(call.record.id?);
             let response = match self.executor {
-                Executor::Host => host_component_response(&self.service, &record).await?,
-                Executor::Request => match decode_lmesh_tagged_request(&record) {
+                Executor::Host => host_component_response(&self.service, call.record)?,
+                Executor::Request => match decode_linux_fields(&call.record)
+                    .unwrap_or_else(|| decode_common_fields(call.record)) {
                     Ok(request) => self.service.handle_request(request).await,
                     Err(error) => {
                         mesh::protocol::Response::err(format!("invalid request: {error}"))
@@ -1461,20 +1537,18 @@ const LMESH_COMPONENTS: &[mesh::StaticComponent<Arc<LmeshService>>] = &[mesh::St
 /// Dispatch `discovery.active` through `registry` so either an internal or
 /// external radio owner handles the solicitation.
 async fn dispatch_local_discovery_active(registry: &Registry) -> bool {
-    let req = mesh::tagged::TaggedRecord {
-        component: mesh::tagged::NameOrTag::Tag(methods::DISCOVERY_ACTIVE.component as u32),
-        method: mesh::tagged::NameOrTag::Tag(methods::DISCOVERY_ACTIVE.method as u32),
-        id: Some(serde_json::json!(1)),
-        ..Default::default()
-    };
-    let Ok(wire) = mesh::cbor::encode_record(&req) else {
+    let mut wire = [0; 48];
+    let Some(len) = frpc::envelope::encode_numeric_empty_request(
+        methods::DISCOVERY_ACTIVE.component, methods::DISCOVERY_ACTIVE.method, 1, &mut wire,
+    ) else {
         return false;
     };
     registry
-        .dispatch(&wire, true, CallContext::local())
+        .dispatch(&wire[..len], true, CallContext::local())
         .await
-        .and_then(|raw| mesh::cbor::decode_record(&raw).ok())
-        .is_some_and(|reply| reply.error.is_none())
+        .is_some_and(|raw| frpc::envelope::decode_any(&raw).is_some_and(|reply| {
+            reply.id == Some(1) && reply.result.is_some() && reply.error.is_none()
+        }))
 }
 
 fn is_discovery_nodes_record(record: &mesh::tagged::TaggedRecord) -> bool {
@@ -1661,7 +1735,7 @@ impl LmeshCborHandler {
         // route selection at this HTTP/QUIC boundary, never a recursively
         // forwarded application field.
         record.to = None;
-        let wire = resolve_lmesh_catalog()?.catalog.encode_request(&record)?;
+        let wire = mesh::cbor::encode_record(&record)?;
         // The caller's `timeout` bounds the whole directed exchange; the
         // remote gets the same allowance in the record it receives.
         let response = match record.timeout {
@@ -1722,29 +1796,31 @@ impl mesh::wire::TaggedRecordHandler for LmeshCborHandler {
 }
 
 fn record_keeps_to_as_local_argument(record: &mesh::tagged::TaggedRecord) -> bool {
-    matches!(
-        decode_lmesh_tagged_request(record),
-        Ok(crate::mesh_core::Request::DiscoveryActive { .. }
-            | crate::mesh_core::Request::NanWakeup { .. })
-    )
+    use mesh::tagged::NameOrTag;
+    [methods::DISCOVERY_ACTIVE, methods::NAN_WAKEUP].iter().any(|m| {
+        let matches = |key: &NameOrTag, tag: u64, name: &str| match key {
+            NameOrTag::Tag(n) => u64::from(*n) == tag,
+            NameOrTag::Name(s) => s == name,
+        };
+        matches(&record.component, m.component, m.component_name)
+            && matches(&record.method, m.method, m.method_name)
+    })
 }
 
-/// Serve the shared numeric-tagged components that the local JSON `Request`
-/// surface does not model. One dispatch backs the UDS control socket, QUIC
-/// streams, and the HTTP/REST gateway, so every catalogued method has the
-/// same handler on every path.
-async fn host_component_response(
+/// Decode shared host operations directly from the borrowed FVal2 envelope.
+fn host_component_response(
     service: &crate::mesh_core::LmeshService,
-    record: &mesh::tagged::TaggedRecord,
+    record: frpc::envelope::Record<'_>,
 ) -> Option<mesh::protocol::Response> {
-    use mesh::tagged::NameOrTag;
+    use dmesh_discovery::control::{self, Request};
+    use dmesh_rawnan::raw_wifi::{self, RawWifiInterface, RawWifiLabRequest};
+    use frpc::envelope::Name;
+    use mesh::protocol::Response;
 
-    let (NameOrTag::Tag(component), NameOrTag::Tag(method)) = (&record.component, &record.method)
+    let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?)
     else {
         return None;
     };
-    let (component, method) = (u64::from(*component), u64::from(*method));
-    let fields = resolve_lmesh_catalog().ok()?.catalog.to_jsonl(record);
     let response = match (component, method) {
         // Connection diagnostics (`services` is `ServicesHandler`).
         (
@@ -1752,27 +1828,31 @@ async fn host_component_response(
             crate::rpc_router::DIAGNOSTIC_STATUS_METHOD,
         ) => service.host_status(),
         // Common control-plane settings, backed by the shared settings store.
-        (dmesh_discovery::control::CONTROL_COMPONENT, dmesh_discovery::control::SETTINGS_GET) => {
-            host_settings_get(fields.get("key").and_then(serde_json::Value::as_str))
-        }
-        (dmesh_discovery::control::CONTROL_COMPONENT, dmesh_discovery::control::SETTINGS_SET) => {
-            host_settings_set(
-                fields.get("key").and_then(serde_json::Value::as_str),
-                fields.get("value").and_then(serde_json::Value::as_str),
-            )
-        }
-        (dmesh_discovery::control::CONTROL_COMPONENT, dmesh_discovery::control::SETTINGS_LIST) => {
-            host_settings_list()
-        }
+        (control::CONTROL_COMPONENT, control::SETTINGS_GET | control::SETTINGS_SET | control::SETTINGS_LIST) =>
+            match control::decode_record(record) {
+                Some(Request::SettingsGet { key }) => host_settings_get(std::str::from_utf8(key).ok()),
+                Some(Request::SettingsSet { key, value }) => host_settings_set(
+                    std::str::from_utf8(key).ok(), std::str::from_utf8(value).ok()),
+                Some(Request::SettingsList) => host_settings_list(),
+                _ => Response::err("invalid settings request"),
+            },
         // Raw-radio laboratory surface.
         (
             dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
             dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_TX,
-        ) => host_radio_tx(service, record, &fields),
+        ) => match raw_wifi::decode_raw_wifi_tx_record(record) {
+            Ok(tx) => service.host_radio_tx_local(
+                (tx.interface == RawWifiInterface::Ap).then(|| "ap".to_owned()),
+                tx.channel, tx.frame, raw_wifi_rate_mbps(tx.rate as u64)),
+            Err(e) => Response::err(e),
+        },
         (
             dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
             dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_CONTROL,
-        ) => service.host_radio_control(&fields),
+        ) => match raw_wifi::decode_raw_wifi_handler_record(record) {
+            Ok(RawWifiLabRequest::Control(fields)) => service.host_radio_control(&fields),
+            _ => Response::err("invalid radio.control request"),
+        },
         (
             dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
             dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_SNAPSHOT,
@@ -1785,8 +1865,8 @@ async fn host_component_response(
         (
             dmesh_discovery::announce::ANNOUNCE_COMPONENT,
             dmesh_discovery::announce::ANNOUNCE_NAN_PAIR_WAKEUP,
-        ) => match fields.get("to").and_then(serde_json::Value::as_str) {
-            Some(to) => service.host_pair_wakeup(to),
+        ) => match dmesh_discovery::announce::decode_nan_pair_wakeup_request(record) {
+            Some(to) => service.host_pair_wakeup(&wake_target(to)),
             None => mesh::protocol::Response::err("nan.pair_wakeup requires to"),
         },
         // Host identity.
@@ -1865,35 +1945,6 @@ fn host_settings_list() -> mesh::protocol::Response {
     }
 }
 
-/// Decode and transmit one undirected `radio.tx` request locally. Directed
-/// `to` requests are forwarded before this handler runs.
-fn host_radio_tx(
-    service: &crate::mesh_core::LmeshService,
-    record: &mesh::tagged::TaggedRecord,
-    fields: &serde_json::Value,
-) -> mesh::protocol::Response {
-    let Some(frame) = fields
-        .get("frame")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|frame| hex_decode_bytes(frame))
-    else {
-        return mesh::protocol::Response::err("radio.tx requires frame=<hex>");
-    };
-    let channel = fields
-        .get("channel")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|channel| u8::try_from(channel).ok())
-        .filter(|channel| (1..=13).contains(channel))
-        .unwrap_or(6);
-    let rate_mbps = fields
-        .get("rate")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(raw_wifi_rate_mbps);
-    let iface = raw_wifi_interface(fields.get("interface").cloned());
-    let _ = record;
-    service.host_radio_tx_local(iface, channel, &frame, rate_mbps)
-}
-
 /// Map the shared raw-rate enum onto a physical Mbps value. `0` is Auto.
 fn raw_wifi_rate_mbps(rate: u64) -> Option<u8> {
     match rate {
@@ -1909,23 +1960,8 @@ fn raw_wifi_rate_mbps(rate: u64) -> Option<u8> {
     }
 }
 
-/// Map the shared raw interface enum onto an owned Linux interface name.
-/// `Auto` and `Sta` select the default owned interface; dedicated AP/NAN
-/// VIF selection is a firmware adapter concept.
-fn raw_wifi_interface(interface: Option<serde_json::Value>) -> Option<String> {
-    match interface {
-        Some(serde_json::Value::Number(number)) if number.as_u64() == Some(2) => {
-            Some("ap".to_owned())
-        }
-        _ => None,
-    }
-}
-
-fn hex_decode_bytes(value: &str) -> Option<Vec<u8>> {
-    let value = value.trim().trim_start_matches("hex:");
-    (0..value.len() / 2)
-        .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok())
-        .collect()
+fn wake_target([a, b, c, d, e, f]: [u8; 6]) -> String {
+    format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
 }
 
 /// Host service identity for the shared firmware-identity surface.
@@ -1938,59 +1974,145 @@ fn host_device_telemetry() -> mesh::protocol::Response {
     }))
 }
 
-fn decode_lmesh_tagged_request(
-    record: &mesh::tagged::TaggedRecord,
-) -> Result<crate::mesh_core::Request> {
-    let resolved = resolve_lmesh_catalog()?;
-    if resolved.catalog.method_name(record).is_none() {
-        anyhow::bail!("tagged-CBOR method is outside the reviewed lmesh catalog");
+// Decode Linux-only methods from the borrowed FVal fields. Common methods
+// have their own adapters and must not be claimed by this dispatcher.
+fn decode_linux_fields(
+    record: &frpc::envelope::Record<'_>,
+) -> Option<Result<crate::mesh_core::Request>> {
+    use crate::mesh_core::{Request, api::*};
+    use frpc::envelope::Name;
+    use fval::wire::op;
+    let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?) else {
+        return None;
+    };
+    let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
+    macro_rules! decode {
+        ($ty:ty) => {
+            match <$ty>::decode_cbor(fields) {
+                Ok(req) => req,
+                Err(err) => return Some(Err(anyhow::Error::msg(err))),
+            }
+        };
     }
-    let mut value = resolved.catalog.to_jsonl(record);
-    let method = value["method"]
-        .as_str()
-        .context("tagged-CBOR request has no documented method")?
-        .to_owned();
-    value["method"] =
-        serde_json::Value::String(method.strip_prefix("lmesh.").unwrap_or(&method).to_owned());
-    match method.as_str() {
-        "send" => serde_json::from_value::<crate::mesh_core::api::LmeshSendRequest>(value)
-            .and_then(|request| {
-                let payload = request
-                    .payload
-                    .ok_or_else(|| serde::de::Error::custom("send.payload is required"))?;
-                Ok(crate::mesh_core::Request::Send {
-                    radio: request.radio,
-                    destination: request.destination,
-                    payload,
-                })
-            }),
-        "messages.history" => serde_json::from_value::<
-            crate::mesh_core::api::LmeshMessagesHistoryRequest,
-        >(value)
-        .map(|request| crate::mesh_core::Request::MessagesHistory {
-            keys: request.keys,
-            limit: request
-                .limit
-                .map(|limit| limit.min(usize::MAX as u64) as usize),
-        }),
-        "discovery.active" => serde_json::from_value(value),
-        "discovery.status" => Ok(crate::mesh_core::Request::DiscoveryStatus),
-        "telemetry.nan_status" => Ok(crate::mesh_core::Request::NanStatus),
-        _ => serde_json::from_value(value),
+    macro_rules! required {
+        ($value:expr) => {
+            match $value {
+                Some(v) => v,
+                None => return Some(Err(anyhow::anyhow!("{} is required", stringify!($value)))),
+            }
+        };
     }
-    .context("deserialize tagged lmesh request")
+    Some(Ok(match (component, method) {
+        (4, 8) => {
+            let r = decode!(LmeshSendRequest);
+            Request::Send { radio: r.radio, destination: r.destination, payload: required!(r.payload) }
+        }
+        (4, 10) => {
+            let r = decode!(LmeshMessagesHistoryRequest);
+            Request::MessagesHistory { keys: r.keys, limit: r.limit.map(|n| n.min(usize::MAX as u64) as usize) }
+        }
+        (221, 30) => {
+            let r = decode!(LinkSteerRequest);
+            Request::LinkSteer { node: r.node, radio: r.radio, reason: r.reason }
+        }
+        (224, 30) => {
+            let r = decode!(ObjectNanDryRunRequest);
+            return Some((|| Ok(Request::ObjectNanDryRun {
+                image_size: r.image_size.context("image_size is required")?.try_into()?,
+                mtu: r.mtu.map(usize::try_from).transpose()?,
+            }))());
+        }
+        (5, 30) => Request::WifiInterfaceList,
+        (5, 31) => Request::WifiInterfaceUp { iface: decode!(WifiInterfaceUpRequest).iface },
+        (5, 32) => {
+            let r = decode!(WifiInterfaceChannelRequest);
+            Request::WifiInterfaceChannel { iface: r.iface, channel: required!(r.channel) }
+        }
+        (5, 37) => {
+            let r = decode!(WifiApStartOpenRequest);
+            Request::WifiApStartOpen { iface: r.iface, ssid: r.ssid, channel: r.channel,
+                ht40: r.ht40, beacon_interval_tu: r.beacon_interval_tu }
+        }
+        (5, 38) => Request::WifiApStop { iface: decode!(WifiApStopRequest).iface },
+        (5, 40) => {
+            let r = decode!(WifiStaJoinOpenRequest);
+            Request::WifiStaJoinOpen { iface: r.iface, ssid: required!(r.ssid) }
+        }
+        (5, 41) => {
+            let r = decode!(WifiStaConfigureIpv4Request);
+            Request::WifiStaConfigureIpv4 { iface: r.iface, address: required!(r.address), prefix: r.prefix }
+        }
+        _ => return None,
+    }))
+}
+
+fn decode_common_fields(record: frpc::envelope::Record<'_>) -> Result<crate::mesh_core::Request> {
+    use crate::mesh_core::{Request, TransportFlagRequest, TransportKindRequest};
+    use crate::rpc_router::{DiscoveryActiveRequest, TaggedCbor, TransportSetRequest};
+    use dmesh_discovery::{announce, control};
+    use frpc::envelope::Name;
+    use fval::wire::op;
+    let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
+    let (Some(Name::Tag(component)), Some(Name::Tag(method))) = (record.component, record.method) else {
+        anyhow::bail!("numeric method required");
+    };
+    Ok(match (component, method) {
+        (control::CONTROL_COMPONENT, control::TRANSPORT_SET) => {
+            let r = TransportSetRequest::decode_cbor(fields).map_err(anyhow::Error::msg)?;
+            Request::TransportSet {
+                kind: r.mode.map(TransportKindRequest::Tag),
+                iface: r.iface,
+                ssid: r.ssid.unwrap_or_default(),
+                passphrase: r.passphrase,
+                bssid: r.bssid,
+                channel: r.channel,
+                nan_dw_interval: r.nan_dw_interval,
+                now: r.now,
+                ap: r.ap,
+                open: r.open.map(TransportFlagRequest::Boolean),
+            }
+        }
+        (announce::ANNOUNCE_COMPONENT, announce::ANNOUNCE_DISCOVERY_ACTIVE) => {
+            let r = DiscoveryActiveRequest::decode_cbor(fields).map_err(anyhow::Error::msg)?;
+            Request::DiscoveryActive {
+                medium: r.medium,
+                to: record.to.and_then(|n| n.as_str()).map(str::to_owned).or(r.to),
+            }
+        }
+        (announce::ANNOUNCE_COMPONENT, announce::ANNOUNCE_NAN_WAKEUP) => {
+            let to = match record.to {
+                Some(n) => n.as_str().context("invalid wake target")?.to_owned(),
+                None => wake_target(announce::decode_nan_wakeup_request(record).context("invalid wake target")?),
+            };
+            Request::NanWakeup { to }
+        }
+        (crate::rpc_router::TELEMETRY_COMPONENT, crate::rpc_router::NAN_STATUS_METHOD) => Request::NanStatus,
+        _ => anyhow::bail!("unsupported lmesh request"),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Exercise the edge client's encoding against the daemon's wire decoder.
+    fn decode_lmesh_tagged_request(record: &mesh::tagged::TaggedRecord) -> Result<crate::mesh_core::Request> {
+        let wire = mesh::cbor::encode_record(record)?;
+        let envelope = frpc::envelope::decode(&wire).context("invalid FVal2 request")?;
+        decode_linux_fields(&envelope).unwrap_or_else(|| decode_common_fields(envelope))
+    }
+
+    fn edge_catalog() -> Arc<mesh::catalog::ResolvedCatalog> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lmesh/resources/schema.fval");
+        mesh::catalog::service_catalog_resolver().load_path("lmesh", path).unwrap()
+    }
+
     fn test_catalog() -> Arc<mesh::tagged::TaggedSchema> {
-        resolve_lmesh_catalog().unwrap().catalog.clone()
+        edge_catalog().catalog.clone()
     }
 
     fn public_tools_json() -> serde_json::Value {
-        (*resolve_lmesh_catalog().unwrap().tools).clone()
+        (*edge_catalog().tools).clone()
     }
 
     #[test]
@@ -2021,7 +2143,7 @@ mod tests {
             let tool = tools
                 .iter()
                 .find(|tool| tool["name"] == method.wire_name().as_str())
-                .unwrap_or_else(|| panic!("{} is not in tools.json", method.wire_name()));
+                .unwrap_or_else(|| panic!("{} is missing from the edge schema", method.wire_name()));
             assert_eq!(
                 tool["x-component-index"],
                 method.component,
@@ -2052,7 +2174,7 @@ mod tests {
             let tool = tools
                 .iter()
                 .find(|tool| tool["name"] == method.wire_name().as_str())
-                .unwrap_or_else(|| panic!("{} is not in tools.json", method.wire_name()));
+                .unwrap_or_else(|| panic!("{} is missing from the edge schema", method.wire_name()));
             assert_eq!(
                 (&tool["x-component-index"], &tool["x-method-index"]),
                 (&serde_json::json!(method.component), &serde_json::json!(method.method)),
@@ -2349,11 +2471,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("outside the reviewed lmesh catalog")
-        );
+        assert!(error.to_string().contains("unsupported lmesh request"));
     }
 
     #[test]
@@ -2380,29 +2498,82 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("outside the reviewed lmesh catalog")
-        );
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
+    fn directed_control_converts_flat_to_fval2_without_projecting_bytes() {
+        use fval::wire::Encoder;
+        let mut e = Encoder::to_vec();
+        e.begin_tagged().unwrap();
+        for (key, value) in [(1, 5), (2, 32), (3, 42)] {
+            e.u64(key).unwrap();
+            e.u64(value).unwrap();
+        }
+        e.u64(5).unwrap();
+        let mut fields = Encoder::to_vec();
+        fields.begin_tagged().unwrap();
+        for (key, value) in [(1, &b"\0\xff"[..]), (2, &b"hex:abcd"[..])] {
+            fields.u64(key).unwrap();
+            fields.bytes(value).unwrap();
+        }
+        fields.end().unwrap();
+        let fields = fields.finish_vec();
+        e.encoded_value(&fields).unwrap();
+        e.u64(8).unwrap();
+        e.u64(350).unwrap();
+        e.u64(9).unwrap();
+        e.bytes(b"peer").unwrap();
+        e.u64(10).unwrap();
+        e.bytes(b"\xff\0").unwrap();
+        e.end().unwrap();
+        let flat = fval::flat::from_wire_value(&e.finish_vec()).unwrap();
+        let (header, wire) = control_request(&flat).unwrap();
+        assert!(header.env.is_empty());
+        assert_eq!(header.to.unwrap(), "peer");
+        let request = frpc::envelope::decode(&wire).unwrap();
+        assert_eq!(request.to, None);
+        assert_eq!(request.timeout, Some(350));
+        assert_eq!(request.fields, Some(fields.as_slice()));
+        assert_eq!(request.data, Some(&b"\xff\0"[..]));
+        let mut reply = Encoder::to_vec();
+        reply.begin_tagged().unwrap();
+        reply.u64(3).unwrap();
+        reply.u64(42).unwrap();
+        reply.u64(6).unwrap();
+        reply.encoded_value(&fields).unwrap();
+        reply.end().unwrap();
+        let reply = reply.finish_vec();
+        assert!(flat_reply(&reply, 41).is_err());
+        let flat = flat_reply(&reply, 42).unwrap();
+        let mut back = Encoder::to_vec();
+        fval::flat::Flat::from_bytes(&flat).unwrap().to_wire(&mut back).unwrap();
+        assert_eq!(back.finish_vec(), reply);
     }
 
     #[test]
     fn local_wifi_method_uses_generated_numeric_tags() {
-        let record = test_catalog()
-            .record_from_value(
-                "wifi.interface.channel",
-                &serde_json::json!({
-                    "iface": "wlan0", "channel": 6
-                }),
-            )
-            .unwrap();
-        assert_eq!(record.component, mesh::tagged::NameOrTag::Tag(5));
-        assert_eq!(record.method, mesh::tagged::NameOrTag::Tag(32));
+        use crate::mesh_core::api::WifiInterfaceChannelRequest;
+        use frpc::envelope::{Name, Record};
+        let fields = WifiInterfaceChannelRequest {
+            iface: Some("wlan0".into()),
+            channel: Some(6),
+        }.encode_cbor();
+        let mut record = Record {
+            component: Some(Name::Tag(5)),
+            method: Some(Name::Tag(32)),
+            fields: Some(&fields),
+            ..Default::default()
+        };
         assert!(matches!(
-            decode_lmesh_tagged_request(&record).unwrap(),
-            crate::mesh_core::Request::WifiInterfaceChannel { channel: 6, .. }
+            decode_linux_fields(&record).unwrap().unwrap(),
+            crate::mesh_core::Request::WifiInterfaceChannel { channel: 6, iface: Some(iface) }
+                if iface == "wlan0"
         ));
+        record.fields = None;
+        assert!(decode_linux_fields(&record).unwrap().is_err());
+        record.method = Some(Name::Tag(999));
+        assert!(decode_linux_fields(&record).is_none());
     }
 
     #[test]
@@ -2416,7 +2587,7 @@ mod tests {
     }
 
     #[test]
-    fn radio_tx_ui_and_forwarder_share_a_byte_frame_encoder() {
+    fn radio_tx_edge_encoder_converts_hex_input_to_bytes() {
         let catalog = public_tools_json();
         let tool = catalog
             .as_array()
@@ -2427,9 +2598,7 @@ mod tests {
         assert_eq!(tool["inputSchema"]["properties"]["frame"]["type"], "string");
         assert_eq!(tool["inputSchema"]["properties"]["frame"]["format"], "hex");
 
-        // `forward_record` clears `to` at the QUIC boundary (route selection
-        // is never a forwarded application field), so decode the same way the
-        // remote handler receives it.
+        // Text-to-byte conversion belongs at the caller's edge.
         let mut record = test_catalog()
             .record_from_value(
                 "radio.tx",
@@ -2780,20 +2949,20 @@ mod tests {
         assert_eq!(instantiations.load(Ordering::SeqCst), 0);
         assert!(!components.is_active("probe"));
 
-        // 2. String-named, string-keyed `probe.handler` upload activates `probe` lazily!
+        // 2. Named `probe.handler` with numeric FVal2 envelope keys activates the component.
         let mut up_req = ProbeServiceRequest::new(12_288, 1024);
         up_req.direction = ProbeDirection::Upload;
         up_req.verify = true;
         let mut named_hdr = [0u8; 256];
         let mut enc = fval::wire::Encoder::from_slice(&mut named_hdr);
-        enc.begin_map().unwrap();
-        enc.bytes(b"component").unwrap();
+        enc.begin_tagged().unwrap();
+        enc.uint(1).unwrap();
         enc.bytes(b"probe").unwrap();
-        enc.bytes(b"method").unwrap();
+        enc.uint(2).unwrap();
         enc.bytes(b"handler").unwrap();
-        enc.bytes(b"id").unwrap();
+        enc.uint(3).unwrap();
         enc.uint(301).unwrap();
-        enc.bytes(b"fields").unwrap();
+        enc.uint(5).unwrap();
         enc.begin_map().unwrap();
         enc.bytes(b"bytes").unwrap();
         enc.uint(12_288).unwrap();
@@ -2971,7 +3140,7 @@ mod tests {
             let listener = mesh::seqpacket::UnixSeqpacketListener::bind(&sock).unwrap();
             let srv = tokio::spawn(async move {
                 let s = listener.accept().await.unwrap();
-                let _ = handle_seqpacket_connection(s, handler, peer_uid, current_uid, auth).await;
+                handle_seqpacket_connection(s, handler, peer_uid, current_uid, auth).await.unwrap();
             });
             let client = mesh::seqpacket::UnixSeqpacket::connect(&sock).await.unwrap();
             client.send_cbor_record(&record, &[]).await.unwrap();

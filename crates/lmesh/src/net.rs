@@ -14,10 +14,11 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
 use dmesh_rawnan::linux::{
-    Nl80211Socket, ensure_link_local_address, ensure_stable_link_local_address, iface_mac, ifindex,
-    link_local_from_device_id, link_local_from_host_index, link_local_from_mac, link_up_confirmed,
-    list_interface_ipv4_addresses, ready_link_local_address, replace_ipv4_default_route,
-    replace_ipv6_default_route, set_ipv4_address, set_ipv6_address,
+    IFF_LOWER_UP, Nl80211Socket, ensure_link_local_address, ensure_stable_link_local_address,
+    get_link_flags, iface_mac, ifindex, link_local_from_device_id, link_local_from_host_index,
+    link_local_from_mac, link_up_confirmed, list_interface_ipv4_addresses,
+    ready_link_local_address, replace_ipv4_default_route, replace_ipv6_default_route,
+    set_ipv4_address, set_ipv6_address,
 };
 use lmesh_wifi::mesh_core::LocalDiscovery;
 use lmesh_wifi::{
@@ -252,8 +253,15 @@ pub struct IpApplyResult {
     pub dhcp_started: bool,
 }
 
+fn link_carrier_up(iface: &str) -> bool {
+    ifindex(iface)
+        .ok()
+        .and_then(|idx| get_link_flags(idx as i32).ok())
+        .is_some_and(|flags| (flags & (IFF_LOWER_UP | libc::IFF_RUNNING as u32)) != 0)
+}
+
 /// Watch `NETLINK_ROUTE` (`RTNLGRP_LINK`) asynchronously and wake `notify` when
-/// the owned netdev appears, disappears or is replaced. Ignore carrier and VIF churn.
+/// the owned netdev appears, disappears, is replaced, or loses carrier.
 pub fn spawn_link_watcher(iface: String, notify: Arc<tokio::sync::Notify>) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         tracing::debug!(%iface, "lmesh_link_watcher_skipped_no_tokio_runtime");
@@ -300,6 +308,7 @@ pub fn spawn_link_watcher(iface: String, notify: Arc<tokio::sync::Notify>) {
     };
 
     let mut index = ifindex(&iface).ok();
+    let mut carrier = link_carrier_up(&iface);
     handle.spawn(async move {
         let mut buf = [0u8; 4096];
         loop {
@@ -338,10 +347,12 @@ pub fn spawn_link_watcher(iface: String, notify: Arc<tokio::sync::Notify>) {
             guard.clear_ready();
             if got_event {
                 let current = ifindex(&iface).ok();
-                if current != index {
-                    index = current;
+                let current_carrier = link_carrier_up(&iface);
+                if current != index || (carrier && !current_carrier) {
                     notify.notify_one();
                 }
+                index = current;
+                carrier = current_carrier;
             }
             if fatal {
                 break;

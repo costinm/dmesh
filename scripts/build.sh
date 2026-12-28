@@ -4,16 +4,17 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 TARGET="${DMESH_TARGET:-x86_64-unknown-linux-musl}"
 RELEASE="${CARGO_TARGET_DIR:-$PWD/target}/$TARGET/release"
-export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}"
 export RUSTUP_AUTO_INSTALL=0
 
+if [[ -z ${OPT:-} ]]; then
+    [[ -d ${HOME:-}/opt ]] && OPT="$HOME/opt" || OPT=/opt
+fi
+
 use_env() {
-    local env=$1 ref=$2 check=${3:-} p
+    local env=$1 ref=$2 check=${3:-}
     [[ -n $check ]] && command -v "$check" >/dev/null 2>&1 && return 0
-    for p in "${HOME:-}/opt/$env/bin/activate" "/mnt/$env/bin/activate" "/opt/$env/bin/activate"; do
-        if [[ -r $p ]]; then . "$p"; return 0; fi
-    done
-    printf 'Missing %s. Setup:\n  nix build %s -o ~/opt/%s\n' "$env" "$ref" "$env" >&2
+    [[ -r "$OPT/$env/bin/activate" ]] && { . "$OPT/$env/bin/activate"; return 0; }
+    printf 'Missing %s. Setup:\n  nix build %s -o %s/%s\n' "$env" "$ref" "$OPT" "$env" >&2
     return 1
 }
 
@@ -26,15 +27,10 @@ build() {
 
     local target_dir="${CARGO_TARGET_DIR:-$PWD/target}" service
     for service in lmesh mesh-uart; do
-        mkdir -p "$target_dir/home/$service/bin" "$target_dir/home/$service/etc/schemas"
+        mkdir -p "$target_dir/home/$service/bin"
         ln -sfn "$RELEASE/$service" "$target_dir/home/$service/bin/$service"
-        cp -f "crates/$service/resources/tools.json" "$target_dir/home/$service/etc/schemas/tools.json"
-        if [[ -f "crates/$service/resources/api.cbor" ]]; then
-            cp -f "crates/$service/resources/api.cbor" "$target_dir/home/$service/etc/schemas/api.cbor"
-        fi
     done
-    cp -f crates/lmesh/resources/{schema.fval,net-status.cel} "$target_dir/home/lmesh/etc/schemas/"
-    cp -f crates/mesh-uart/resources/schema.fval "$target_dir/home/mesh-uart/etc/schemas/"
+    install -Dm644 -t "$target_dir/home/lmesh/etc/schemas" crates/lmesh/resources/net-status.cel
 }
 
 dist() {
@@ -64,9 +60,7 @@ dist() {
     fi
 
     install -Dm644 -t "$dest/share/mesh/schemas/lmesh/1" \
-        crates/lmesh/resources/{tools.json,api.cbor,schema.fval,net-status.cel}
-    install -Dm644 -t "$dest/share/mesh/schemas/mesh-uart/1" \
-        crates/mesh-uart/resources/{tools.json,api.cbor,schema.fval}
+        crates/lmesh/resources/{schema.fval,net-status.cel}
     install -Dm644 crates/lmesh/mesh-init/lmesh.toml "$dest/etc/mesh-init/lmesh.toml"
     ln -sfn ../share/mesh/schemas "$dest/etc/schemas"
 }
@@ -74,8 +68,8 @@ dist() {
 cfs() {
     local image="${1:-dmesh}"
     dist
-    PATH="$PATH:${HOME:-}/opt/cfs/bin:/mnt/cfs/bin:/opt/cfs/bin" \
-        command cfs import --normalize --image "$image" target/dist
+    use_env rust-dev "github:costinm/ssh-mesh?dir=devenv#rust-dev" cfs
+    command cfs import --normalize --image "$image" target/dist
 }
 
 target_triple() {

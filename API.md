@@ -1,6 +1,11 @@
 # DMesh API
 
-This is the sole field-level DMesh service contract and the source of the generated schemas. Start with
+> **Note:** The canonical schema source of truth for generated catalogs, binary schemas,
+> and typed stubs is now [`proto/`](proto/) (`proto/*.proto`, `proto/linux/*.proto`, and
+> `proto/android/*.proto`), processed directly by `fval-gen`. This Markdown file is retained
+> for narrative documentation.
+
+Start with
 [`docs/api/README.md`](docs/api/README.md) (concepts and the public calls with examples) and
 [`docs/api/reference.md`](docs/api/reference.md) (every method by tier, generated). Requests and responses are
 records identified by the numeric component, method, and field tags shown below. The API is neutral:
@@ -9,7 +14,7 @@ are defined once in the ssh-mesh [`mesh-api/PROTOCOLS.md`](https://github.com/co
 and a gateway translates between them at the boundary.
 `lmesh` is the Linux service name; its daemon integrates the Linux radio handlers
 with the shared DMesh handlers. The installed command catalog is
-[`crates/lmesh/resources/tools.json`](crates/lmesh/resources/tools.json).
+[`crates/lmesh/resources/schema.fval`](crates/lmesh/resources/schema.fval).
 
 Examples use a catalogued device name and the managed Linux service:
 

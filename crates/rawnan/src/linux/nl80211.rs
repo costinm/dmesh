@@ -14,6 +14,14 @@ pub const CTRL_ATTR_FAMILY_ID: u16 = 1;
 
 pub const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 
+pub const CTRL_ATTR_MCAST_GROUPS: u16 = 7;
+
+pub const CTRL_ATTR_MCAST_GRP_NAME: u16 = 1;
+
+pub const CTRL_ATTR_MCAST_GRP_ID: u16 = 2;
+
+pub const NETLINK_ADD_MEMBERSHIP: libc::c_int = 1;
+
 pub const NLMSGERR_ATTR_MSG: u16 = 1;
 
 pub const NLMSGERR_ATTR_OFFS: u16 = 2;
@@ -57,6 +65,10 @@ pub const NL80211_CMD_CONNECT: u8 = 46;
 pub const NL80211_CMD_GET_SCAN: u8 = 32;
 
 pub const NL80211_CMD_TRIGGER_SCAN: u8 = 33;
+
+pub const NL80211_CMD_NEW_SCAN_RESULTS: u8 = 34;
+
+pub const NL80211_CMD_SCAN_ABORTED: u8 = 35;
 
 pub const NL80211_CMD_SET_POWER_SAVE: u8 = 61;
 
@@ -319,6 +331,8 @@ pub const NLM_F_ACK: u16 = 0x04;
 
 pub const IFF_UP: u32 = 0x1;
 
+pub const IFF_LOWER_UP: u32 = 0x10000;
+
 pub const NLM_F_CREATE: u16 = 0x400;
 
 pub const NLM_F_REPLACE: u16 = 0x100;
@@ -332,6 +346,8 @@ pub const IFA_BROADCAST: u16 = 4;
 /// Linux uses this flag in `/proc/net/if_inet6` while duplicate-address
 /// detection is still running.  Do not bind the scoped UDP6 bearer until it
 /// has cleared.
+pub const IPV6_ADDR_DEPRECATED: u32 = 0x20;
+
 pub const IPV6_ADDR_TENTATIVE: u32 = 0x40;
 
 pub fn open_ap_basic_rates() -> &'static [u8] {
@@ -419,6 +435,35 @@ impl Nl80211Socket {
             }
         }
         bail!("nl80211 generic netlink family id not found")
+    }
+
+    pub fn resolve_mcast_group(&self, family: &str, group_name: &str) -> Result<u32> {
+        let mut payload = genl_payload(CTRL_CMD_GETFAMILY, 2);
+        let mut name_bytes = family.as_bytes().to_vec();
+        name_bytes.push(0);
+        append_attr(&mut payload, CTRL_ATTR_FAMILY_NAME, &name_bytes);
+        self.send_genl(GENL_ID_CTRL, libc::NLM_F_REQUEST as u16, 1, &payload)?;
+        let response = self.recv_netlink()?;
+        let attrs = genl_attrs(&response)?;
+        parse_mcast_group_id(&attrs, group_name)
+            .with_context(|| format!("generic netlink multicast group {group_name:?} not found in {family:?}"))
+    }
+
+    pub fn join_mcast_group(&self, group_id: u32) -> Result<()> {
+        let rc = unsafe {
+            libc::setsockopt(
+                self.fd,
+                libc::SOL_NETLINK,
+                NETLINK_ADD_MEMBERSHIP,
+                &group_id as *const u32 as *const libc::c_void,
+                std::mem::size_of::<u32>() as libc::socklen_t,
+            )
+        };
+        if rc < 0 {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("failed to join netlink multicast group {group_id}"));
+        }
+        Ok(())
     }
 
     pub fn register_dmesh_action(&self, ifindex: u32) -> Result<()> {
@@ -1223,6 +1268,74 @@ impl Nl80211Socket {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("nl80211 trigger scan failed")))
+    }
+
+    /// Trigger an active Wi-Fi scan and wait for `NL80211_CMD_NEW_SCAN_RESULTS`
+    /// or `NL80211_CMD_SCAN_ABORTED` on a dedicated `"scan"` multicast socket.
+    /// Subscribes before triggering so neither `recv_ack()` nor an in-flight
+    /// scan completing under `EBUSY` can drop the completion event.
+    /// Returns `Ok(true)` on scan completion, `Ok(false)` on abort or timeout.
+    pub fn trigger_scan_and_wait(
+        &self,
+        ifindex: u32,
+        ap_mode: bool,
+        timeout: Duration,
+    ) -> Result<bool> {
+        let wiphy = self.interface_wiphy(ifindex).ok();
+        let event_sock = Self::open()?;
+        let scan_group = event_sock.resolve_mcast_group("nl80211", "scan")?;
+        event_sock.join_mcast_group(scan_group)?;
+
+        self.trigger_scan(ifindex, ap_mode)?;
+
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let remaining_ms = deadline
+                .duration_since(now)
+                .as_millis()
+                .min(i32::MAX as u128) as libc::c_int;
+            let mut pfd = libc::pollfd {
+                fd: event_sock.fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+            if ready < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err).context("poll nl80211 scan multicast socket");
+            }
+            if ready == 0 {
+                return Ok(false);
+            }
+            if pfd.revents & libc::POLLIN == 0 {
+                continue;
+            }
+            let packet = event_sock.recv_netlink_raw()?;
+            let mut offset = 0;
+            while offset + std::mem::size_of::<libc::nlmsghdr>() <= packet.len() {
+                let header = unsafe {
+                    std::ptr::read_unaligned(packet[offset..].as_ptr() as *const libc::nlmsghdr)
+                };
+                let len = header.nlmsg_len as usize;
+                if len < std::mem::size_of::<libc::nlmsghdr>() || offset + len > packet.len() {
+                    break;
+                }
+                let msg = &packet[offset..offset + len];
+                if let Some(completed) =
+                    parse_scan_event(msg, event_sock.family_id, ifindex, wiphy)
+                {
+                    return Ok(completed);
+                }
+                offset += nlmsg_align(len);
+            }
+        }
     }
 
     /// Read the kernel's cached BSS scan table for `ifindex`.
@@ -2226,9 +2339,140 @@ pub fn parse_scan_dump_message(response: &[u8]) -> Result<Option<ScannedBss>> {
     }))
 }
 
+pub fn parse_mcast_group_id(attrs: &[(u16, &[u8])], group_name: &str) -> Option<u32> {
+    for (kind, value) in attrs {
+        if kind & NLA_TYPE_MASK != CTRL_ATTR_MCAST_GROUPS {
+            continue;
+        }
+        let Ok(groups) = parse_attrs(value) else {
+            continue;
+        };
+        for (_, entry) in groups {
+            let Ok(fields) = parse_attrs(entry) else {
+                continue;
+            };
+            let mut name_matches = false;
+            let mut group_id = None;
+            for (fk, fv) in fields {
+                match fk & NLA_TYPE_MASK {
+                    CTRL_ATTR_MCAST_GRP_NAME => {
+                        let trimmed = std::ffi::CStr::from_bytes_until_nul(fv)
+                            .ok()
+                            .and_then(|s| s.to_str().ok())
+                            .or_else(|| std::str::from_utf8(fv).ok());
+                        name_matches = trimmed == Some(group_name);
+                    }
+                    CTRL_ATTR_MCAST_GRP_ID if fv.len() >= 4 => {
+                        group_id = Some(u32::from_ne_bytes([fv[0], fv[1], fv[2], fv[3]]));
+                    }
+                    _ => {}
+                }
+            }
+            if name_matches
+                && let Some(id) = group_id
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_scan_event(
+    msg: &[u8],
+    family_id: u16,
+    expected_ifindex: u32,
+    expected_wiphy: Option<u32>,
+) -> Option<bool> {
+    if msg.len() < std::mem::size_of::<libc::nlmsghdr>() {
+        return None;
+    }
+    let header = unsafe { std::ptr::read_unaligned(msg.as_ptr() as *const libc::nlmsghdr) };
+    if header.nlmsg_type != family_id {
+        return None;
+    }
+    let completed = match genl_header(msg)?.cmd {
+        NL80211_CMD_NEW_SCAN_RESULTS => true,
+        NL80211_CMD_SCAN_ABORTED => false,
+        _ => return None,
+    };
+    let mut msg_ifindex = None;
+    let mut msg_wiphy = None;
+    for (kind, value) in genl_attrs(msg).ok()? {
+        match kind & NLA_TYPE_MASK {
+            NL80211_ATTR_IFINDEX if value.len() >= 4 => {
+                msg_ifindex = Some(u32::from_ne_bytes([value[0], value[1], value[2], value[3]]));
+            }
+            NL80211_ATTR_WIPHY if value.len() >= 4 => {
+                msg_wiphy = Some(u32::from_ne_bytes([value[0], value[1], value[2], value[3]]));
+            }
+            _ => {}
+        }
+    }
+    let matches = msg_ifindex == Some(expected_ifindex)
+        || (msg_ifindex.is_none() && expected_wiphy.is_some() && msg_wiphy == expected_wiphy);
+    matches.then_some(completed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build_genl_msg(family_id: u16, cmd: u8, payload_attrs: &[u8]) -> Vec<u8> {
+        let mut genl = genl_payload(cmd, NL80211_GENL_VERSION);
+        genl.extend_from_slice(payload_attrs);
+        let total = (std::mem::size_of::<libc::nlmsghdr>() + genl.len()) as u32;
+        let hdr = libc::nlmsghdr {
+            nlmsg_len: total,
+            nlmsg_type: family_id,
+            nlmsg_flags: 0,
+            nlmsg_seq: 0,
+            nlmsg_pid: 0,
+        };
+        let mut out = Vec::with_capacity(total as usize);
+        append_struct(&mut out, &hdr);
+        out.extend_from_slice(&genl);
+        out
+    }
+
+    #[test]
+    fn parses_mcast_group_id_for_scan() {
+        let mut grp_config = Vec::new();
+        append_attr(&mut grp_config, CTRL_ATTR_MCAST_GRP_NAME, b"config\0");
+        append_attr(&mut grp_config, CTRL_ATTR_MCAST_GRP_ID, &21_u32.to_ne_bytes());
+        let mut grp_scan = Vec::new();
+        append_attr(&mut grp_scan, CTRL_ATTR_MCAST_GRP_NAME, b"scan\0");
+        append_attr(&mut grp_scan, CTRL_ATTR_MCAST_GRP_ID, &22_u32.to_ne_bytes());
+        let mut groups = Vec::new();
+        append_attr(&mut groups, 1, &grp_config);
+        append_attr(&mut groups, 2, &grp_scan);
+        let mut top = Vec::new();
+        append_attr(&mut top, CTRL_ATTR_MCAST_GROUPS, &groups);
+        let attrs = parse_attrs(&top).unwrap();
+        assert_eq!(parse_mcast_group_id(&attrs, "scan"), Some(22));
+        assert_eq!(parse_mcast_group_id(&attrs, "config"), Some(21));
+        assert_eq!(parse_mcast_group_id(&attrs, "missing"), None);
+    }
+
+    #[test]
+    fn parses_scan_events_and_filters_interface_and_wiphy() {
+        let mut attrs = Vec::new();
+        append_attr(&mut attrs, NL80211_ATTR_IFINDEX, &2_u32.to_ne_bytes());
+        append_attr(&mut attrs, NL80211_ATTR_WIPHY, &0_u32.to_ne_bytes());
+        let done = build_genl_msg(39, NL80211_CMD_NEW_SCAN_RESULTS, &attrs);
+        let aborted = build_genl_msg(39, NL80211_CMD_SCAN_ABORTED, &attrs);
+        assert_eq!(parse_scan_event(&done, 39, 2, Some(0)), Some(true));
+        assert_eq!(parse_scan_event(&aborted, 39, 2, Some(0)), Some(false));
+        assert_eq!(parse_scan_event(&done, 39, 9, Some(0)), None);
+        assert_eq!(parse_scan_event(&done, 40, 2, Some(0)), None);
+
+        let mut wiphy_only = Vec::new();
+        append_attr(&mut wiphy_only, NL80211_ATTR_WIPHY, &3_u32.to_ne_bytes());
+        let wiphy_done = build_genl_msg(39, NL80211_CMD_NEW_SCAN_RESULTS, &wiphy_only);
+        assert_eq!(parse_scan_event(&wiphy_done, 39, 2, Some(3)), Some(true));
+        assert_eq!(parse_scan_event(&wiphy_done, 39, 2, Some(4)), None);
+        assert_eq!(parse_scan_event(&wiphy_done, 39, 2, None), None);
+    }
 
     #[test]
     fn power_save_payload_encodes_cmd_and_ps_state() {

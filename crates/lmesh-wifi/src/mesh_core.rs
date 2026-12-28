@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -97,7 +97,6 @@ fn discovery_device_domain() -> Option<String> {
 // The Wi-Fi crate owns the radio implementation. Re-export the wire protocol
 // here so existing Android/JNI callers keep the established lmesh path.
 pub use lmesh_wifi::radio_protocol;
-#[path = "mesh_core_api.rs"]
 pub mod api;
 
 /// Shared mesh discovery endpoint. Both supervised host services join it.
@@ -585,19 +584,37 @@ pub struct LocalDiscovery {
     public_key_b64: String,
 }
 
+fn load_or_ephemeral_identity(path: Option<&Path>) -> dmesh_discovery::P256Identity {
+    let Some(path) = path else {
+        tracing::warn!("HOME not set; falling back to ephemeral in-memory node identity key");
+        return dmesh_discovery::P256Identity::generate();
+    };
+    match dmesh_discovery::P256Identity::load_or_generate(path) {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "node identity key unavailable; falling back to ephemeral in-memory key"
+            );
+            dmesh_discovery::P256Identity::generate()
+        }
+    }
+}
+
 impl LocalDiscovery {
     /// Create the discovery service. With no key, `$HOME/.ssh/key.pem` is
-    /// loaded or generated (mode 0600).
+    /// loaded or generated (mode 0600), falling back to an ephemeral in-memory
+    /// identity if `HOME` is unset or the key file cannot be accessed.
     #[instrument(skip(key))]
     pub async fn new(key: Option<SecretKey>) -> Result<Self> {
         let identity = Arc::new(match key {
             Some(key) => dmesh_discovery::P256Identity::from_secret(key),
             None => {
-                let home = std::env::var("HOME").context("HOME environment variable not set")?;
-                dmesh_discovery::P256Identity::load_or_generate(
-                    &Path::new(&home).join(".ssh").join("key.pem"),
-                )
-                .context("load or generate the node key")?
+                let key_path = std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .map(|home| PathBuf::from(home).join(".ssh").join("key.pem"));
+                load_or_ephemeral_identity(key_path.as_deref())
             }
         });
         let facts = Arc::new(LinuxFacts {
@@ -1593,15 +1610,21 @@ impl LmeshService {
         record: &[u8],
         timeout: Duration,
     ) -> Result<mesh::tagged::TaggedRecord> {
+        let reply = self.forward_wire(destination, record, timeout).await?;
+        decode_stream_response(&reply)
+    }
+
+    pub(crate) async fn forward_wire(
+        &self,
+        destination: &str,
+        record: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         if destination.starts_with("uart://") {
-            let answer =
-                mesh_uart::forward_raw_cbor_over_uart(destination, record, None, timeout).await?;
-            return decode_stream_response(&answer).context("decode directed UART CBOR response");
+            return mesh_uart::forward_raw_cbor_over_uart(destination, record, None, timeout).await;
         }
         if let Some(endpoint) = parse_mux_destination(destination)? {
-            let response = request_mux_stream(endpoint, record, timeout).await?;
-            return decode_stream_response(&response)
-                .context("decode directed quic-mux tagged response");
+            return request_mux_stream(endpoint, record, timeout).await;
         }
         if let Some(peer) = parse_now_destination(destination) {
             self.require_owned_wifi_for_now()?;
@@ -1614,13 +1637,10 @@ impl LmeshService {
                 .context(
                     "unsupported/no_quic_route: ESP-NOW bearer is not attached to the QUIC mux",
                 )?;
-            let response = request_now_stream(mux, peer, record, timeout).await?;
-            return decode_stream_response(&response)
-                .context("decode directed ESP-NOW QUIC tagged response");
+            return request_now_stream(mux, peer, record, timeout).await;
         }
         let peer = self.resolve_udp_peer(destination).await?;
-        let response = request_udp_stream(peer, record, timeout).await?;
-        decode_stream_response(&response).context("decode directed QUIC tagged response")
+        request_udp_stream(peer, record, timeout).await
     }
 
     /// `telemetry.now`: the monitor events this process retains, as the
@@ -1947,67 +1967,55 @@ impl LmeshService {
         frame: &[u8],
         rate_mbps: Option<u8>,
     ) -> mesh::protocol::Response {
-        let frame_hex = frame
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
         mesh::protocol::Response::ok_with_data(self.radio.wifi_raw_send_frame(
             iface,
             Some(channel),
             Some("monitor".to_owned()),
-            frame_hex,
+            frame,
             rate_mbps,
         ))
     }
 
     /// Apply the shared radio-lab control fields the Linux adapter supports;
     /// firmware-only driver dimensions are reported as `not_owned`.
-    pub fn host_radio_control(&self, fields: &serde_json::Value) -> mesh::protocol::Response {
+    pub fn host_radio_control(&self, fields: &dmesh_rawnan::raw_wifi::RawWifiControlRequest) -> mesh::protocol::Response {
+        use dmesh_rawnan::raw_wifi::RawWifiRate;
         let mut applied = serde_json::Map::new();
         let mut not_owned = Vec::<String>::new();
-        if let Some(channel) = fields.get("channel").and_then(serde_json::Value::as_u64) {
-            let Ok(channel) = u8::try_from(channel) else {
-                return mesh::protocol::Response::err(format!("invalid channel {channel}"));
-            };
+        if let Some(channel) = fields.channel {
             let result = self.radio.wifi_interface_set_channel(None, channel);
             applied.insert("channel".to_owned(), result);
         }
-        if let Some(rate) = fields.get("rate").and_then(serde_json::Value::as_u64) {
+        if let Some(rate) = fields.rate {
             // The wire enum is 0=Auto then 6..54 Mbps in ascending order.
             let profile = match rate {
-                0 => Some("auto".to_owned()),
-                3 => Some("12".to_owned()),
-                5 => Some("24".to_owned()),
+                RawWifiRate::Auto => Some("auto".to_owned()),
+                RawWifiRate::Mbps12 => Some("12".to_owned()),
+                RawWifiRate::Mbps24 => Some("24".to_owned()),
                 _ => None,
             };
             match profile {
                 Some(profile) => {
-                    let disable_11b = fields
-                        .get("disable_11b")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(rate != 0);
+                    let disable_11b = fields.disable_11b.unwrap_or(rate != RawWifiRate::Auto);
                     let result = self.radio.wifi_rate_profile(None, profile, disable_11b);
                     applied.insert("rate".to_owned(), result);
                 }
                 None => not_owned.push("rate".to_owned()),
             }
-        } else if let Some(disable_11b) = fields
-            .get("disable_11b")
-            .and_then(serde_json::Value::as_bool)
-        {
+        } else if let Some(disable_11b) = fields.disable_11b {
             let result = self
                 .radio
                 .wifi_rate_profile(None, "auto".to_owned(), disable_11b);
             applied.insert("disable_11b".to_owned(), result);
         }
         for (name, present) in [
-            ("interface", fields.get("interface").is_some()),
-            ("sta_state", fields.get("sta_state").is_some()),
-            ("promiscuous", fields.get("promiscuous").is_some()),
-            ("dw_policy", fields.get("dw_policy").is_some()),
-            ("rx_filter", fields.get("rx_filter").is_some()),
-            ("ap_mode", fields.get("ap_mode").is_some()),
-            ("mac_ack", fields.get("mac_ack").is_some()),
+            ("interface", fields.interface.is_some()),
+            ("sta_state", fields.sta_state.is_some()),
+            ("promiscuous", fields.promiscuous.is_some()),
+            ("dw_policy", fields.dw_policy.is_some()),
+            ("rx_filter", fields.rx_filter.is_some()),
+            ("ap_mode", fields.ap_mode.is_some()),
+            ("mac_ack", fields.mac_ack.is_some()),
         ] {
             if present {
                 not_owned.push(name.to_owned());
@@ -3221,6 +3229,16 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         assert!(files_after.is_empty());
+    }
+
+    #[test]
+    fn load_or_ephemeral_identity_falls_back_on_unwritable_path() {
+        let from_none = load_or_ephemeral_identity(None);
+        assert!(!from_none.public_key().is_empty());
+
+        let from_unwritable =
+            load_or_ephemeral_identity(Some(Path::new("/dev/null/impossible/key.pem")));
+        assert!(!from_unwritable.public_key().is_empty());
     }
 
 }

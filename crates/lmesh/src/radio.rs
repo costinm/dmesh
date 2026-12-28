@@ -21,8 +21,9 @@ use dmesh_discovery::{Carrier, Engine, Received};
 use dmesh_rawnan::linux::{
     DEFAULT_SSID, NL80211_IFTYPE_AP, NL80211_IFTYPE_STATION, NanAnnounce, NanPacketKind,
     Nl80211Socket, NowKind, Observer, Radio, RadioConfig, SHARED_CHANNEL, channel_to_freq,
-    ensure_link_local_address, freq_to_channel, iface_mac, ifindex, link_state_result,
-    link_up_confirmed, list_interface_ipv4_addresses, ready_link_local_address,
+    ensure_link_local_address, freq_to_channel, has_ipv6_default_route, has_ready_global_ipv6,
+    iface_mac, ifindex, link_state_result, link_up_confirmed, list_interface_ipv4_addresses,
+    ready_link_local_address, send_ipv6_router_solicitation,
 };
 use dmesh_rawnan::raw_wifi::{
     RAW_WIFI_COMPONENT, RAW_WIFI_METHOD_SCAN, RAW_WIFI_SCAN_MAX_RECORDS, RawWifiLabRequest,
@@ -48,7 +49,13 @@ use lmesh_wifi::{
 use serde_json::json;
 
 /// How often the interface state is re-checked and the NAN publish refreshed.
-const MAINTAIN_INTERVAL: Duration = Duration::from_secs(30);
+const MAINTAIN_INTERVAL: Duration = Duration::from_secs(10);
+const SCAN_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+const STA_STUCK_GRACE: Duration = Duration::from_secs(20);
+const WEAK_SIGNAL_ROAM_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+const IPV6_RS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(600);
+const IPV6_RS_MIN_RETRY_SECS: u64 = 30;
+const IPV6_RS_MAX_RETRY_SECS: u64 = 300;
 /// `transport.set` mode values (`TransportKind` on the wire).
 const MODE_OFF: u8 = 0;
 const MODE_STA: u8 = 1;
@@ -103,6 +110,10 @@ struct TransportRuntime {
     last_roam_switch: Option<Instant>,
     last_roam_reason: Option<String>,
     last_sta_retry: Option<Instant>,
+    sta_unhealthy_since: Option<Instant>,
+    last_rs_sent: Option<Instant>,
+    rs_missing_attempts: u32,
+    had_global_ipv6: bool,
     configured_ipv4: Option<String>,
     configured_gateway_v4: Option<String>,
     stable_link_local_v6: Option<String>,
@@ -130,6 +141,10 @@ impl TransportRuntime {
             last_roam_switch: None,
             last_roam_reason: None,
             last_sta_retry: None,
+            sta_unhealthy_since: None,
+            last_rs_sent: None,
+            rs_missing_attempts: 0,
+            had_global_ipv6: false,
             configured_ipv4: None,
             configured_gateway_v4: None,
             stable_link_local_v6: None,
@@ -213,6 +228,10 @@ fn take_runtime_for_transition(
         guard.current_bssid = None;
         guard.pinned_bssid = None;
         guard.fallback_active = false;
+        guard.sta_unhealthy_since = None;
+        guard.last_rs_sent = None;
+        guard.rs_missing_attempts = 0;
+        guard.had_global_ipv6 = false;
         guard.stable_link_local_v6 = None;
         guard.configured_ipv4 = None;
         guard.configured_gateway_v4 = None;
@@ -289,15 +308,15 @@ fn scan_bss_nl80211(
     let is_ap = info.iftype == Some(NL80211_IFTYPE_AP);
 
     let mut did_fresh = false;
-    if fresh && socket.trigger_scan(index, is_ap).is_ok() {
-        did_fresh = true;
-        let deadline = Instant::now() + Duration::from_millis(2_500);
-        while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(250));
-            if let Ok(list) = socket.scan_dump(index)
-                && list.iter().any(|bss| bss.seen_ms_ago < 2_000)
-            {
-                break;
+    if fresh {
+        match socket.trigger_scan_and_wait(index, is_ap, SCAN_WAIT_TIMEOUT) {
+            Ok(_) => did_fresh = true,
+            Err(error) => {
+                tracing::debug!(iface = %iface, error = %format!("{error:#}"), "lmesh_scan_wait_unavailable");
+                if socket.trigger_scan(index, is_ap).is_ok() {
+                    did_fresh = true;
+                    std::thread::sleep(Duration::from_millis(2_500));
+                }
             }
         }
     }
@@ -305,16 +324,25 @@ fn scan_bss_nl80211(
     let mut bss_list = socket
         .scan_dump(index)
         .map_err(|error| format!("{error:#}"))?;
-    if bss_list.is_empty()
-        && force_if_empty
-        && !did_fresh
-        && socket.trigger_scan(index, is_ap).is_ok()
-    {
-        did_fresh = true;
-        std::thread::sleep(Duration::from_millis(1_500));
-        bss_list = socket
-            .scan_dump(index)
-            .map_err(|error| format!("{error:#}"))?;
+    if bss_list.is_empty() && force_if_empty && !did_fresh {
+        let triggered = match socket.trigger_scan_and_wait(index, is_ap, SCAN_WAIT_TIMEOUT) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::debug!(iface = %iface, error = %format!("{error:#}"), "lmesh_scan_wait_unavailable");
+                if socket.trigger_scan(index, is_ap).is_ok() {
+                    std::thread::sleep(Duration::from_millis(2_500));
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if triggered {
+            did_fresh = true;
+            bss_list = socket
+                .scan_dump(index)
+                .map_err(|error| format!("{error:#}"))?;
+        }
     }
 
     let candidates = bss_list
@@ -541,6 +569,156 @@ fn start_sta_concurrent_ap(
     }
 }
 
+fn ipv6_rs_retry_interval(attempts: u32) -> Duration {
+    Duration::from_secs(
+        IPV6_RS_MIN_RETRY_SECS
+            .saturating_mul(1u64 << attempts.min(4))
+            .min(IPV6_RS_MAX_RETRY_SECS),
+    )
+}
+
+fn solicit_ipv6_router_best_effort(iface: &str, runtime: &RuntimeContext, reason: &'static str) {
+    match send_ipv6_router_solicitation(iface) {
+        Ok(()) => tracing::debug!(iface = %iface, reason, "lmesh_ipv6_rs_sent"),
+        Err(error) => tracing::debug!(iface = %iface, reason, %error, "lmesh_ipv6_rs_failed"),
+    }
+    runtime.lock_state().last_rs_sent = Some(Instant::now());
+}
+
+fn spawn_delayed_ipv6_rs(iface: String) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        if !(has_ipv6_default_route(&iface) && has_ready_global_ipv6(&iface)) {
+            match send_ipv6_router_solicitation(&iface) {
+                Ok(()) => tracing::debug!(iface = %iface, reason = "delayed_post_assoc", "lmesh_ipv6_rs_sent"),
+                Err(error) => tracing::debug!(iface = %iface, reason = "delayed_post_assoc", %error, "lmesh_ipv6_rs_failed"),
+            }
+        }
+    });
+}
+
+fn maintain_sta_ipv6(iface: &str, runtime: &RuntimeContext, bssid_changed: bool) {
+    let has_ipv6 = has_ipv6_default_route(iface) && has_ready_global_ipv6(iface);
+    if bssid_changed {
+        runtime.lock_state().rs_missing_attempts = 0;
+        solicit_ipv6_router_best_effort(iface, runtime, "bssid_changed");
+        spawn_delayed_ipv6_rs(iface.to_owned());
+        return;
+    }
+    if has_ipv6 {
+        let needs_keepalive = {
+            let mut state = runtime.lock_state();
+            state.had_global_ipv6 = true;
+            state.rs_missing_attempts = 0;
+            state
+                .last_rs_sent
+                .is_none_or(|at| at.elapsed() >= IPV6_RS_KEEPALIVE_INTERVAL)
+        };
+        if needs_keepalive {
+            solicit_ipv6_router_best_effort(iface, runtime, "ipv6_keepalive");
+        }
+        return;
+    }
+    let send_reason = {
+        let mut state = runtime.lock_state();
+        if state.had_global_ipv6 {
+            state.had_global_ipv6 = false;
+            state.rs_missing_attempts = 0;
+            Some("ipv6_lost")
+        } else if state
+            .last_rs_sent
+            .is_none_or(|at| at.elapsed() >= ipv6_rs_retry_interval(state.rs_missing_attempts))
+        {
+            state.rs_missing_attempts = state.rs_missing_attempts.saturating_add(1);
+            Some("ipv6_missing")
+        } else {
+            None
+        }
+    };
+    if let Some(reason) = send_reason {
+        solicit_ipv6_router_best_effort(iface, runtime, reason);
+    }
+}
+
+fn should_recover_from_unmanaged_mode(
+    manual: bool,
+    mode: &DesiredTransportMode,
+    iface_present: bool,
+) -> bool {
+    !manual && iface_present && matches!(mode, DesiredTransportMode::Off | DesiredTransportMode::Waiting)
+}
+
+fn teardown_sta_child_vifs_for_roam(
+    radio: &Radio,
+    runtime: &RuntimeContext,
+    sup: &lmesh_wpa::WpaSupplicant,
+) {
+    let (nan, ap, open_ap_vif) = {
+        let state = runtime.lock_state();
+        let DesiredTransportMode::Sta {
+            nan_coexist,
+            ap_mode,
+            ..
+        } = &state.mode
+        else {
+            return;
+        };
+        (*nan_coexist, ap_mode.clone(), state.open_ap_vif.clone())
+    };
+    if nan && let Err(error) = radio.stop_monitor_only() {
+        tracing::warn!(%error, "lmesh_monitor_stop_failed");
+    }
+    match ap {
+        StaApMode::None => {}
+        StaApMode::WpaP2p { go_iface, .. } => {
+            if !go_iface.is_empty()
+                && let Err(error) = sup.p2p_group_remove(&go_iface, Duration::from_secs(3))
+            {
+                tracing::warn!(%error, "lmesh_p2p_group_remove_failed");
+            }
+        }
+        StaApMode::OpenAp { ap_iface, .. } => {
+            if let Ok(socket) = Nl80211Socket::open()
+                && let Ok(idx) = ifindex(&ap_iface)
+            {
+                let _ = socket.stop_ap(idx);
+                let _ = link_state_result(&ap_iface, false);
+                if let Err(error) = socket.delete_interface(idx) {
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        ap_iface = %ap_iface,
+                        "lmesh_open_ap_vif_delete_failed"
+                    );
+                }
+            }
+        }
+    }
+    if let Some(ap_iface) = open_ap_vif
+        && let Ok(socket) = Nl80211Socket::open()
+        && let Ok(idx) = ifindex(&ap_iface)
+    {
+        let _ = socket.stop_ap(idx);
+        let _ = link_state_result(&ap_iface, false);
+        let _ = socket.delete_interface(idx);
+    }
+    let mut state = runtime.lock_state();
+    if let DesiredTransportMode::Sta {
+        channel,
+        ap_mode: current,
+        ..
+    } = &mut state.mode
+    {
+        *channel = 0;
+        if let StaApMode::WpaP2p { go_iface, .. } = current {
+            go_iface.clear();
+        }
+        state.open_ap_vif = None;
+    }
+}
+
 // The station is already on the new channel. Rebuild only its child VIFs:
 // stop_and_release() would bring the associated station itself down.
 fn follow_sta_channel(radio: &Radio, runtime: &RuntimeContext, channel: u8) {
@@ -577,7 +755,8 @@ fn follow_sta_channel(radio: &Radio, runtime: &RuntimeContext, channel: u8) {
                 ssid,
                 passphrase,
             } => {
-                if let Some(sup) = sup.as_ref()
+                if !go_iface.is_empty()
+                    && let Some(sup) = sup.as_ref()
                     && let Err(error) = sup.p2p_group_remove(&go_iface, Duration::from_secs(3))
                 {
                     tracing::warn!(%error, "lmesh_p2p_group_remove_failed");
@@ -907,6 +1086,8 @@ fn connect_sta_profile(
             tracing::warn!(iface = %iface, %error, "lmesh_sta_ip_configuration_partial");
         }
     }
+    solicit_ipv6_router_best_effort(iface, runtime, "sta_connect");
+    spawn_delayed_ipv6_rs(iface.to_owned());
 
     *runtime.lock_supplicant() = Some(supplicant);
     let mut guard = runtime.lock_state();
@@ -1168,60 +1349,86 @@ fn reconcile_network_locked(
             .map(|(list, _)| list)
             .unwrap_or_default();
 
-        let mut candidates: Vec<&InfrastructureProfile> = Vec::new();
-        if let Some((best, _)) = select_best_configured_network(profiles, &visible_bss, prefer_ssid)
+        let mut candidates: Vec<(&InfrastructureProfile, Option<[u8; 6]>)> = Vec::new();
+        if let Some((best, strongest_bss)) =
+            select_best_configured_network(profiles, &visible_bss, prefer_ssid)
         {
-            candidates.push(best);
+            candidates.push((best, strongest_bss.map(|bss| bss.bssid)));
             if !visible_bss.is_empty() {
                 for p in profiles {
                     if p.ssid() != best.ssid() && visible_bss.iter().any(|b| b.ssid == p.ssid()) {
-                        candidates.push(p);
+                        candidates.push((p, None));
                     }
                 }
             }
         }
 
         let mut last_err = None;
-        for profile in candidates {
+        for (profile, bssid_hint) in candidates {
             let secret = (!profile.password().is_empty())
                 .then_some((profile.password(), profile.psk_is_raw_hex()));
-            match build_wpa_network_profile(
-                profile.ssid(),
-                profile.security(),
-                secret,
-                profile.bssid(),
-                profile.priority(),
-                profile.bgscan().map(str::to_owned),
-            ) {
-                Ok(wpa_profile) => {
-                    let req = TransportSetRequest {
-                        mode: Some(MODE_STA),
-                        ssid: Some(profile.ssid().to_owned()),
-                        ap: Some(1),
-                        ..Default::default()
-                    };
-                    match connect_sta_profile(
-                        radio,
-                        runtime,
-                        discovery,
-                        &iface,
-                        Some(profile),
-                        profile.ssid(),
-                        wpa_profile,
-                        &policy,
-                        &req,
-                        false,
-                    ) {
-                        Ok(()) => {
-                            return Ok(reconcile_status(&runtime.lock_state()));
-                        }
-                        Err(error) => {
-                            tracing::warn!(ssid = %profile.ssid(), %error, "lmesh_reconcile_sta_failed");
-                            last_err = Some(error);
+            let attempts: Vec<(Option<[u8; 6]>, bool)> =
+                if profile.bssid().is_none() && bssid_hint.is_some() {
+                    vec![(bssid_hint, true), (None, false)]
+                } else {
+                    vec![(profile.bssid(), false)]
+                };
+            for (target_bssid, clear_after_connect) in attempts {
+                match build_wpa_network_profile(
+                    profile.ssid(),
+                    profile.security(),
+                    secret,
+                    target_bssid,
+                    profile.priority(),
+                    profile.bgscan().map(str::to_owned),
+                ) {
+                    Ok(wpa_profile) => {
+                        let req = TransportSetRequest {
+                            mode: Some(MODE_STA),
+                            ssid: Some(profile.ssid().to_owned()),
+                            ap: Some(1),
+                            ..Default::default()
+                        };
+                        match connect_sta_profile(
+                            radio,
+                            runtime,
+                            discovery,
+                            &iface,
+                            Some(profile),
+                            profile.ssid(),
+                            wpa_profile,
+                            &policy,
+                            &req,
+                            false,
+                        ) {
+                            Ok(()) => {
+                                if clear_after_connect {
+                                    let net_id = runtime.lock_state().sta_network_id;
+                                    if let Some(id) = net_id
+                                        && let Some(sup) = runtime.lock_supplicant().as_ref()
+                                    {
+                                        let _ = sup.clear_bssid_pin(id, Duration::from_secs(2));
+                                    }
+                                    runtime.lock_state().pinned_bssid = None;
+                                }
+                                return Ok(reconcile_status(&runtime.lock_state()));
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    ssid = %profile.ssid(),
+                                    bssid = ?target_bssid.map(format_mac),
+                                    %error,
+                                    "lmesh_reconcile_sta_failed"
+                                );
+                                last_err = Some(error);
+                            }
                         }
                     }
+                    Err(error) => {
+                        last_err = Some(error);
+                        break;
+                    }
                 }
-                Err(error) => last_err = Some(error),
             }
         }
 
@@ -1460,13 +1667,13 @@ fn switch_to_bssid_locked(
 ) -> Result<NetBssidSwitchResponse, String> {
     let pin = req.pin.unwrap_or(false);
     let clear_pin = req.clear_pin.unwrap_or(false);
-    let (prev_bssid, net_id, active_ssid) = {
+    let (prev_bssid, net_id, active_ssid, old_channel) = {
         let guard = runtime.lock_state();
-        let ssid = match &guard.mode {
-            DesiredTransportMode::Sta { ssid, .. } => Some(ssid.clone()),
-            _ => None,
+        let (ssid, ch) = match &guard.mode {
+            DesiredTransportMode::Sta { ssid, channel, .. } => (Some(ssid.clone()), *channel),
+            _ => (None, 0),
         };
-        (guard.current_bssid, guard.sta_network_id, ssid)
+        (guard.current_bssid, guard.sta_network_id, ssid, ch)
     };
 
     if req.bssid.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -1505,6 +1712,15 @@ fn switch_to_bssid_locked(
         .as_deref()
         .is_none_or(|req_s| active_ssid.as_deref() == Some(req_s));
 
+    let target_channel = ifindex(iface)
+        .ok()
+        .and_then(|idx| Nl80211Socket::open().ok()?.scan_dump(idx).ok())
+        .and_then(|list| {
+            list.into_iter()
+                .find(|bss| bss.bssid == target_bssid)
+                .map(|bss| bss.channel)
+        });
+
     let roamed_status = if same_active_ssid {
         let sup_guard = runtime.lock_supplicant();
         if let Some(sup) = sup_guard.as_ref() {
@@ -1516,17 +1732,28 @@ fn switch_to_bssid_locked(
                     .map_err(|e| e.to_string())?;
                 runtime.lock_state().pinned_bssid = None;
             }
+            if target_channel.is_some_and(|ch| ch != 0 && ch != old_channel) {
+                teardown_sta_child_vifs_for_roam(radio, runtime, sup);
+            }
             let previous = runtime.lock_state().pinned_bssid;
-            Some(
-                sup.roam_with_previous_pin(
-                    target_bssid,
-                    net_id,
-                    pin,
-                    previous,
-                    Duration::from_secs(15),
-                )
-                .map_err(|error| format!("bssid_switch failed: {error:#}"))?,
-            )
+            match sup.roam_with_previous_pin(
+                target_bssid,
+                net_id,
+                pin,
+                previous,
+                Duration::from_secs(15),
+            ) {
+                Ok(status) => Some(status),
+                Err(error) => {
+                    tracing::warn!(
+                        iface = %iface,
+                        target = %format_mac(target_bssid),
+                        %error,
+                        "lmesh_in_place_roam_failed_falling_back_to_reconnect"
+                    );
+                    None
+                }
+            }
         } else {
             None
         }
@@ -1547,6 +1774,7 @@ fn switch_to_bssid_locked(
         {
             let mut guard = runtime.lock_state();
             guard.current_bssid = status.bssid.or(Some(target_bssid));
+            guard.rs_missing_attempts = 0;
             if pin {
                 guard.pinned_bssid = Some(target_bssid);
             } else if clear_pin {
@@ -1559,6 +1787,8 @@ fn switch_to_bssid_locked(
                 "manual_switch".to_owned()
             });
         }
+        solicit_ipv6_router_best_effort(iface, runtime, "bssid_roam");
+        spawn_delayed_ipv6_rs(iface.to_owned());
 
         return Ok(NetBssidSwitchResponse {
             ok: Some(true),
@@ -1581,7 +1811,6 @@ fn switch_to_bssid_locked(
         .unwrap_or_else(|| creds.ssid().to_owned());
     let profile = creds
         .find_by_ssid(&target_ssid)
-        .or_else(|| creds.profiles().first())
         .ok_or_else(|| format!("no STA profile found for SSID {target_ssid:?}"))?;
     let secret =
         (!profile.password().is_empty()).then_some((profile.password(), profile.psk_is_raw_hex()));
@@ -1653,10 +1882,11 @@ fn maintain_network_locked(
     runtime: &RuntimeContext,
     discovery: &Arc<LocalDiscovery>,
 ) -> Result<bool, String> {
-    let (iface, sta, fallback, manual, pinned, last_roam, last_retry) = {
+    let (iface, mode, sta, fallback, manual, pinned, last_roam, last_retry) = {
         let s = runtime.lock_state();
         (
             s.iface.clone(),
+            s.mode.clone(),
             matches!(s.mode, DesiredTransportMode::Sta { .. }),
             s.fallback_active,
             s.explicit_override,
@@ -1665,6 +1895,11 @@ fn maintain_network_locked(
             s.last_sta_retry,
         )
     };
+    if should_recover_from_unmanaged_mode(manual, &mode, ifindex(&iface).is_ok()) {
+        tracing::warn!(%iface, "lmesh_recovering_from_unmanaged_off_or_waiting");
+        reconcile_network_locked(radio, runtime, discovery, None, true, None)?;
+        return Ok(true);
+    }
     if sta {
         let live = runtime
             .lock_supplicant()
@@ -1672,16 +1907,40 @@ fn maintain_network_locked(
             .and_then(|sup| sup.status(Duration::from_secs(1)).ok());
         match live {
             Some(status) if status.wpa_state == "COMPLETED" => {
-                runtime.lock_state().current_bssid = status.bssid;
+                let bssid_changed = {
+                    let mut state = runtime.lock_state();
+                    state.sta_unhealthy_since = None;
+                    let prev_bssid = state.current_bssid;
+                    state.current_bssid = status.bssid;
+                    status.bssid.is_some()
+                        && prev_bssid.is_some()
+                        && status.bssid != prev_bssid
+                };
                 if let Some(channel) = status.freq_mhz.and_then(freq_to_channel) {
                     follow_sta_channel(radio, runtime, channel);
                 }
+                maintain_sta_ipv6(&iface, runtime, bssid_changed);
             }
             Some(status) if !matches!(status.wpa_state.as_str(), "DISCONNECTED" | "INACTIVE") => {
+                let since = {
+                    let mut state = runtime.lock_state();
+                    *state.sta_unhealthy_since.get_or_insert_with(Instant::now)
+                };
+                if !manual && since.elapsed() >= STA_STUCK_GRACE {
+                    tracing::warn!(
+                        %iface,
+                        wpa_state = %status.wpa_state,
+                        "lmesh_sta_stuck_reconciling"
+                    );
+                    runtime.lock_state().sta_unhealthy_since = None;
+                    reconcile_network_locked(radio, runtime, discovery, None, true, None)?;
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             _ if manual => return Ok(false),
             _ => {
+                runtime.lock_state().sta_unhealthy_since = None;
                 reconcile_network_locked(radio, runtime, discovery, None, true, None)?;
                 return Ok(true);
             }
@@ -1697,17 +1956,32 @@ fn maintain_network_locked(
     let due = |last: Option<Instant>, seconds| {
         seconds > 0 && last.is_none_or(|at| at.elapsed() >= Duration::from_secs(seconds))
     };
-    if sta && due(last_roam, policy.roam_interval_secs) {
-        evaluate_or_apply_bssid_check(
-            radio,
-            runtime,
-            discovery,
-            NetBssidCheckRequest {
-                fresh: Some(true),
-                apply: Some(true),
-                ..Default::default()
-            },
-        )?;
+    if sta {
+        let (_, _, live_rssi, _) = query_live_sta_telemetry(&iface);
+        let weak_or_unknown =
+            live_rssi.is_none_or(|rssi| rssi <= i32::from(policy.roam_rssi_threshold_dbm));
+        if weak_or_unknown {
+            let interval =
+                WEAK_SIGNAL_ROAM_CHECK_INTERVAL.min(Duration::from_secs(policy.roam_interval_secs));
+            if policy.roam_interval_secs > 0
+                && last_roam.is_none_or(|at| at.elapsed() >= interval)
+            {
+                evaluate_or_apply_bssid_check(
+                    radio,
+                    runtime,
+                    discovery,
+                    NetBssidCheckRequest {
+                        fresh: Some(true),
+                        apply: Some(true),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        } else if due(last_roam, policy.roam_interval_secs) {
+            let mut guard = runtime.lock_state();
+            guard.last_roam_check = Some(Instant::now());
+            guard.last_roam_reason = Some("below_threshold".to_owned());
+        }
     } else if fallback
         && !creds.profiles().is_empty()
         && due(last_retry, policy.sta_retry_interval_secs)
@@ -3158,6 +3432,59 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn ipv6_rs_retry_interval_backs_off_to_cap() {
+        let expected = [30, 60, 120, 240, 300, 300];
+        for (attempts, secs) in expected.iter().enumerate() {
+            assert_eq!(
+                ipv6_rs_retry_interval(attempts as u32),
+                Duration::from_secs(*secs)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unmanaged_off_recovery_respects_manual_override() {
+        assert!(should_recover_from_unmanaged_mode(
+            false,
+            &DesiredTransportMode::Off,
+            true
+        ));
+        assert!(should_recover_from_unmanaged_mode(
+            false,
+            &DesiredTransportMode::Waiting,
+            true
+        ));
+        assert!(!should_recover_from_unmanaged_mode(
+            true,
+            &DesiredTransportMode::Off,
+            true
+        ));
+        assert!(!should_recover_from_unmanaged_mode(
+            false,
+            &DesiredTransportMode::Off,
+            false
+        ));
+        assert!(!should_recover_from_unmanaged_mode(
+            false,
+            &DesiredTransportMode::NanOpenAp,
+            true
+        ));
+
+        let iface = "missing-test77";
+        let (_, radio) = Radio::new::<quic_base::LazyPool>(
+            RadioConfig::for_interface(iface),
+            Arc::new(EngineObserver::default()),
+        );
+        let key = p256::SecretKey::from_slice(&[19; 32]).unwrap();
+        let discovery = Arc::new(LocalDiscovery::new(Some(key)).await.unwrap());
+        let rt = RuntimeContext::new(iface.into(), false, [0; 16]);
+        let _op = rt.lock_op();
+        rt.lock_state().explicit_override = true;
+        assert!(!maintain_network_locked(&radio, &rt, &discovery).unwrap());
+        assert_eq!(rt.lock_state().mode, DesiredTransportMode::Off);
     }
 
     #[test]

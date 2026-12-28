@@ -5,15 +5,21 @@ Linux, Android, and optional module services.
 
 ## Build
 
-With Nix and a sibling `ssh-mesh` checkout installed:
+`scripts/build.sh` auto-sources `~/opt/rust-dev` (and `~/opt/android-dev` for `android`) when tools are not already on `PATH`. One-time setup:
 
 ```sh
-./scripts/setup-dev.sh                 # downloads dependencies; optional SDK root: [DIR]
-./scripts/build.sh             # offline Linux MUSL build
+nix build github:costinm/ssh-mesh?dir=devenv#rust-dev -o ~/opt/rust-dev
+nix build path:devenv#android-dev -o ~/opt/android-dev   # optional, for Android
 ```
 
-Setup defaults to `~/opt` and remembers a custom root. Set
-`DMESH_SSH_MESH_DIR` when the dependency checkout is elsewhere.
+```sh
+./scripts/build.sh             # build static Linux musl binaries
+./scripts/build.sh dist        # stage layout under target/dist
+./scripts/build.sh cfs         # import target/dist into /nix/var/cfs/images/refs/dmesh.cfs
+./scripts/build.sh android     # build Android JNI libs (debug|release)
+```
+
+Set `DMESH_SSH_MESH_DIR` when the sibling `ssh-mesh` checkout is elsewhere.
 
 ## Related projects
 

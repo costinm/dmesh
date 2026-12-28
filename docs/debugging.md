@@ -5,6 +5,73 @@ reflashing or changing radio configuration. Record the selected device,
 firmware version, transport, UTC time, request size and deadline. Use catalog,
 discovery or the selected E2E matrix for addresses—never a remembered board/IP.
 
+## Linux terminal administration
+
+Build on host4 in each changed checkout (`ssh-mesh`, `dmesh`):
+
+```sh
+. ~/opt/rust-dev/bin/activate
+./scripts/build.sh build
+./scripts/build.sh cfs
+```
+
+On host6 as the desktop user:
+
+```sh
+~/opt/cfs/bin/cfs checkout --pull ssh-mesh
+~/opt/cfs/bin/cfs checkout --pull dmesh
+~/opt/cfs/bin/cfs verify ssh-mesh
+~/opt/cfs/bin/cfs verify dmesh
+```
+
+On host4, `~/opt/{ssh-mesh,dmesh}` link to checkouts on the CAS filesystem.
+Refresh each with `cfs checkout NAME /nix/var/cfs/checkouts/NAME`.
+Both clients find `~/opt/*/share/mesh/schemas` then `/opt/*/share/mesh/schemas`
+before the writable caches. Leave `MESH_SCHEMA_DIR` unset.
+
+Run `~/opt/dmesh/bin/dmeshtui --app lmesh` on the provider. It uses
+FVal4 over a Unix seqpacket socket. For a specific listener use
+`--endpoint unix:///run/mesh/lmesh/mesh.sock.fval`.
+
+Type `/hosts` to browse local configuration and observations. Use
+↑↓ and Enter, `/connect NAME`, or `--remote NAME`. The first directed RPC
+uses the local ssh-mesh `mesh.sock.fval` gateway. The mesh selects the
+transport, encoding and relay. `/local` returns to the local provider.
+
+For nonstandard locations set `SSH_MESH_PEERS_DIR` (colon-separated),
+`SSH_MESH_DISCOVERY_DIR` or `LMESH_DISCOVERY_DIR`. The picker reads JSON
+observations in the discovery root and writer subdirectories, and JSON/TOML
+configuration from readable peer directories. R rereads files without
+starting services. Use `--gateway /absolute/socket.fval` for another local
+FVal4 gateway.
+
+Keep configured trust and local presence separate. `discovery.nodes
+active=false retained=true duration_ms=100` includes retained observations;
+those records can be stale. Never infer authorization from discovery.
+
+### Wi-Fi controls
+
+Type `/wifi` in the TUI. No scan runs when opening the view.
+
+| TUI | Action | lmesh call |
+|---|---|---|
+| `/wifi status` / `/wifi advanced` | Refresh / show details | `net.status` |
+| `/wifi cached` | Cached networks | `wifi.scan last_results=true` |
+| `/wifi scan` | Scan nearby | `wifi.scan fresh=true last_results=false` |
+| `/wifi best` | Check best access point | `net.bssid_check fresh=true apply=false` |
+| ↑↓ Enter | Connect | Confirm `net.bssid_switch` for the selected SSID and BSSID, then verify with `net.status` |
+
+Connect requires a saved profile on the host. A switch can cut off SSH.
+If the reply is lost, refresh status before retrying. Press Esc to return to the command line.
+
+Type `/` from any panel to start a command. `/help` lists commands.
+Use `/commands net` to select a method or enter `net.status` or `net.status iface=wlan0`.
+`/inbox` and `/chat` open **local** `remote-notify tui` views; `q` returns.
+`scripts/generate-discovery-api.py --check` verifies the FVal edge schema and generated codecs.
+`crates/lmesh/resources/net-status.cel` takes the unwrapped `net.status`
+map as `result` and a locally configured `target` label; it returns a bar
+slot (`text`, `icon`). It does not schedule calls or install a publisher.
+
 ## Environment and reachability
 
 ```sh

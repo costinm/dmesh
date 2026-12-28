@@ -1,4 +1,5 @@
-const MCP_URL = new URL('../../proxy/mcp/lmesh?tools=mesh/radio-tools.json', window.location.href).toString();
+const base = new URL('../mesh/', location.href);
+const apiKey = new URL(location.href).searchParams.get('apikey');
 
 const state = {
     tools: [],
@@ -15,45 +16,52 @@ const neighborHoursEl = document.getElementById('neighbor-hours');
 document.getElementById('refresh').addEventListener('click', loadTools);
 document.getElementById('ping-all').addEventListener('click', pingAllMedia);
 neighborHoursEl.addEventListener('change', loadNeighbors);
-document.getElementById('history').addEventListener('click', () => callTool({
-    name: 'messages.history',
-    inputSchema: {
-        properties: {
-            keys: { default: 'messages,net,wifi,BLE,N' },
-            limit: { default: 40 },
-        },
-    },
-}, { keys: 'messages,net,wifi,BLE,N', limit: 40 }));
+document.getElementById('history').addEventListener('click', () =>
+    callTool({ name: 'radio.history' }, { limit: 40 }));
 
 function setStatus(text, cls = '') {
     statusEl.textContent = text;
     statusEl.className = `status ${cls}`.trim();
 }
 
-async function mcp(method, params = {}) {
-    const response = await fetch(MCP_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: state.nextId++,
-            method,
-            params,
-        }),
-    });
+async function request(path, options) {
+    const url = new URL(path, base);
+    if (apiKey) url.searchParams.set('apikey', apiKey);
+    const response = await fetch(url, options);
     const data = await response.json();
     if (!response.ok || data.error) {
         throw new Error(data.error?.message || data.error || `HTTP ${response.status}`);
     }
-    return data.result === undefined ? data : data.result;
+    return data.result ?? data;
+}
+
+function invoke(name, args) {
+    const tool = state.tools.find(item => item.name === name);
+    if (!tool) throw new Error(`${name} is unavailable`);
+    return request(`services/${encodeURIComponent(tool.service)}/call/${encodeURIComponent(name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...args, id: state.nextId++ }),
+    });
 }
 
 async function loadTools() {
     setStatus('Loading command registry');
     toolsEl.textContent = '';
     try {
-        const result = await mcp('tools/list');
-        state.tools = Array.isArray(result.tools) ? result.tools : [];
+        const registry = await request('services');
+        const tools = new Map();
+        for (const { name } of registry.services || []) {
+            if (!['lmesh', 'radio', 'wifi', 'ble', 'discovery', 'nan', 'companion', 'status'].includes(name)) continue;
+            const list = await request(`services/${encodeURIComponent(name)}/tools?view=default`);
+            for (const item of Array.isArray(list) ? list : list.tools || []) {
+                if (!/^(radio|wifi|ble|discovery|nan|companion|status)\./.test(item.name)) continue;
+                tools.set(item.name, { ...item, service: name, inputSchema: item.inputSchema || item.input_schema });
+            }
+        }
+        state.tools = [...tools.values()];
+        document.getElementById('history').disabled = !tools.has('radio.history');
+        document.getElementById('ping-all').disabled = !tools.has('discovery.active');
         renderTools(state.tools);
         await loadNeighbors();
         setStatus(`${state.tools.length} commands loaded`, 'ok');
@@ -64,11 +72,7 @@ async function loadTools() {
 }
 
 async function pingAllMedia() {
-    const tool = state.tools.find(tool => tool.name === 'discovery.ping') || {
-        name: 'discovery.ping',
-        inputSchema: { properties: { medium: { default: 'all' } } },
-    };
-    await callTool(tool, { medium: 'all' });
+    await callTool({ name: 'discovery.active' }, {});
     await loadNeighbors();
 }
 
@@ -76,12 +80,14 @@ async function loadNeighbors() {
     const hours = Math.max(1, parseInt(neighborHoursEl.value || '6', 10));
     neighborHoursEl.value = hours;
     try {
-        const result = await mcp('tools/call', {
-            name: 'neighbors',
-            arguments: { seen_within_sec: hours * 3600 },
-        });
-        const data = result.structuredContent || result.content?.[0]?.json || result;
-        renderNeighbors(Array.isArray(data.neighbors) ? data.neighbors : []);
+        const data = await invoke('discovery.nodes', { active: false, retained: true, duration_ms: 0 });
+        const nodes = data.discovered_devices || data.observed_announces || data.nodes || data['1'] || [];
+        const cutoff = Date.now() - hours * 3600000;
+        renderNeighbors(nodes.map(entry => ({
+            ...entry,
+            node: entry.node || entry.device_id || entry['1'] || entry.bssid || entry['3'],
+            last_seen_ms: entry.last_seen_ms ?? entry['6'],
+        })).filter(entry => !entry.last_seen_ms || entry.last_seen_ms >= cutoff));
     } catch (error) {
         neighborsEl.innerHTML = '';
         const empty = document.createElement('div');
@@ -115,7 +121,7 @@ function renderNeighbors(neighbors) {
         const row = document.createElement('tr');
         const values = [
             neighbor.node,
-            formatAge(neighbor.last_seen_ms),
+            neighbor.last_seen_ms ? formatAge(neighbor.last_seen_ms) : '',
             neighbor.medium || '',
             neighbor.network || '',
             neighbor.radio_id || '',
@@ -266,7 +272,7 @@ async function callTool(tool, args, localResultEl = resultEl) {
     resultEl.textContent = running;
     localResultEl.textContent = running;
     try {
-        const result = await mcp('tools/call', { name: tool.name, arguments: args });
+        const result = await invoke(tool.name, args);
         const text = JSON.stringify(result, null, 2);
         resultEl.textContent = text;
         localResultEl.textContent = text;

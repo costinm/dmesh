@@ -186,7 +186,7 @@ impl Picker {
 
     pub fn draw(&mut self, frame: &mut Frame) {
         let block = Block::bordered()
-            .title(" Destinations · ↑↓ Enter select · R refresh · Esc close ")
+            .title(" Destinations · ↑↓ Enter select · /hosts refresh · / command · Esc close ")
             .title_bottom(" Observations may be stale · /connect NAME for manual selection ");
         if self.rows.is_empty() {
             frame.render_widget(

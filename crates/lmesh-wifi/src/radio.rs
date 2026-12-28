@@ -3961,7 +3961,7 @@ impl RadioService {
         iface: Option<String>,
         channel: Option<u8>,
         tx_variant: Option<String>,
-        frame_hex: String,
+        frame: &[u8],
         tx_rate_mbps: Option<u8>,
     ) -> Value {
         let iface = wifi_iface(iface);
@@ -3980,18 +3980,12 @@ impl RadioService {
                 "error": "arbitrary frame injection requires tx_variant=monitor, monitor_active, action, or af_packet",
             });
         }
-        let frame = match decode_firmware_hex(frame_hex.trim_start_matches("hex:")) {
-            Ok(frame) if variant == "af_packet" && frame.len() >= 14 => frame,
-            Ok(frame) if variant != "af_packet" && frame.len() >= 10 => frame,
-            Ok(_) => {
-                return json!({"ok": false, "iface": iface, "error": "frame_hex is shorter than an 802.11 header"});
-            }
-            Err(error) => {
-                return json!({"ok": false, "iface": iface, "error": format!("invalid frame_hex: {error:#}")});
-            }
-        };
+        let min_len = if variant == "af_packet" { 14 } else { 10 };
+        if frame.len() < min_len {
+            return json!({"ok": false, "iface": iface, "error": "frame is shorter than its header"});
+        }
         let result = if variant == "af_packet" {
-            match DataSocket::open(&iface).and_then(|socket| socket.send(&frame)) {
+            match DataSocket::open(&iface).and_then(|socket| socket.send(frame)) {
                 Ok(written) => json!({
                     "ok": true,
                     "backend": "linux_af_packet_data",
@@ -4000,7 +3994,7 @@ impl RadioService {
                     "tx_variant": variant,
                     "frame_len": frame.len(),
                     "written": written,
-                    "note": "frame_hex is a complete Ethernet frame; no radiotap was added",
+                    "note": "frame is a complete Ethernet frame; no radiotap was added",
                 }),
                 Err(error) => json!({
                     "ok": false,
@@ -4028,7 +4022,7 @@ impl RadioService {
                     ifindex(&iface)?,
                     channel_to_freq(channel),
                     &options,
-                    &frame,
+                    frame,
                     tx_rate_mbps,
                 )
             });
@@ -4055,7 +4049,7 @@ impl RadioService {
                 }),
             }
         } else {
-            match send_monitor_frame(&iface, channel, &frame, tx_rate_mbps) {
+            match send_monitor_frame(&iface, channel, frame, tx_rate_mbps) {
                 Ok(monitor) => json!({
                 "ok": true,
                 "backend": "linux_af_packet_monitor",
@@ -4065,7 +4059,7 @@ impl RadioService {
                 "tx_rate_mbps": tx_rate_mbps,
                 "frame_len": frame.len(),
                 "monitor": monitor,
-                "note": "frame_hex is an 802.11 header/body; radiotap was added by lmesh",
+                "note": "frame is an 802.11 header/body; radiotap was added by lmesh",
                 }),
                 Err(error) => json!({
                 "ok": false,

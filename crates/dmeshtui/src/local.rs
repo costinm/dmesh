@@ -176,7 +176,7 @@ impl MeshClient for LocalMeshSocket {
         };
         ensure!(
             catalog.method(method).is_some(),
-            "Unknown method {name} in {}. Ctrl-P selects a service and method.",
+            "Unknown method {name} in {}. Use /commands to select a service and method.",
             self.service
         );
         let request = if args.trim_start().starts_with('{') {
@@ -191,15 +191,15 @@ impl MeshClient for LocalMeshSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mesh::{seqpacket::UnixSeqpacketListener, tagged::TaggedCatalog, wire::response_ok};
+    use mesh::{seqpacket::UnixSeqpacketListener, wire::response_ok};
     use serde_json::json;
 
     #[test]
     fn local_and_directed_fval4_calls() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let socket = dir.path().join("test.fval");
-        let catalog =
-            TaggedCatalog::from_api_cbor(include_bytes!("../../lmesh/resources/schema.fval"))?;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lmesh/resources/schema.fval");
+        let catalog = service_catalog_resolver().load_path("lmesh", path)?.catalog.clone();
         let mut client = LocalMeshSocket::new("lmesh".into(), Some(socket.clone()), None, None)?;
         assert!(client.select_target(Some("example.test")).is_err());
         let listener = {

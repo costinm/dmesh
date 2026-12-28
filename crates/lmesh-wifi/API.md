@@ -1,5 +1,9 @@
 # lmesh-wifi API (internal, experimental)
 
+> **Note:** The canonical schema source of truth for these methods is now
+> [`../../proto/linux/`](../../proto/linux/) (`lmesh.proto`, `link.proto`, `object.proto`,
+> `wifi.proto`), processed directly by `fval-gen`.
+
 These methods exist only in the `lmesh-wifi` crate: the experimental Linux Wi-Fi
 radio library that `lmesh` currently links. They are **not part of the DMesh
 common API** (`../../API.md`): Android and the firmware do not implement them, and
@@ -8,9 +12,12 @@ common API** (`../../API.md`): Android and the firmware do not implement them, a
 P2P AP, and `dmesh-discovery` for UDP discovery). The crate is intended to move to its
 own repository for Wi-Fi radio experiments.
 
-Numbers and field tags are fixed so the generated catalog and typed requests
-(`src/mesh_core_api.rs`) stay stable. The same generator reads this file for the
-`linux` group (`scripts/dmesh_api.py linux`).
+Generate the typed requests in `src/mesh_core/api/` with `fval-gen` from the
+repository root. Repeat for `link`, `object`, and `wifi`:
+
+```sh
+fval-gen --proto proto/linux/lmesh.proto --out-rust crates/lmesh-wifi/src/mesh_core/api/lmesh.rs --rust-tags
+```
 
 Platform markers here use `L` for `lmesh` linking `lmesh-wifi`; none of these
 methods run on Android (`A`) or the firmware (`E`).

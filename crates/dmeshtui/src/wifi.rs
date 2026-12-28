@@ -69,6 +69,22 @@ fn destination(row: &Value) -> Result<Value> {
 }
 
 impl View {
+    pub fn open(action: &str, client: &mut Client) -> Result<Self> {
+        let key = match action {
+            "" | "status" | "advanced" => 'r',
+            "cached" => 'c',
+            "scan" => 's',
+            "best" => 'b',
+            _ => anyhow::bail!("Usage: /wifi [status|advanced|cached|scan|best]"),
+        };
+        let mut view = Self {
+            advanced: action == "advanced",
+            ..Self::default()
+        };
+        view.key(KeyCode::Char(key), client);
+        Ok(view)
+    }
+
     fn run(&mut self, key: KeyCode, client: &mut Client) -> Result<()> {
         let confirmed = std::mem::take(&mut self.confirming);
         if confirmed {
@@ -276,7 +292,7 @@ pub fn draw(frame: &mut Frame<'_>, v: &View, title: &str) {
             .wrap(Wrap { trim: true }),
         msg,
     );
-    frame.render_widget(Paragraph::new(" R Refresh   A Advanced   C Cached   S Scan   B Check best\n ↑↓ Select   Enter Connect   Esc Methods").cyan(),keys);
+    frame.render_widget(Paragraph::new(" /wifi status · /wifi advanced · /wifi cached · /wifi scan · /wifi best\n ↑↓ Select   Enter Connect   / Command   Esc Close").cyan(),keys);
 }
 
 #[cfg(test)]

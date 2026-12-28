@@ -71,16 +71,22 @@ required for BLE and USB serial companions.
   `NanOpenAp` if unsupported) plus NAN/ESP-NOW on channel 6, and re-scans every
   `sta_retry_interval_secs` (default `180s`) to return when a configured SSID
   reappears.
-- **Periodic BSSID roaming**: While unpinned in STA mode, `lmesh` checks
-  visible BSSIDs every `roam_interval_secs` (default `60s`). Automatic roaming
-  requires RSSI at or below `roam_rssi_threshold_dbm` (default `-72 dBm`),
-  sufficient gain (`roam_hysteresis_dbm`, default `8 dB`) and an expired cooldown.
-- **Power save, stable IPv6 LL, static/auto IPv4, DNS, optional DHCP**:
+- **Periodic BSSID roaming**: While unpinned in STA mode, `lmesh` monitors
+  signal strength and runs full `nl80211` scans (waiting for
+  `NL80211_CMD_NEW_SCAN_RESULTS`) when RSSI is unknown or at/below
+  `roam_rssi_threshold_dbm` (default `-72 dBm`, rechecked every `15s` capped by
+  `roam_interval_secs`). Automatic roaming requires sufficient gain
+  (`roam_hysteresis_dbm`, default `8 dB`) and an expired cooldown; healthy
+  links skip disruptive off-channel scans until `net.bssid_check` is invoked.
+- **Power save, stable IPv6 LL, IPv6 RS, static/auto IPv4, DNS, optional DHCP**:
   `power_save` is explicitly disabled via `nl80211` (`power_save = false`
   default) unless `net.power_save` overrides it for the service lifetime. A deterministic
   `fe80::` link-local address (`eui64`, `device_id`, `host_index`, or explicit
   `fe80::...` via rtnetlink `IFA_F_NODAD`) is configured and published for UDP6
-  discovery. Optional static IPv4/gateway or hostname-matched IPv4
+  discovery. On STA connect, BSSID roam, global IPv6/default-route loss, and a
+  periodic keepalive, `lmesh` sends an ICMPv6 Router Solicitation (`ff02::2`,
+  with a backed-off retry while missing) so SLAAC global addresses and the
+  default route are refreshed promptly without bouncing the interface. Optional static IPv4/gateway or hostname-matched IPv4
   (`ipv4_auto = true`, deriving `<ipv4_auto_base + N>/<ipv4_prefix>` from
   `host<N>`, default base `192.168.0.0/22`, reading hostname from
   `/proc/sys/kernel/hostname`, `$HOSTNAME`, or `/z/c/initos/etc/hostname`) and

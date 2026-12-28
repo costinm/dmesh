@@ -98,15 +98,17 @@ forward HTTP to the lmesh UDS (planned).
 - include current list of public and mesh IPs, if any.
 - save valid announcements to files, load from files, GC and timestamp if not updated in 1 day.
 
-The [root API](../../API.md) specifies local and shared portable requests.
-Their method and field tags are listed in the single installed
-[`resources/tools.json`](resources/tools.json) catalog, which the admin
-gateway serves for discovery: `GET /_m/mesh/services/lmesh/tools?view=all`
-returns every entry, while the default view shows only tools whose
-`x-ui-visibility` is `default` or unset (visibility is presentation metadata;
-masked methods remain callable through the policy-controlled record and
-named-call endpoints). The shared resolver scans `/opt/lmesh/etc/schemas/`,
-`$HOME/opt/lmesh/etc/schemas/`, and `$HOME/etc/schemas/`, loading all `.json`
-files in priority order (ssh-mesh `mesh` crate, `catalog.rs`). Device method
-and field tags come from this catalog; there is no separate firmware schema.
-Run `scripts/generate-lmesh-tools.py` after changing the Linux handler API.
+The [proto files](../../proto/) define the wire contract. Linux-only handlers
+decode numbered FVal fields with [generated Rust codecs](../lmesh-wifi/API.md).
+
+Use ssh-mesh `mesh::catalog` and `mesh::tagged` at the CLI and HTTP gateway
+to resolve names, parse text arguments and present results. The admin gateway
+lists methods at `GET /_m/mesh/services/lmesh/tools?view=all`.
+
+The Unix control socket uses FVal4 (`fval::flat`). QUIC RPCs use FVal2
+(`fval::wire`). Directed requests with numeric IDs convert directly between
+these formats. The local socket consumes `to` and delegated identity before
+forwarding; application fields and replies stay binary.
+
+The daemon dispatches requests without an installed catalog. The TUI, HTTP
+gateway and client interoperability tests use `resources/schema.fval`.

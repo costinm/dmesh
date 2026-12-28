@@ -68,7 +68,7 @@ impl UiModel {
         let mut conv = Conversation::new("local");
         conv.push(
             Role::System,
-            "F2 Wi-Fi · F3 hosts · Ctrl-P commands · Tab switch service · /help for keys",
+            "Type / for help · /hosts · /connect NAME · /wifi · /commands · /service",
         );
         Self {
             title: title.into(),
@@ -258,24 +258,24 @@ impl MeshClient for MemoryMeshClient {
     }
 }
 
-pub const HELP_TEXT: &str = "DMesh TUI Help
-Enter        - Send command
-Up/Down      - Scroll message history
-Ctrl-P       - Command palette (fuzzy search)
-Ctrl-N       - Cycle active service
-Tab          - Cycle active service
-Esc          - Close palette
-/help        - Show this help
-/wifi or F2  - Wi-Fi status, scan, check best access point, connect
-/hosts or F3 - Browse configuration and retained discovery files
-/connect DEST - Select a destination through the local FVal4 gateway
-/local       - Return to the local service
-/inbox       - Local notification mail (remote-notify; q returns)
-/chat        - Local notification topics (remote-notify; q returns)
-/save        - Save current conversation
-/sessions    - List saved conversations
-/quit        - Exit
-Ctrl-Q       - Exit";
+pub const HELP_TEXT: &str = "DMesh · Type a command and press Enter
+/hosts           Browse configured and observed devices
+/connect NAME    Select a device by name, FQDN or ID
+/local           Return to local services
+/wifi            Show Wi-Fi status · use ↑↓ and Enter to select an AP
+/wifi advanced   Show link details
+/wifi cached     List cached access points
+/wifi scan       Start a fresh scan
+/wifi best       Compare access points without switching
+/commands [TEXT] Search methods · Enter inserts a method for editing
+/service [NAME]  List installed services or select one
+/inbox or /chat  Open local notifications · q returns
+/save            Save current conversation
+/sessions        Count conversations in memory
+/ or /help       Show this help
+/quit            Exit
+In a panel, / starts another command. Esc closes the panel.
+Optional shortcuts: F2 Wi-Fi · F3 hosts · Ctrl-P methods · Tab service";
 
 pub mod browser;
 pub mod commands;

@@ -28,6 +28,8 @@ extern crate self as lmesh_wifi;
 pub mod mesh_core;
 pub mod mesh_runtime;
 pub mod rpc_router;
+// fval-gen's Rust codecs implement this trait through the registry_bridge path.
+use rpc_router as registry_bridge;
 pub mod settings;
 
 pub use infra_credentials::{

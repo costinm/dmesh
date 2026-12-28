@@ -40,7 +40,7 @@ RUN set -eu; \
         fi; \
     done && \
     mkdir -p /staging/opt/dmesh/etc/mesh-init /staging/opt/dmesh/share/doc && \
-    cp /src/crates/lmesh/resources/tools.json /staging/opt/dmesh/share/mesh/schemas/lmesh/1/tools.json && \
+    cp /src/crates/lmesh/resources/schema.fval /staging/opt/dmesh/share/mesh/schemas/lmesh/1/schema.fval && \
     cp /src/crates/lmesh/mesh-init/lmesh.toml /staging/opt/dmesh/etc/mesh-init/lmesh.toml && \
     ln -sfn ../share/mesh/schemas /staging/opt/dmesh/etc/schemas
 

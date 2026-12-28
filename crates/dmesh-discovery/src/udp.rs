@@ -157,20 +157,20 @@ impl UdpDiscovery {
         };
         let v6 = Arc::new(bind_v6()?);
         listeners.push(v6.clone());
-        let mut joined = BTreeSet::new();
-        for index in crate::interfaces::multicast_v6_indices() {
-            joined.insert(index);
-        }
-        Ok(Arc::new(Self {
+        let discovery = Arc::new(Self {
             engine,
             listeners,
             sender: v6,
             v4_sender,
             destinations: Destinations::Multicast { ipv4: true },
             waiters: Mutex::new(HashMap::new()),
-            joined: Mutex::new(joined),
+            joined: Mutex::new(BTreeSet::new()),
             observer: RwLock::new(None),
-        }))
+        });
+        // The radio owner must be able to start before its first link exists.
+        // Record only successful joins; later announces retry missing links.
+        discovery.join_new_interfaces();
+        Ok(discovery)
     }
 
     /// Install a hook that sees every processed UDP datagram (a platform that
@@ -441,15 +441,7 @@ fn bind_v6() -> io::Result<UdpSocket> {
         return Err(io::Error::last_os_error());
     }
     socket.set_nonblocking(true)?;
-    let socket = UdpSocket::from_std(socket)?;
-    let indices = crate::interfaces::multicast_v6_indices();
-    if indices.is_empty() {
-        return Err(io::Error::other("no active IPv6 multicast interface"));
-    }
-    for index in indices {
-        socket.join_multicast_v6(&MULTICAST_V6, index)?;
-    }
-    Ok(socket)
+    UdpSocket::from_std(socket)
 }
 
 #[cfg(test)]
