@@ -1117,7 +1117,14 @@ async fn handle_seqpacket_connection(
                 && !is_discovery_nodes_record(&record)
                 && !handler.components.has_component(frpc::envelope::Name::Tag(component.into()))
             {
-                let reply = handler.dispatch_numbered(&wire, ctx).await.context("no registry reply")?;
+                let Some(reply) = handler.dispatch_numbered(&wire, ctx).await else {
+                    let err = mesh::wire::response_error(
+                        request_id.into(),
+                        serde_json::json!({ "message": "unknown component or method" }),
+                    );
+                    stream.send_fval_record(&err, &[]).await?;
+                    continue;
+                };
                 stream.send_packet(&flat_reply(&reply, request_id)?, &[]).await?;
                 continue;
             }
@@ -1444,8 +1451,8 @@ fn register_telemetry(registry: &Registry, service: &Arc<LmeshService>, external
     );
 }
 
-/// The common ssh-mesh methods (`mesh.*`, `trace.*`) have reserved numbers
-/// and dispatch by CBOR. `mesh.lifecycle` is local-only and authenticated;
+/// The common ssh-mesh methods (`mesh.*`, `trace.*`) dispatch by CBOR.
+/// `mesh.lifecycle` is local-only and authenticated;
 /// `trace.set_level` requires an authenticated caller.
 fn register_common_methods(registry: &Registry) {
     for (component, method, name) in mesh::registry::COMMON_METHODS {
@@ -1697,10 +1704,12 @@ impl LmeshCborHandler {
             return mesh::wire::TaggedRecordHandler::handle_record(&*self.components, record).await;
         }
         let request = mesh::cbor::encode_record(&number_common_names(record))?;
-        let response = self
-            .dispatch_numbered(&request, context)
-            .await
-            .context("lmesh registry did not answer the request")?;
+        let Some(response) = self.dispatch_numbered(&request, context).await else {
+            return Ok(Some(mesh::wire::response_error(
+                id,
+                serde_json::json!({ "message": "unknown component or method" }),
+            )));
+        };
         Ok(Some(mesh::cbor::decode_record(&response)?))
     }
 
@@ -2364,7 +2373,6 @@ mod tests {
 
         let expected = [
             "discovery.nodes",
-            "log.watch",
             "probe.start",
             "radio.snapshot",
             "services",

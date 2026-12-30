@@ -834,89 +834,6 @@ so it behaves as unpaired again, and answers `true` only when all of that
 succeeded. No proof of the current secret is needed: physical access already
 permits reflashing the device. The request has no fields.
 
-# `log` API (208)
-
-## 1. `record` — One-way diagnostic message from a companion bearer
-
-**Platforms:** none
-
-**Tier:** internal
-
-**Visibility:** private
-
-This message has no request ID or response. A host UART adapter wraps
-unframed boot and crash text in this message after receiving it; normal
-mesh traffic on the same link remains unchanged. `log.watch` is the interface that reads retained records.
-
-### Request
-
-| Tag | Field | Type | Description |
-|---:|---|---|---|
-| 1 | `text` | `string` | One size-limited UTF-8 log line. |
-| 2 | `source` | `string` | Observer-local bearer path or name. |
-| 3 | `timestamp_ms` | `u64` | Observer receipt time. |
-
-## 2. `watch` — Read recent structured records, optionally streaming new records and periodic metrics
-
-**Platforms:** A L E
-
-**Tier:** debug
-
-Platforms: A L E. This method exposes structured log records, events and
-metrics independently of transport or wire encoding. A log record has no
-`kind`; events and metric snapshots use `kind` to identify what they describe.
-
-Each node keeps a small rolling buffer of recent records. Without `stream`,
-`watch` returns matching records from that buffer, oldest first, along with a
-`cursor` for the next request. `dropped` reports records that left the buffer
-before they were read. The buffer is volatile and intended for recent history,
-not durable storage.
-
-With `stream` set, the initial response provides the current cursor and drop
-count, then matching records are delivered as they are produced until the
-request deadline expires or the caller closes the stream. Low-end nodes support
-one active streaming watcher; opening a new watcher closes the old one.
-
-For each name in `snapshots` (a telemetry method such as `telemetry.quic`), the
-node periodically emits a metric record whose `kind` is that method name and
-whose `fields` contain the method's response values. The period is
-`interval_ms`. A snapshot is not retained, so its `seq` is 0. An unavailable
-snapshot method is skipped and reported once as a `log` record from
-`log.watch`.
-
-### Request
-
-| Tag | Field | Type | Description |
-|---:|---|---|---|
-| 1 | `since_seq` | `u64` | Return records after this sequence number. |
-| 2 | `limit` | `u32` | Most records in the response (poll mode). |
-| 3 | `level` | `u8` | Least severe level to return (error=1, warn=2, info=3, debug=4, trace=5). |
-| 4 | `source` | `string` | Only records from this source or one below it (`bearer` matches `bearer.ble`). |
-| 5 | `kind` | `string` | Only events whose kind starts with this prefix. |
-| 6 | `stream` | `bool` | Keep the stream open and send new records as they arrive. |
-| 7 | `snapshots` | `string[]` | Telemetry method names to snapshot periodically. |
-| 8 | `interval_ms` | `u32` | Snapshot period; default 1000 and at least 100. |
-
-### Response
-
-| Tag | Field | Type | Description |
-|---:|---|---|---|
-| 1 | `records` | `LogRecord[]` | Records (poll mode; empty when streaming). |
-| 2 | `cursor` | `u64` | `seq` of the last record returned or sent so far. |
-| 3 | `dropped` | `u64` | Records lost from the history since `since_seq`. |
-
-`LogRecord` fields:
-
-| Tag | Field | Type | Required | Description |
-|---:|---|---|---|---|
-| 1 | `seq` | `u64` | yes | Sequence number, increasing by one per record on this node. |
-| 2 | `time_ms` | `u64` | yes | Milliseconds since the node started; no wall clock is assumed. |
-| 3 | `level` | `u8` | yes | error=1, warn=2, info=3, debug=4, trace=5. |
-| 4 | `source` | `string` | yes | Producing module, dotted (`quic`, `nan`, `bearer.ble`). |
-| 5 | `kind` | `string` | no | Event type, or a telemetry method name for a snapshot; absent for a plain log line. |
-| 6 | `text` | `string` | yes | Message; a device may shorten it to fit its slot. |
-| 7 | `fields` | `object` | no | Structured values for an event or metric snapshot. |
-
 # `probe` API (8)
 
 `probe` is a core test and diagnostic tool, and a production control-plane tool
@@ -960,9 +877,6 @@ transports. Query options may be added to the URI later; comma-separated
 multipath destinations are not accepted until multipath is implemented. Wakeup
 of a sleepy peer is a separate transport/discovery policy and is not part of
 this request.
-
-Tags 3 to 5 are reserved (`pace_us`, `burst_packets`, `burst_delay_us`); a
-decoder rejects them.
 
 **Request body:** none
 
@@ -1592,24 +1506,20 @@ Platform registration notes:
   `ble.start/stop/coc.send`: they depend on the ESP Stage2/Recovery/module
   layout or its radio lifecycle, so a request receives the numeric error.
 - Stubs are not registered. Android answers `status`, `services`,
-  `telemetry.nan_status`, `battery`, `quic`, `quic_associations`, `bearers`, `memory`
-  and `log.watch`; Linux
+  `telemetry.nan_status`, `battery`, `quic`, `quic_associations`, `bearers` and `memory`. Linux
   answers `status`, `services`, the typed `telemetry.*` methods it has counters
-  for, `bearers`, `quic_associations` and `log.watch`. Neither has a source for
+  for, `bearers` and `quic_associations`. Neither has a source for
   `power` or `runtime`, and Linux has none for `battery` or the BLE methods
   other than the startup CoC bearer, so those are absent. The old `metrics`,
-  `events`, `log-watch` and the three `*.snapshot` methods are registered
+  `events` and the three `*.snapshot` methods are registered
   nowhere. The firmware registers `status` and `services` from
-  component 9 only (its logs are `log.watch`, its snapshots are
+  component 9 only (its snapshots are
   `telemetry.memory`, `power`, `runtime` and `bearers`), and has no
   `telemetry.battery` source.
 - Internal Android service methods (`ble` 201, `radio` 202, `usb` 204,
   `wifi` 205, `companion` 209, `transport.set`) are registered local-only:
   reachable from the local control surface and HTTP gateway, declined for a
   network peer.
-- `log.record` (208/1): one-way message produced only by the Linux UART
-  adapter; no platform registers a handler. It is intended to become a one-way
-  datagram with its own registration.
 - `nan.pair_wakeup` (6/12): not registered on Android; the invitation is
   sent by the Linux controller.
 - `companion.pair`/`companion.unpair` (209): the device-side counterpart is
@@ -1622,8 +1532,7 @@ Platform registration notes:
   `modules` feature is enabled (the Main default); Recovery omits them.
 - Android additionally registers a named `status.text` service on the HTTP
   gateway surface; it is not a numeric device method.
-- The ssh-mesh common methods `mesh` (2000) and `trace` (2001) have reserved
-  numbers outside every service's range. Linux registers them in this registry
+- Linux registers the ssh-mesh components `mesh` (2000) and `trace` (2001)
   and dispatches them by number (`mesh.lifecycle` and
   `trace.set_level` are local-only); a gateway that addresses them by text name
   is translated to the number at the edge. Android serves them only on the

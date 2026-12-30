@@ -21,13 +21,22 @@
     button:disabled { opacity:.55; cursor:default }
     summary { cursor:pointer; font-weight:600; padding:10px 0 }
     #wifi,#methods { margin:14px 0; border-top:1px solid var(--border); padding-top:14px }
-    #wifi h2 { font-size:20px; margin-right:auto }
+    #wifi h2 { font-size:17px; margin:0 auto 0 0 }
+    #wifi .actions { position:sticky; top:0; padding:8px 0; background:var(--panel); z-index:1 }
+    #wifi .actions button[aria-pressed=true] { border-color:var(--accent); color:#07478d; background:#edf5ff }
+    #wifi-card, #wifi-history details { border:1px solid var(--border); border-radius:8px; margin:8px 0; padding:0 12px }
+    #wifi-history summary { font-weight:500; color:var(--muted); overflow-wrap:anywhere }
+    #wifi-history .scroll { max-height:150px }
+    #wifi-card { border-left:3px solid var(--accent) }
+    #wifi-card .scroll { max-height: min(42vh,320px) }
+    #wifi-card th { position:sticky; top:0; background:var(--panel) }
     #wifi .row { align-items:center }
     #link-info,#link-extra { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px; padding:16px; border-radius:8px; background:#f2f7ff }
     #wifi dt { color:#536783; font-size:12px }
     #wifi dd { margin:4px 0 0; font-weight:600; overflow-wrap:anywhere }
     #wifi .scroll { overflow:auto }
-    #wifi td { white-space:nowrap; padding:9px 6px }
+    #wifi td { white-space:nowrap; padding:4px 6px }
+    #wifi td button { padding:3px 8px }
     #wifi tr.current { background:#e9f8f3; color:#126049 }
     #wifi-note { min-height:1.5em; color:#315882 }
     #wifi-note[role=alert] { color:#a42b21 }
@@ -41,17 +50,31 @@
       <div class="row"><label>Destination<select id="target-node"><option value="">This server</option></select></label><label>Other target<input id="target-route" type="text" placeholder="[IPv6]:port or URL"></label><button id="apply-target">Use target</button><button id="clear-target">This server</button></div>
       <details><summary id="inventory-label">Configured hosts &amp; local discovery</summary><button id="refresh-nodes">Refresh discovery</button><div id="inventory"></div></details>
       <div id="wifi" hidden>
-        <div class="row"><h2>Wi-Fi</h2><button id="link-refresh">Refresh status</button></div>
+        <div class="row actions" role="group" aria-label="Wi-Fi actions">
+          <h2>Wi-Fi</h2><button id="link-refresh">Status</button>
+          <button id="scan">Scan</button><button id="best">Best AP</button><button id="cached">Cached</button>
+        </div>
+        <div id="wifi-card">
         <dl id="link-info"></dl>
         <details><summary>Advanced status</summary><dl id="link-extra"></dl></details>
-        <div class="row"><button class="primary" id="scan">Scan nearby</button><button id="cached">Cached networks</button><button id="best">Check best access point</button></div>
         <p id="wifi-note" role="status"></p>
         <div class="scroll"><table id="networks" hidden>
           <thead><tr><th>Network</th><th>Signal</th><th>Channel</th><th>Access point</th><th>Connection</th></tr></thead>
           <tbody></tbody>
         </table></div>
-        <p class="muted">Connect uses a saved Wi-Fi profile on the selected device. Checking access points never switches the connection.</p>
+        </div>
+        <p class="muted">Cached uses previous results. Scan and Best AP request a fresh scan. Only Connect changes the network, using a saved profile.</p>
+        <div id="wifi-history" aria-label="Previous Wi-Fi results"></div>
       </div>
+      <details id="watch-panel"><summary>Watch · telemetry and status</summary>
+        <p><a href="trace/trace_viewer.html">Live gateway traces and event types</a></p>
+        <div class="row">
+          <label>Get once<select id="watch-method"></select></label>
+          <button id="watch-get" disabled>Get</button><button id="watch-clear">Clear results</button>
+        </div>
+        <p role="status" id="watch-status"></p>
+        <pre id="watch-feed" style="max-height:40vh"></pre>
+      </details>
       <details id="methods"><summary>Methods &amp; raw records</summary>
       <p id="service-name" class="muted">Loading service…</p>
       <div id="catalog-panel" hidden>
@@ -71,6 +94,7 @@
       <div class="row"><button id="send">Send raw record</button></div></details>
       <h2>Result</h2><div id="rows"></div><pre id="result"></pre>
       </details>
+      <pre id="mesh-commands" hidden aria-label="Equivalent mesh commands"></pre>
       <details>
         <summary>Notification inbox · local snapshot</summary>
         <p>Open a file from <code>remote-notify list --json --limit 100 &gt; inbox.jsonl</code>. The file stays in this browser tab. Reading it does not mark messages read.</p>
@@ -206,6 +230,7 @@
         if (!inventory) return;
         const gateway = target?.match(/^ssh:\/\/[^/]+/)?.[0];
         const suffix = gateway ? `?to=${encodeURIComponent(gateway)}` : '';
+        printCommand(inventory.name,{active:false,retained:true,duration_ms:100},gateway || '');
         const response = await fetch(url(`services/${encodeURIComponent(service)}/call/${encodeURIComponent(inventory.name)}${suffix}`), { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:nextId++,active:false,retained:true,duration_ms:100}) });
         if (!response.ok) return;
         const nodes = nodeList(await response.json());
@@ -226,6 +251,15 @@
       try {
         const view = selectedView();
         catalog = toolsArray(await fetchJson(`services/${encodeURIComponent(service)}/tools?view=${view}`));
+        const reads=byId('watch-method');
+        const previousRead=reads.value;
+        reads.replaceChildren();
+        for (const tool of catalog) {
+          if (tool.name==='net.status' || /^telemetry\.(nan|nan_status|now|wifi_link|udp6|battery|quic|quic_associations|bearers|memory|power|runtime|device)$/.test(tool.name))
+            reads.add(new Option(tool.name,tool.name));
+        }
+        if ([...reads.options].some(o=>o.value===previousRead)) reads.value=previousRead;
+        byId('watch-get').disabled=!reads.value;
         for (const tool of catalog) { const option = document.createElement('option'); option.value = tool.name; option.textContent = tool.title ? `${tool.title} (${tool.name})` : tool.name; select.append(option); }
         if (catalog.some(tool => tool.name === previous)) select.value = previous;
         const supported = ['net.status','wifi.scan','net.bssid_check','net.bssid_switch'].every(name=>catalog.some(t=>t.name===name));
@@ -285,17 +319,98 @@
         } else action.textContent = 'Unavailable';
       }
     }
-    async function wifiCall(method, args={}) {
+    function meshCommand(method, args, destination=target) {
+      const quote = s => /^[a-zA-Z0-9_./:=@,+-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
+      const words = ['mesh', destination ? 'mesh://'+destination : service, method];
+      if (destination) words.push('to='+destination);
+      for (const [key,value] of Object.entries(args)) {
+        if (key === 'id') continue;
+        const text = /password|passphrase|secret|token|credential|private_key|psk|api_key/i.test(key)
+          ? '<redacted>' : typeof value === 'string' ? value : JSON.stringify(value);
+        words.push(`${key}=${text}`);
+      }
+      return words.map(quote).join(' ');
+    }
+    function printCommand(method,args,destination=target) {
+      const el = byId('mesh-commands');
+      el.hidden = false;
+      el.textContent = [...el.textContent.split('\n').filter(Boolean),meshCommand(method,args,destination)].slice(-6).join('\n');
+    }
+    async function serviceCall(method, args={}, signal) {
       const response = await fetch(url(callPath(`services/${encodeURIComponent(service)}/call/${method}`)),
-        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,id:nextId++})});
+        {method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,id:nextId++})});
       const reply = await response.json();
       if (!response.ok || reply.error) throw new Error(reply.error?.message || reply.error || `HTTP ${response.status}`);
       return reply.result ?? reply;
+    }
+    function wifiCall(method,args={}) {
+      printCommand(method,args);
+      return serviceCall(method,args);
+    }
+    const feed = [];
+    function watchEvent(id, value) {
+      const el = byId('watch-feed');
+      const follow = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+      feed.push(`[${id}] ${typeof value==='string' ? value : JSON.stringify(value)}`);
+      if (feed.length>200) feed.shift();
+      el.textContent = feed.join('\n');
+      if (follow) el.scrollTop = el.scrollHeight;
+    }
+    async function getOnce() {
+      const method = byId('watch-method').value;
+      if (!service || !method) return;
+      const args = {};
+      const status=byId('watch-status');
+      byId('watch-get').disabled=true;
+      printCommand(method,args);
+      try {
+        const v=await serviceCall(method,args);
+        status.textContent=meshCommand(method,args);
+        watchEvent(method,v);
+      } catch(e) {status.textContent=e.message;}
+      finally {byId('watch-get').disabled=false;}
+    }
+    byId('watch-get').onclick = getOnce;
+    byId('watch-clear').onclick = () => { feed.length=0; byId('watch-feed').textContent=''; };
+    function archiveWifi() {
+      const card = byId('wifi-card');
+      if (!card.dataset.action) return;
+      const history = byId('wifi-history');
+      const previous = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = `${card.dataset.action} · ${card.dataset.time} · ${link?.hostname || target || 'Local'} · ${byId('wifi-note').textContent}`;
+      previous.append(summary);
+      if (link) {
+        const line = document.createElement('p');
+        line.textContent = `${link.ssid || 'No network'} · ${signal(link.rssi_dbm)} · ${mac(link.bssid) || '—'} · ${link.ipv4 || '—'}`;
+        previous.append(line);
+      }
+      if (!byId('networks').hidden) {
+        const scroll = byId('networks').parentElement.cloneNode(true);
+        scroll.querySelector('table').removeAttribute('id');
+        for (const button of scroll.querySelectorAll('button'))
+          button.replaceWith(button.textContent.includes('recommended') ? 'Recommended' : '—');
+        previous.append(scroll);
+      }
+      history.prepend(previous);
+      if (history.children.length > 6) history.lastElementChild.remove();
     }
     async function wifiAction(action, ap) {
       if (wifiBusy) return;
       if (ap && !confirm(`Connect ${target || 'this device'} to ${ap.ssid} (${ap.bssid})? Remote access may be interrupted.`)) return;
       wifiBusy = true;
+      archiveWifi();
+      const card = byId('wifi-card');
+      card.dataset.action = {status:'Status',scan:'Scan',cached:'Cached',best:'Best AP',connect:'Connect'}[action];
+      card.dataset.time = new Date().toLocaleTimeString();
+      for (const button of byId('wifi').querySelectorAll('.actions button'))
+        button.setAttribute('aria-pressed', button.id === (action === 'status' ? 'link-refresh' : action));
+      link = null;
+      byId('link-info').replaceChildren();
+      byId('link-extra').replaceChildren();
+      byId('networks').hidden = true;
+      byId('networks').tBodies[0].replaceChildren();
+      byId('networks').parentElement.scrollTop = 0;
       const note = byId('wifi-note');
       note.setAttribute('role','status'); note.textContent = 'Working…';
       byId('wifi').querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -405,6 +520,18 @@
       try {
         const body = document.querySelector('#record').value;
         if (!body) throw new Error('Enter a tagged record.');
+        const raw = JSON.parse(body);
+        const tool = catalog.find(t => t['x-component-index']===raw.component && t['x-method-index']===raw.method);
+        if (tool && !raw.data && !raw.params && !raw.from) {
+          const fields = Object.entries(tool.inputSchema?.properties || {});
+          const args = Object.fromEntries(Object.entries(raw.env || {}).map(([key,value]) =>
+            [fields.find(([,field])=>String(field['x-protobuf-index'])===key)?.[0] || key,value]));
+          if (raw.timeout!=null) args.timeout=raw.timeout;
+          printCommand(tool.name,args,raw.to || target);
+        } else {
+          byId('mesh-commands').hidden=false;
+          byId('mesh-commands').textContent='Raw record: no named CLI equivalent available.';
+        }
         const response = await fetch(url(callPath(`services/${encodeURIComponent(service)}/records`)), { method:'POST', headers:{'Content-Type':'application/json','Accept':'application/json'}, body });
         show(await response.json().catch(() => ({error:`HTTP ${response.status}`})));
       } catch (error) { show(`Error: ${error.message}`); }
@@ -419,6 +546,7 @@
         if (method.startsWith('net.') && method !== 'net.status' &&
             (method !== 'net.bssid_check' || arguments.apply === true) &&
             !confirm(`Run ${method} on ${target || 'the configured backend'}? This can interrupt connectivity.`)) return;
+        printCommand(method,arguments);
         const response = await fetch(url(callPath(`services/${encodeURIComponent(service)}/call/${encodeURIComponent(method)}`)), { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(arguments) });
         const reply = await response.json().catch(() => ({error:`HTTP ${response.status}`}));
         if (method === 'net.status') {

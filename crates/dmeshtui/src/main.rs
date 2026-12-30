@@ -1,6 +1,9 @@
 use std::io;
 use std::time::Duration;
 mod hosts;
+mod network;
+mod shell;
+mod watch;
 mod wifi;
 
 use clap::Parser;
@@ -18,7 +21,6 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
 
 fn main() -> anyhow::Result<()> {
@@ -69,19 +71,18 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
     }
     let mut browser = CommandBrowser::new(commands, services);
 
-    let mut wifi = None;
+    let mut shell = shell::Shell::default();
+    let mut wifi: Option<wifi::View> = None;
     let mut picker: Option<hosts::Picker> = None;
     loop {
-        for event_line in client.poll()? {
-            model.push_response(event_line.clone(), event_line);
+        for command in client.poll()? {
+            model.push_system(format!("$ {command}"));
         }
+        shell.watch.tick(&model.title);
         terminal.draw(|frame| {
-            if let Some(view) = &mut picker {
-                view.draw(frame);
-            } else if let Some(view) = &wifi {
-                wifi::draw(frame, view, &model.title);
-            } else {
-                draw(frame, &model, &browser);
+            shell.draw(frame, &mut model, wifi.as_ref(), picker.as_mut());
+            if model.show_palette {
+                draw_palette(frame, &browser, frame.area());
             }
         })?;
 
@@ -91,25 +92,94 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
         let Event::Key(key) = event::read()? else {
             continue;
         };
-        if key.kind != KeyEventKind::Press {
+        if key.kind == KeyEventKind::Release {
             continue;
         }
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(());
         }
+        if let Some(view) = wifi.as_mut().filter(|v| v.confirming()) {
+            if key.kind == KeyEventKind::Press {
+                let size = terminal.size()?;
+                if key.code == KeyCode::Char('y')
+                    && key.modifiers.is_empty()
+                    && size.width >= 40
+                    && size.height >= 12
+                {
+                    view.archive(&mut model);
+                    view.key(key.code, &mut client);
+                } else {
+                    view.key(KeyCode::Esc, &mut client);
+                }
+            }
+            continue;
+        }
+        if !model.show_palette && !shell.watch.open && shell.scroll(key.code, &mut model) {
+            continue;
+        }
+        let mut shortcut = None;
+        if !model.show_palette {
+            match shell.menu_key(key) {
+                shell::MenuKey::Handled => continue,
+                shell::MenuKey::Run(command) => shortcut = Some(command),
+                shell::MenuKey::Pass => {}
+            }
+        }
+        if shortcut.is_some() {
+            shell.watch.open = false;
+            shell.close_mesh(&mut model);
+            if let Some(view) = wifi.take() {
+                view.archive(&mut model);
+            }
+            picker = None;
+        }
         if key.code == KeyCode::Char('/')
-            && (wifi.is_some() || picker.is_some() || model.show_palette)
+            && (wifi.is_some()
+                || picker.is_some()
+                || shell.mesh.is_some()
+                || shell.watch.open
+                || model.show_palette)
         {
+            shell.watch.open = false;
+            shell.close_mesh(&mut model);
             // Leaving Wi-Fi also drops any pending switch confirmation.
-            wifi = None;
+            if let Some(view) = wifi.take() {
+                view.archive(&mut model);
+            }
             picker = None;
             model.show_palette = false;
             model.input = "/".into();
+            shell.cursor = 1;
             model.scroll_offset = 0;
             continue;
         }
+        if shell.watch.open {
+            let watch = &mut shell.watch;
+            if let Err(e) = watch.key(key.code, &client) {
+                watch.notice = e.to_string();
+            }
+            continue;
+        }
+        if let Some(view) = &mut shell.mesh {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => shell.close_mesh(&mut model),
+                KeyCode::Up => view.offset = view.offset.saturating_sub(1),
+                KeyCode::Down => view.offset += 1,
+                KeyCode::Char('r') => {
+                    shell.close_mesh(&mut model);
+                    shell.mesh = Some(network::View::load(&client));
+                }
+                _ => {}
+            }
+            continue;
+        }
         if let Some(view) = &mut wifi {
+            if matches!(key.code, KeyCode::Char('s' | 'b' | 'r' | 'c')) {
+                view.archive(&mut model);
+            }
+            model.scroll_offset = 0;
             if !view.key(key.code, &mut client) {
+                view.archive(&mut model);
                 wifi = None;
             }
             continue;
@@ -130,12 +200,10 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
             }
             continue;
         }
-        let command = match key.code {
-            KeyCode::F(2) => Some("/wifi"),
-            KeyCode::F(3) => Some("/hosts"),
+        let command = shortcut.or(match key.code {
             KeyCode::Enter if model.input.trim().starts_with('/') => Some(model.input.trim()),
             _ => None,
-        };
+        });
         if let Some(line) = command.filter(|_| !model.show_palette) {
             model.scroll_offset = 0;
             let (verb, arg) = line
@@ -143,7 +211,17 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
                 .map(|(v, a)| (v, a.trim()))
                 .unwrap_or((line, ""));
             match verb {
+                "/watch" => {
+                    shell
+                        .watch
+                        .browse(&model.active_service, browser.all_commands());
+                    shell.watch.browsing = arg.is_empty();
+                    if let Err(e) = shell.watch.command(arg, &client) {
+                        model.push_error(e.to_string());
+                    }
+                }
                 "/hosts" if arg.is_empty() => picker = Some(hosts::Picker::load()),
+                "/mesh" if arg.is_empty() => shell.mesh = Some(network::View::load(&client)),
                 "/wifi" => match wifi::View::open(arg, &mut client) {
                     Ok(view) => wifi = Some(view),
                     Err(e) => model.push_error(e.to_string()),
@@ -188,11 +266,19 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
                 "/inbox" | "/chat" if arg.is_empty() => {
                     // Reuse the owner's local Maildir UI. No content enters the RPC
                     // history or the selected remote service.
-                    let view = if line == "/chat" { "chat" } else { "mail" };
+                    let view = if verb == "/chat" { "chat" } else { "mail" };
                     restore_terminal(terminal)?;
-                    let result = std::process::Command::new("remote-notify")
-                        .args(["tui", "--view", view])
-                        .status();
+                    let run = |path: &str| {
+                        std::process::Command::new(path)
+                            .args(["tui", "--view", view])
+                            .status()
+                    };
+                    let result = match run("remote-notify") {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            run("/opt/remote-unlock/bin/remote-notify")
+                        }
+                        result => result,
+                    };
                     *terminal = setup_terminal()?;
                     match result {
                         Ok(status) if status.success() => {}
@@ -203,11 +289,20 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, args: Args) -> any
                 _ => model
                     .push_error("Unknown command or missing argument. Type /help for commands."),
             }
-            model.input.clear();
+            if shortcut.is_none() {
+                model.input.clear();
+                shell.cursor = 0;
+            }
             continue;
         }
 
+        if !model.show_palette && shell.edit(&mut model.input, key) {
+            continue;
+        }
         handle_key(&mut model, &mut browser, &mut client, &key)?;
+        if matches!(key.code, KeyCode::Enter) {
+            shell.cursor = model.input.len();
+        }
     }
 }
 
@@ -252,13 +347,19 @@ fn handle_key(
     }
 
     // Global shortcuts
-    if key.code == KeyCode::Char('?') {
+    if key.code == KeyCode::Char('?') && model.input.is_empty() {
         model.push_system(dmeshtui::HELP_TEXT);
         return Ok(false);
     }
 
     // Normal mode keys
-    handle_normal_key(model, browser, client, key)
+    match key.code {
+        KeyCode::Enter => model.submit_current(client),
+        KeyCode::Up => model.scroll_offset = model.scroll_offset.saturating_add(1),
+        KeyCode::Down => model.scroll_offset = model.scroll_offset.saturating_sub(1),
+        _ => {}
+    }
+    Ok(false)
 }
 
 fn handle_palette_key(
@@ -314,135 +415,6 @@ fn handle_palette_key(
         _ => false,
     };
     Ok(exiting)
-}
-
-fn handle_normal_key(
-    model: &mut UiModel,
-    browser: &CommandBrowser,
-    client: &mut Client,
-    key: &crossterm::event::KeyEvent,
-) -> anyhow::Result<bool> {
-    match key.code {
-        KeyCode::Tab => {
-            model.cycle_service(browser.services());
-            client.set_active_service(&model.active_service);
-        }
-        KeyCode::Char(c) => model.input.push(c),
-        KeyCode::Backspace => {
-            let _ = model.input.pop();
-        }
-        KeyCode::Enter => {
-            model.submit_current(client);
-        }
-        KeyCode::Up => {
-            model.scroll_offset = model.scroll_offset.saturating_add(1);
-        }
-        KeyCode::Down => {
-            model.scroll_offset = model.scroll_offset.saturating_sub(1);
-        }
-        _ => {}
-    }
-    Ok(false)
-}
-
-// ============ DRAW ============
-
-fn draw(frame: &mut Frame<'_>, model: &UiModel, browser: &CommandBrowser) {
-    let area = frame.area();
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
-
-    draw_content(frame, model, chunks[0]);
-    draw_status_bar(frame, model, chunks[1]);
-    draw_input_bar(frame, model, chunks[2]);
-
-    if model.show_palette {
-        draw_palette(frame, browser, area);
-    }
-}
-
-// ============ INPUT BAR (top, always visible) ============
-
-fn draw_input_bar(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
-    let style = Style::default()
-        .fg(Color::Black)
-        .bg(Color::Green)
-        .add_modifier(Modifier::BOLD);
-    let text = format!("> {}", model.input);
-    frame.render_widget(Paragraph::new(text).style(style), area);
-}
-
-// ============ CONTENT AREA ============
-
-fn draw_content(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
-    let messages = &model.conversation.messages;
-    if messages.is_empty() {
-        frame.render_widget(
-            Paragraph::new("Type / for help or /commands to browse methods.")
-                .style(Style::default().fg(Color::DarkGray)),
-            area,
-        );
-        return;
-    }
-
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    let max_width = area.width.saturating_sub(2).max(1) as usize;
-
-    for msg in messages {
-        let (prefix, color) = match msg.role {
-            Role::User => ("> ", Color::Yellow),
-            Role::Assistant => ("< ", Color::Green),
-            Role::System => ("  ", Color::Cyan),
-        };
-
-        let mut indent = prefix;
-        for line in msg.content.split('\n') {
-            let mut chars = line.chars();
-            loop {
-                let chunk: String = chars.by_ref().take(max_width).collect();
-                lines.push(Line::from(Span::styled(
-                    format!("{indent}{chunk}"),
-                    Style::default().fg(color),
-                )));
-                indent = "  ";
-                if chars.as_str().is_empty() {
-                    break;
-                }
-            }
-        }
-    }
-
-    let total_lines = lines.len();
-    let visible_height = area.height as usize;
-    let max_scroll = total_lines.saturating_sub(visible_height);
-    let scroll_offset = model.scroll_offset.min(max_scroll);
-    let row = (total_lines.saturating_sub(visible_height)).saturating_sub(scroll_offset) as u16;
-
-    frame.render_widget(Paragraph::new(Text::from(lines)).scroll((row, 0)), area);
-}
-
-// ============ STATUS BAR ============
-
-fn draw_status_bar(frame: &mut Frame<'_>, model: &UiModel, area: Rect) {
-    let service = &model.active_service;
-    let msg_count = model.conversation.messages.len();
-    let palette_indicator = if model.show_palette { " [PALETTE]" } else { "" };
-
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} | {} | {} msgs | /wifi /hosts /commands /help{}",
-            model.title, service, msg_count, palette_indicator
-        ))
-        .style(Style::default().fg(Color::Black).bg(Color::Gray)),
-        area,
-    );
 }
 
 // ============ COMMAND PALETTE (centered overlay) ============

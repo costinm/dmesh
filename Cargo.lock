@@ -32,7 +32,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "sha1 0.10.7",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -164,7 +164,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -360,7 +360,7 @@ dependencies = [
  "nom",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "time",
 ]
 
@@ -413,7 +413,7 @@ checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -689,7 +689,7 @@ checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -903,7 +903,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1333,7 +1333,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1344,7 +1344,7 @@ checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
 dependencies = [
  "darling_core",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1478,7 +1478,7 @@ checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1561,9 +1561,11 @@ name = "dmesh-rawnan"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "frpc",
  "fval",
  "libc",
+ "mesh",
  "serde",
  "serde_json",
  "tracing",
@@ -1590,6 +1592,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "crossterm",
+ "dmesh-discovery",
  "fuzzy-matcher",
  "mesh",
  "ratatui",
@@ -1763,7 +1766,7 @@ dependencies = [
  "epaint",
  "log",
  "profiling",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "type-map",
  "web-time",
  "wgpu",
@@ -2150,7 +2153,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -2254,7 +2257,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3066,7 +3069,7 @@ dependencies = [
  "indoc",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3091,7 +3094,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
 ]
 
@@ -3163,7 +3166,7 @@ dependencies = [
  "jiff-core",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3194,7 +3197,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows-link 0.100.0",
 ]
 
@@ -3208,7 +3211,7 @@ dependencies = [
  "quote",
  "rustc_version",
  "simd_cesu8",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3456,6 +3459,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "dmesh-discovery",
  "dmesh-rawnan",
  "frpc",
@@ -3598,7 +3602,7 @@ dependencies = [
 [[package]]
 name = "mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3614,7 +3618,7 @@ dependencies = [
  "quic-mux",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "toml",
  "tracing",
@@ -3625,7 +3629,7 @@ dependencies = [
 [[package]]
 name = "mesh-acme"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "anyhow",
  "instant-acme",
@@ -3645,7 +3649,7 @@ dependencies = [
 [[package]]
 name = "mesh-cel"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3658,7 +3662,7 @@ dependencies = [
 [[package]]
 name = "mesh-mcp"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "mesh",
  "serde",
@@ -3835,7 +3839,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "unicode-ident",
 ]
 
@@ -3885,7 +3889,7 @@ dependencies = [
  "nix 0.30.1",
  "scopeguard",
  "system-configuration-sys",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "widestring",
  "windows 0.61.3",
 ]
@@ -4529,7 +4533,7 @@ dependencies = [
  "log",
  "rand 0.10.5",
  "sha2 0.11.3",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "windows 0.62.2",
  "windows-strings 0.5.1",
@@ -4673,7 +4677,7 @@ dependencies = [
  "pest_meta",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -4722,7 +4726,7 @@ checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -4994,7 +4998,7 @@ checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
 [[package]]
 name = "quic-base"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "aes-gcm 0.10.3",
  "frpc",
@@ -5005,7 +5009,7 @@ dependencies = [
 [[package]]
 name = "quic-link"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "frpc",
  "hmac 0.13.0",
@@ -5020,7 +5024,7 @@ dependencies = [
 [[package]]
 name = "quic-mux"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "quic-base",
  "tokio",
@@ -5029,7 +5033,7 @@ dependencies = [
 [[package]]
 name = "quic-relay"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "quic-base",
 ]
@@ -5037,7 +5041,7 @@ dependencies = [
 [[package]]
 name = "quic-tools"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "frpc",
  "fval",
@@ -5083,7 +5087,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "rustls",
  "socket2",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "tracing",
  "web-time",
@@ -5105,7 +5109,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tinyvec",
  "tracing",
  "web-time",
@@ -5501,7 +5505,7 @@ dependencies = [
  "ssh-encoding",
  "ssh-key",
  "subtle",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "typenum",
  "universal-hash 0.6.1",
@@ -5534,7 +5538,7 @@ dependencies = [
  "log",
  "serde",
  "serde_bytes",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "tokio-util",
  "wasm-bindgen-futures",
@@ -5884,7 +5888,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -5983,7 +5987,7 @@ dependencies = [
 [[package]]
 name = "sftp-server"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6231,7 +6235,7 @@ dependencies = [
  "log",
  "memmap2",
  "rustix 1.1.7",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wayland-backend",
  "wayland-client",
  "wayland-csd-frame",
@@ -6361,7 +6365,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -6444,7 +6448,7 @@ dependencies = [
  "smallvec",
  "sqlx-core",
  "stringprep",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tracing",
  "whoami",
 ]
@@ -6481,7 +6485,7 @@ dependencies = [
  "smallvec",
  "sqlx-core",
  "stringprep",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tracing",
  "whoami",
 ]
@@ -6505,7 +6509,7 @@ dependencies = [
  "serde",
  "serde_urlencoded",
  "sqlx-core",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tracing",
  "url",
 ]
@@ -6531,7 +6535,7 @@ dependencies = [
 [[package]]
 name = "ssh-config"
 version = "0.57.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "futures",
  "glob",
@@ -6540,7 +6544,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tokio",
  "whoami",
 ]
@@ -6590,7 +6594,7 @@ dependencies = [
 [[package]]
 name = "ssh-mesh"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6740,9 +6744,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.11"
+version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a94fe7f87ab77057b1672484e386eb8645b0b9b59db4ee8caca9ee41997aef2"
+checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6777,7 +6781,7 @@ checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -6825,11 +6829,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.26",
 ]
 
 [[package]]
@@ -6845,13 +6849,13 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -6956,7 +6960,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -7185,7 +7189,7 @@ checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "time",
  "tracing-subscriber",
 ]
@@ -7198,7 +7202,7 @@ checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -7525,7 +7529,7 @@ dependencies = [
  "log",
  "peniko",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -7601,7 +7605,7 @@ checksum = "f39348a049689cabd3377cdd9182bf526ec76a6f823b79903896452e9d7a7380"
 dependencies = [
  "arc-swap",
  "libc",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "winapi",
 ]
 
@@ -7687,7 +7691,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
  "wasm-bindgen-shared",
 ]
 
@@ -7956,7 +7960,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -7988,7 +7992,7 @@ dependencies = [
  "portable-atomic-util",
  "raw-window-handle",
  "renderdoc-sys",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wgpu-naga-bridge",
  "wgpu-types",
 ]
@@ -8711,7 +8715,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "ws"
 version = "0.1.0"
-source = "git+https://github.com/costinm/ssh-mesh#a193fa3b0b193d4debe6c5223a9fdd508bf72205"
+source = "git+https://github.com/costinm/ssh-mesh#a09b0dd3acfdae70c1fa654f1ed9e6cd06e01337"
 dependencies = [
  "async-trait",
  "axum",
@@ -8774,7 +8778,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "time",
 ]
 
@@ -8849,7 +8853,7 @@ checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
  "synstructure 0.14.0",
 ]
 
@@ -8890,7 +8894,7 @@ checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
  "synstructure 0.14.0",
 ]
 
@@ -8930,7 +8934,7 @@ checksum = "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]

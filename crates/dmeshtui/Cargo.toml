@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = ["terminal"]
-terminal = ["dep:clap", "dep:crossterm", "dep:ratatui", "dep:mesh", "dep:tokio", "dep:base64", "dep:toml"]
+terminal = ["dep:clap", "dep:crossterm", "dep:ratatui", "dep:mesh", "dep:tokio", "dep:base64", "dep:toml", "dep:dmesh-discovery"]
 
 [lib]
 name = "dmeshtui"
@@ -17,6 +17,7 @@ path = "src/main.rs"
 required-features = ["terminal"]
 
 [dependencies]
+dmesh-discovery = { path = "../dmesh-discovery", default-features = false, optional = true }
 anyhow = "1"
 base64 = { version = "0.22", optional = true }
 mesh = { workspace = true, optional = true }

@@ -33,7 +33,7 @@ def main() -> int:
         env.pop('CARGO_TARGET_DIR', None)
 
     linux = ('lmesh', 'link', 'object', 'wifi')
-    common = ('settings', 'transport', 'discovery', 'nan', 'telemetry', 'log',
+    common = ('settings', 'transport', 'discovery', 'nan', 'telemetry',
               'runtime', 'probe', 'module', 'boot', 'ble', 'diagnostic', 'radio',
               'companion', 'net')
     sources = [root / f'proto/{name}.proto' for name in common]

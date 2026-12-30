@@ -68,7 +68,7 @@ impl UiModel {
         let mut conv = Conversation::new("local");
         conv.push(
             Role::System,
-            "Type / for help · /hosts · /connect NAME · /wifi · /commands · /service",
+            "Press Ctrl-X, then h to choose a host or r for status.\nCtrl-X c shows cached networks. Ctrl-X s scans. Ctrl-X b compares access points.",
         );
         Self {
             title: title.into(),
@@ -258,10 +258,19 @@ impl MeshClient for MemoryMeshClient {
     }
 }
 
-pub const HELP_TEXT: &str = "DMesh · Type a command and press Enter
+pub const HELP_TEXT: &str = "DMesh · Ctrl-X or Alt-X, then a key · Tab and ← → also work · Esc back
+PgUp/PgDn scroll results · End returns to the latest
 /hosts           Browse configured and observed devices
 /connect NAME    Select a device by name, FQDN or ID
 /local           Return to local services
+/mesh            Cluster, ESP-NOW, DIRECT-dmesh and discovered peers · r refresh
+/watch           ↑↓ choose · f find · Enter watch/stop/get · → feed · ← sources
+/watch list      List subscriptions and their mesh commands
+/watch add METHOD                        Start a subscription
+/watch get telemetry.now                 Get ESP-NOW counters once
+/watch set 1 METHOD                      Replace subscription 1
+/watch stream METHOD [args]             Follow a native FVal subscription
+/watch stop ID|all · /watch clear       Stop watches or clear the feed
 /wifi            Show Wi-Fi status · use ↑↓ and Enter to select an AP
 /wifi advanced   Show link details
 /wifi cached     List cached access points
@@ -275,7 +284,9 @@ pub const HELP_TEXT: &str = "DMesh · Type a command and press Enter
 / or /help       Show this help
 /quit            Exit
 In a panel, / starts another command. Esc closes the panel.
-Optional shortcuts: F2 Wi-Fi · F3 hosts · Ctrl-P methods · Tab service";
+Ctrl-X then r Status · h Hosts · s Scan · b Best AP · c Cached
+            n Mesh · w Watch · i Inbox · m Chat
+            l Local · p Commands · ? Help · Ctrl-N service · Ctrl-Q quit";
 
 pub mod browser;
 pub mod commands;

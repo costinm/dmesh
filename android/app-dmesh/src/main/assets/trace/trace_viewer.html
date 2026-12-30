@@ -701,10 +701,14 @@
         // ── Log entries ───────────────────────────────────────
 
         function queueLogEntry(log) {
-            const key = `${log.timestamp || ''}|${log.target || ''}|${log.message || ''}|${JSON.stringify(log.fields || null)}`;
-            if (seenEntries.has(key)) return;
-            seenEntries.add(key);
-            if (seenEntries.size > MAX_ENTRIES * 2) seenEntries.clear();
+            // Only retained entries can be replayed. Sequence numbers restart
+            // with the process, so include the entry timestamp in the key.
+            if (Number.isSafeInteger(log.seq) && log.seq > 0) {
+                const key = `${log.timestamp}|${log.seq}`;
+                if (seenEntries.has(key)) return;
+                seenEntries.add(key);
+                if (seenEntries.size > MAX_ENTRIES * 2) seenEntries.delete(seenEntries.values().next().value);
+            }
             if (pendingEntries.length >= MAX_PENDING_ENTRIES) {
                 pendingEntries.shift();
                 droppedPendingEntries++;
@@ -794,8 +798,7 @@
             document.getElementById('total-count').textContent = counts.total;
         }
 
-        // Some forwards do not keep EventSource connections alive. The same
-        // bounded server history is polled as a reliable fallback.
+        // Explicit history read. Live entries arrive over SSE.
         async function refreshEntries() {
             try {
                 const res = await fetch(`${API_BASE}/api/entries`);
@@ -826,19 +829,17 @@
 
         // ── Refresh sources ───────────────────────────────────
 
-        document.getElementById('refresh-btn').addEventListener('click', refreshSources);
+        document.getElementById('refresh-btn').addEventListener('click', () => {
+            refreshSources();
+            refreshEvents();
+            refreshEntries();
+        });
 
         // ── Init ──────────────────────────────────────────────
 
         refreshSources();
         refreshEvents();
-        refreshEntries();
         connectStream();
-
-        // Periodic refresh
-        setInterval(refreshSources, 10000);
-        setInterval(refreshEvents, 5000);
-        setInterval(refreshEntries, 2000);
     </script>
 </body>
 

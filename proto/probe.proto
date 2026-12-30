@@ -1,130 +1,144 @@
+// Canonical wire contract for transport-neutral throughput, ordering, and flow-control probes (component 8).
 syntax = "proto3";
 
 package mesh.probe;
 
+// Parameters for initiating a throughput, ordering, and flow-control probe against a target peer.
 message ProbeStartRequest {
-  // Payload length to move.
+  reserved 3, 4, 5;
+  // Required. Total payload bytes per active direction (must be >= 1; up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
   uint64 bytes = 1;
-  // Packet size the payload is built from.
+  // Nominal chunk or frame payload size in bytes (>= 4; defaults to 1168 on host gateways when omitted).
   uint32 packet_size = 2 [(fval.type) = "u16"];
-  // Packets per acknowledgment.
+  // Optional QUIC ACK-eliciting packet threshold (1..=8; default 2 when supported). Rejected by single-stream handlers.
   uint32 ack_frequency = 6 [(fval.type) = "u8"];
-  // Acknowledgment delay.
+  // Optional maximum receiver ACK delay in milliseconds (1..=25; default 5 when supported). Rejected by single-stream handlers.
   uint32 ack_delay_ms = 7 [(fval.type) = "u8"];
-  // Bytes on a low-priority stream.
+  // Optional additional bytes sent on a background low-priority stream. Rejected by single-stream handlers.
   uint32 low_priority_bytes = 8;
-  // Bytes on a high-priority stream.
+  // Optional additional bytes sent on an urgent high-priority stream. Rejected by single-stream handlers.
   uint32 high_priority_bytes = 9;
-  // Concurrent streams.
+  // Optional concurrent normal stream count (1..=4; default 1). Values above 1 are rejected by single-stream handlers.
   uint32 parallel_streams = 10 [(fval.type) = "u8"];
-  // Delay before the first read.
+  // Optional initial receiver pause in milliseconds before reading payload (default 0).
   uint32 initial_consume_delay_ms = 11;
-  // Delay between reads.
+  // Optional per-chunk receiver pause in milliseconds for backpressure testing (default 0).
   uint32 consume_delay_ms = 12;
-  // The probed node (destination URI).
+  // Target probed node URI (for example "mesh://<id>", "udp://<host:port>", "quic://<host:port>", "qmux://<target>", "espnow://<mac>", "usb://", or "ble://"). Required unless "via" specifies a full route.
   string peer = 13;
-  // `download` (default), `upload`, or simultaneous `both`.
+  // Optional transfer direction relative to the probe client: "download" (default), "upload", or simultaneous "both" (two concurrent streams).
   string direction = 14;
-  // Node that runs the probe (envelope destination).
+  // Optional node that executes the probe as client (envelope destination).
   string to = 15;
-  // Default false. Check deterministic payload bytes on both receivers; byte counts and FIN are always required.
+  // Optional deterministic byte-pattern verification on received bytes (default false; exact byte counts and FIN are always validated).
   bool verify = 16;
-  // Optional client-local link or interface selector used to originate the probe (`espnow`, `udp6`, `nan`, `ble`, or an interface name). Stripped from the inner `probe.handler` request.
+  // Optional client-local bearer or interface selector (for example "espnow", "udp6", "nan", "ble", "uart", or an interface name). Stripped before invoking probe.handler.
   string link = 17;
-  // Optional relay hop or route URI used to reach `peer` (`FIRST_HOP:DCID`, `mesh://VIP`, or relay URI). Stripped from the inner `probe.handler` request.
+  // Optional relay hop or circuit route selector ("<first-hop>:<dcid>", "via://...", "mesh://<id>", or hex circuit CID). Stripped before invoking probe.handler.
   string via = 18;
 }
 
+// Measured transfer summary returned by probe.start.
 message ProbeStartResponse {
-  // `ok` or `error`.
+  // Probe outcome: "ok" or "error".
   string status = 1;
-  // The probed node.
+  // Normalized effective destination URI that was probed.
   string peer = 2;
-  // Requested payload length.
+  // Requested payload bytes per direction.
   uint64 requested_bytes = 3;
-  // Total received payload bytes, including peer-confirmed upload; pattern-checked only when `verify=true`.
+  // Total payload bytes transferred and confirmed across active directions (including peer-confirmed upload); pattern-checked only when verify=true.
   uint64 received_bytes = 4;
-  // Elapsed time.
+  // Total measured transfer duration in microseconds.
   uint64 elapsed_us = 5;
-  // Client-side link or interface used for the probe, when known.
+  // Optional local link or bearer selector used for the probe, when provided or known.
   string link = 6;
-  // Relay hop or route used for the probe, when applicable.
+  // Optional relay hop or circuit route used for the probe, when applicable.
   string via = 7;
+  // Optional upload payload bytes transferred and peer-confirmed (0 for download-only).
+  uint64 upload_bytes = 8;
+  // Optional download payload bytes received and confirmed (0 for upload-only).
+  uint64 download_bytes = 9;
+  // Optional measured upload duration in microseconds (0 for download-only).
+  uint64 upload_elapsed_us = 10;
+  // Optional measured download duration in microseconds (0 for upload-only).
+  uint64 download_elapsed_us = 11;
+  // Optional aggregate throughput in megabits per second across active directions.
+  double mbps = 12;
+  // Optional upload throughput in megabits per second.
+  double upload_mbps = 13;
+  // Optional download throughput in megabits per second.
+  double download_mbps = 14;
 }
 
+// Workload parameters received by probe.handler on the target node (client routing tags omitted).
 message ProbeHandlerRequest {
-  // Payload length to send.
+  reserved 3, 4, 5;
+  // Required. Total payload bytes for this single-direction stream (up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
   uint64 bytes = 1;
-  // Packet size the payload is built from.
+  // Chunk size in bytes (>= 4) used to build or validate the deterministic payload.
   uint32 packet_size = 2 [(fval.type) = "u16"];
-  // Packets per acknowledgment.
+  // Optional QUIC ACK-eliciting packet threshold (1..=8). Rejected by single-stream handlers.
   uint32 ack_frequency = 6 [(fval.type) = "u8"];
-  // Acknowledgment delay.
+  // Optional maximum receiver ACK delay in milliseconds (1..=25). Rejected by single-stream handlers.
   uint32 ack_delay_ms = 7 [(fval.type) = "u8"];
-  // Bytes on a low-priority stream.
+  // Optional additional bytes on a low-priority stream. Rejected by single-stream handlers.
   uint32 low_priority_bytes = 8;
-  // Bytes on a high-priority stream.
+  // Optional additional bytes on a high-priority stream. Rejected by single-stream handlers.
   uint32 high_priority_bytes = 9;
-  // Concurrent streams.
+  // Optional concurrent normal stream count (1..=4). Values above 1 are rejected by single-stream handlers.
   uint32 parallel_streams = 10 [(fval.type) = "u8"];
-  // Delay before the first read.
+  // Optional initial receiver pause in milliseconds before reading payload (default 0).
   uint32 initial_consume_delay_ms = 11;
-  // Delay between reads.
+  // Optional per-chunk receiver pause in milliseconds for backpressure testing (default 0).
   uint32 consume_delay_ms = 12;
-  // `download` (default) or `upload`; the client implements `both` with one of each concurrently.
+  // Stream direction relative to the probe client: "download" (default) or "upload". Clients implement "both" with two concurrent single-direction streams.
   string direction = 14;
-  // Default false. Enable deterministic payload validation; length and FIN checks are always enabled.
+  // Optional deterministic byte-pattern validation (default false; exact byte counts and FIN are always required).
   bool verify = 16;
 }
 
+// Response header returned by probe.handler prior to any download payload bytes.
 message ProbeHandlerResponse {
-  // Length of the payload that follows.
+  // Number of download payload bytes immediately following this header before stream FIN (0 for upload-only).
   uint64 bytes = 1;
-  // Packet size the payload is built from.
+  // Chunk size in bytes (>= 4) used to generate the deterministic payload byte pattern.
   uint64 packet_size = 2;
-  // Validated request-body bytes after request FIN; omitted for download-only.
+  // Optional count of upload payload bytes received and confirmed before request FIN; omitted for download-only runs.
   uint64 uploaded_bytes = 3;
 }
 
-// `probe` is a core test and diagnostic tool, and a production control-plane tool
-// for comparing paths, so every platform registers it and any node can be probed
-// from any other: Android to Android, Android to Linux, ESP32 to either, and every
-// other combination. Two methods are involved, on two different nodes:
+// Transport-neutral throughput, ordering, and flow-control probe component (8)
+// registered across Android, Linux, and ESP32 peers so any node can probe any
+// other over multiplexed or single-stream byte transports. Two cooperating RPCs
+// execute each test:
 //
-// - `probe.start` is a request to a node (the one addressed by `to`, or the node
-//   that receives it) to run a probe against `peer`. It has no body in either
-//   direction; its response header is the outcome.
-// - `probe.handler` is the handler on the node that is probed (the `peer`). It is
-//   an ordinary registered method with the usual request header in front, and its
-//   request/response bodies carry the selected upload/download workload. All
-//   throughput tests use this method, independent of the bearer.
+// - `probe.start` runs on the initiating node (addressed by `to`, or the node
+//   receiving the request) and opens one stream (`download` or `upload`) or two
+//   concurrent streams (`both`) to `probe.handler` on `peer`. It carries no
+//   body in either direction.
+// - `probe.handler` runs on the probed target node (`peer`) with request and
+//   response bodies carrying the selected upload or download workload.
 //
-// `direction` is relative to the client: `download` (default), `upload`, or `both`.
-// `bytes` is the length per enabled direction. `both` runs upload and download
-// simultaneously on two ordinary streams in the same association, each invoking
-// the same handler with its individual direction. Success requires both response envelopes,
-// exact payload byte counts and response FIN. Aggregate throughput counts both directions.
-// Pattern verification is opt-in (`verify=true`, default false); use it periodically
-// and compare otherwise identical runs to measure its CPU cost.
-//
-// The transport library has no registry: its probe workload is wrapped by these
-// handlers, and its own tests attach it directly.
+// Each chunk `k` of `packet_size` bytes in the deterministic payload starts
+// with big-endian `u32(k)` and fills remaining bytes with `stream_offset mod
+// 256` (generated and validated by `ProbePayload`). Exact byte counts and
+// stream `FIN` are always required; full byte-pattern checking is opt-in via
+// `verify=true`. Default probe timeout scales with transfer size
+// (`clamp(bytes / 8192, 30, 300)` seconds) unless overridden by an envelope
+// timeout.
 service Probe {
   option (fval.component) = "probe";
   option (fval.component_id) = 8;
-  // Ask a node to run a probe against a peer
-  // The envelope's destination `to` (a request field named `to`, tag 15 in this
-  // catalog) selects the node that runs the probe as the client; it is not part
-  // of the request's `fields` map. `peer` names the probed node: `espnow://MAC`,
-  // `udp://HOST:PORT`, `usb://`, `ble://`, or `mesh://VIP`, which is resolved through
-  // discovery to the current address and path. Bearer names select explicit
-  // transports. Query options may be added to the URI later; comma-separated
-  // multipath destinations are not accepted until multipath is implemented. Wakeup
-  // of a sleepy peer is a separate transport/discovery policy and is not part of
-  // this request.
-  //
-  // Tags 3 to 5 are reserved (`pace_us`, `burst_packets`, `burst_delay_us`); a
-  // decoder rejects them.
+  // Initiate a throughput and flow-control probe toward a target peer
+  // Instructs the receiving node (or the envelope destination `to`, tag 15) to
+  // run a probe against `peer` (or `via`) and return the measured summary.
+  // Client-side routing selectors (`peer`, `to`, `link`, `via`) are stripped
+  // before forwarding workload parameters to the peer's `probe.handler`. When
+  // `link` is supplied, the initiating driver selects that local bearer or
+  // endpoint (by named peer endpoint or matching transport URI/scheme) and
+  // returns an error if the requested `link` is unsupported or unavailable for
+  // the target. Fails with an error on invalid arguments, missing `peer`/`via`,
+  // unsupported `link`, unreachable peer, payload mismatch, or timeout.
   rpc Start(ProbeStartRequest) returns (ProbeStartResponse) {
     option (fval.method) = "start";
     option (fval.method_id) = 1;
@@ -132,16 +146,20 @@ service Probe {
     option (fval.ui) = "advanced";
     option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{\"bytes\":65536,\"packet_size\":1024,\"parallel_streams\":1},\"check-all-platforms\":[\"esp32\",\"host\",\"android\"]}";
   }
-  // Answer a probe with a header and then the probe payload
-  // Packet `k` of the payload starts with `k` as a big-endian `u32`, and every other
-  // byte is its stream offset modulo 256, so a caller can validate it however the
-  // transport chunks it. A request the node does not support (a `peer`, more than one
-  // stream, priority streams, ACK tuning, more than the probe limit) is answered with
-  // an error header and no body. The generator and the validator are
-  // the transport library's `ProbePayload`.
+  // Serve a streaming probe workload on the target node
+  // Stream handler (`execution=stream`) invoked on the probed node. For
+  // `upload`, the caller sends `bytes` of deterministic payload followed by
+  // `FIN`; the responder validates the upload through `FIN` and replies with
+  // `ProbeHandlerResponse` (`bytes = 0`, `uploaded_bytes = bytes`). For
+  // `download`, the responder replies with `ProbeHandlerResponse` followed
+  // directly by `bytes` of deterministic payload and `FIN`. Unsupported
+  // parameters (such as `peer`, `direction="both"`, multi-stream, priority,
+  // ACK tuning on single-stream handlers, or bytes above the peer limit) are
+  // rejected with an error header and no body.
   rpc Handler(ProbeHandlerRequest) returns (ProbeHandlerResponse) {
     option (fval.method) = "handler";
     option (fval.method_id) = 2;
+    option (fval.execution) = "stream";
     option (fval.tier) = "debug";
     option (fval.ui) = "advanced";
     option (fval.method_options) = "{\"dmesh-device\":true}";

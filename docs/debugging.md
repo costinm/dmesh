@@ -51,7 +51,8 @@ those records can be stale. Never infer authorization from discovery.
 
 ### Wi-Fi controls
 
-Type `/wifi` in the TUI. No scan runs when opening the view.
+Press Ctrl-X then `r` for status, `s` for scan, `b` for best AP or `c` for
+cached results. Alt-X also opens the menu. Opening status does not scan.
 
 | TUI | Action | lmesh call |
 |---|---|---|
@@ -64,13 +65,54 @@ Type `/wifi` in the TUI. No scan runs when opening the view.
 Connect requires a saved profile on the host. A switch can cut off SSH.
 If the reply is lost, refresh status before retrying. Press Esc to return to the command line.
 
-Type `/` from any panel to start a command. `/help` lists commands.
+PgUp/PgDn scroll history while the latest card stays active. End returns to
+the latest output. Type `/` from a panel to start a command. `/help` lists commands.
 Use `/commands net` to select a method or enter `net.status` or `net.status iface=wlan0`.
-`/inbox` and `/chat` open **local** `remote-notify tui` views; `q` returns.
+Ctrl-X `n` (`/mesh`) reads `telemetry.nan_status`, `telemetry.now`, cached
+`wifi.scan` and passive `discovery.nodes` on the selected host. ↑↓ scrolls;
+`r` refreshes. ESP-NOW self echoes are separate from received peer traffic.
+ESP probe capabilities alone cannot confirm forwarding.
+
+Ctrl-X `i` (`/inbox`) and Ctrl-X `m` (`/chat`) open **local** `remote-notify tui`
+views; `q` returns. The TUI checks PATH then `/opt/remote-unlock/bin/remote-notify`.
+
+### Watch events
+
+Use **Ctrl-X w**, `f` to find a source, then Enter to start/stop a live
+subscription or Get once. `/watch list` shows this TUI's subscriptions.
+`/watch stop all` cancels them.
+
 `scripts/generate-discovery-api.py --check` verifies the FVal edge schema and generated codecs.
+
+For browser and MCP clients, start with `net.status`, `discovery.nodes`
+(`active=false`, `duration_ms=0`) and cached `wifi.scan`. Show the target,
+observation age and current link. Request a fresh scan or a comparison
+(`net.bssid_check apply=false`) explicitly. Report both signals and the
+reason for the recommendation. Require approval for the exact host, SSID
+and BSSID before `net.bssid_switch`; verify the resulting link with
+`net.status`. Keep raw method execution separate from routine diagnostics.
+
 `crates/lmesh/resources/net-status.cel` takes the unwrapped `net.status`
 map as `result` and a locally configured `target` label; it returns a bar
 slot (`text`, `icon`). It does not schedule calls or install a publisher.
+
+## Writing event fields
+
+Use flat `tracing` fields for scalar observations. Write `rssi = rssi` or
+shorthand `rssi`. Both `%rssi` and `?rssi` route the value through a formatter,
+so a subscriber cannot compare it numerically without parsing text. Keep
+formatted descriptions in the message. Avoid embedding serialized objects in
+fields.
+
+**Planned structured event path:** A separate producer interface should let
+CEL inspect borrowed fields before encoding. Check local rules, subscriptions
+and retention policy first. Drop events with no interested consumer or storage
+requirement without serializing them.
+
+When encoding is needed, use pooled FVal4 buffers internally. CEL should
+resolve both string keys and schema tags. Convert names to tags when encoding
+FVal2 for the wire if a schema is available. Deliver to interested local and
+remote subscribers independently of the in-memory queue for batched writes.
 
 ## Environment and reachability
 
@@ -254,15 +296,11 @@ Query narrow snapshots on a reachable endpoint:
 dmesh-cli DEVICE telemetry.quic
 dmesh-cli DEVICE telemetry.memory
 dmesh-cli DEVICE telemetry.bearers
-dmesh-cli DEVICE log.watch limit=16
 ```
 
 Select the transport-specific views advertised by `services` (for example,
 `telemetry.udp6`, `telemetry.now`, `telemetry.wifi_link`, `telemetry.runtime`).
-Field definitions are in [API.md](../API.md). Poll `log.watch` with its returned
-cursor/`since_seq` so old records are not mistaken for a new event.
-Records have a timestamp, severity, source and optional event kind or structured
-fields. Normal firmware logs are collected through `log.watch`; UART console
+Field definitions are in [API.md](../API.md). UART console
 output remains available for boot and crash diagnostics.
 
 Compare deltas over the same interval:

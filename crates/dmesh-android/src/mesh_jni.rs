@@ -117,9 +117,9 @@ pub(crate) fn record_ble_scan_result(event: &str, payload: &[u8]) {
         target: "dmesh.event",
         event_type = "ble.scan_result",
         trace_prechecked = true,
-        address = %address,
-        mode = %mode,
-        rssi = %rssi.map_or_else(String::new, |value| value.to_string()),
+        address = address,
+        mode = mode,
+        rssi = rssi,
         message = "event"
     );
     let mut results = match ble_scan_results_store().lock() {
@@ -178,8 +178,7 @@ pub(crate) fn ble_scan_clear() -> Value {
     json!({"status": "cleared"})
 }
 
-/// Retain one NAN observation as a `log.watch` record: `kind` is the event
-/// type and the other fields describe the frame.
+/// Trace one NAN observation with its event type and frame details.
 fn trace_nan_frame(event_type: &str, frame: &RadioEvent) {
     let msg_type = frame.event.as_deref().unwrap_or("");
     let target = frame.target.as_deref().unwrap_or("");
@@ -4277,10 +4276,16 @@ mod tests {
         );
 
         // Provisional BLE rendezvous row with no matching identity.
-        record_ble_scan_result(
-            "scan_result:rssi=-70:addr=01:02:03:04:05:06:mode=unpaired",
-            &[0x20, 0x00, 1, 2, 3, 4],
-        );
+        use tracing_subscriber::layer::SubscriberExt;
+        let layer = mesh::local_trace::LogBufferLayer::new();
+        let buffer = layer.buffer();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            record_ble_scan_result(
+                "scan_result:rssi=-70:addr=01:02:03:04:05:06:mode=unpaired",
+                &[0x20, 0x00, 1, 2, 3, 4],
+            );
+        });
+        assert_eq!(buffer.get_all()[0].fields.as_ref().unwrap()["rssi"], -70);
         assert_eq!(
             ble_scan_results_store().lock().unwrap()["01:02:03:04:05:06"]["mode"],
             "unpaired"

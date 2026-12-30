@@ -41,8 +41,7 @@ with the streams multiplexed and using their own flow control.
 In 6LoWPAN - IPV6 and UDP are the trget (40+8). The local MAC is used to strip one address (or both
 if the destination is local). NHC for UDP - result is 6 bytes in ideal case. 
 
-Unframed boot text is surfaced as a log record for the service layer to encode
-as the one-way `log.record` message in the [root API](../../API.md).
+The UART adapter surfaces unframed boot text for diagnostics.
 
 ## Physical UART rate exchange
 

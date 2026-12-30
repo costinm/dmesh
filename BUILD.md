@@ -101,7 +101,7 @@ tmux send-keys -t "$session":build 'source ./env.sh && cargo build -p dmesh-cli'
 
 # Naming convention: build, DEVICE.uart, DEVICE.udp, and matrix.DESCRIPTION.
 # DEVICE.uart is interactive: it renders UART diagnostics and accepts commands
-# on stdin (status, services, log-watch 8, metrics, events, control,
+# on stdin (status, services, metrics, events, control,
 # iperf 65536, quit) without a second serial owner.
 tmux new-window -t "$session" -n e6.uart
 tmux send-keys -t "$session":e6.uart \
@@ -114,7 +114,7 @@ tmux send-keys -t "$session":e6.udp \
   'source ./env.sh && target/debug/dmesh-cli udp://10.78.0.101:3339 --service status' Enter
 tmux new-window -t "$session" -n e7.udp
 tmux send-keys -t "$session":e7.udp \
-  'source ./env.sh && target/debug/dmesh-cli udp://10.78.0.102:3339 --log-watch' Enter
+  'source ./env.sh && target/debug/dmesh-cli udp://10.78.0.102:3339 --service services' Enter
 
 tmux attach -t "$session"
 ```
@@ -126,7 +126,7 @@ without attaching:
 ```sh
 tmux list-windows -t dmesh
 tmux send-keys -t dmesh:e6.uart 'status' Enter
-tmux send-keys -t dmesh:e6.uart 'log-watch 8' Enter
+tmux send-keys -t dmesh:e6.uart 'services' Enter
 tmux capture-pane -pt dmesh:e6.uart -S -120
 ```
 

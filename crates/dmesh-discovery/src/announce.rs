@@ -182,7 +182,7 @@ pub fn verify_identity(packet: &[u8]) -> bool {
     verify_identity_fields(announce, fields)
 }
 
-/// Tagged component reserved for one-way presence records.
+/// Tagged component for one-way presence records.
 pub const ANNOUNCE_COMPONENT: u64 = 6;
 /// Compatibility service port for ESP announcements predating udp_port.
 /// Distinct from the multicast discovery socket and legacy event port.

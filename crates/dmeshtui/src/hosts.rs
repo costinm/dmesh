@@ -184,21 +184,25 @@ impl Picker {
         Some(&self.rows.get(self.state.selected()?)?.1)
     }
 
-    pub fn draw(&mut self, frame: &mut Frame) {
+    pub fn height(&self) -> u16 {
+        2 + self.rows.len().clamp(1, 9) as u16
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let block = Block::bordered()
-            .title(" Destinations · ↑↓ Enter select · /hosts refresh · / command · Esc close ")
-            .title_bottom(" Observations may be stale · /connect NAME for manual selection ");
+            .title(" Hosts · r refresh · /connect NAME for manual selection ")
+            .title_bottom(" Observations may be stale ");
         if self.rows.is_empty() {
             frame.render_widget(
                 ratatui::widgets::Paragraph::new("No readable destinations.").block(block),
-                frame.area(),
+                area,
             );
             return;
         }
         let list = List::new(self.rows.iter().map(|(label, _)| label.as_str()))
             .block(block)
             .highlight_style(Style::default().bg(Color::Yellow).fg(Color::Black));
-        frame.render_stateful_widget(list, frame.area(), &mut self.state);
+        frame.render_stateful_widget(list, area, &mut self.state);
     }
 }
 

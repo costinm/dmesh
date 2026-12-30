@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 default = ["std"]
 std = ["anyhow/std", "frpc/std", "dep:serde"]
 # Linux backend: nl80211/rtnetlink, monitor interface, open AP, capture (Linux-only code).
-linux = ["std", "dep:libc", "dep:serde_json", "frpc/alloc", "dep:tracing"]
+linux = ["std", "dep:libc", "dep:serde_json", "frpc/alloc", "dep:tracing", "dep:mesh", "dep:chrono"]
 
 [dependencies]
 anyhow = { version = "1", default-features = false }
@@ -21,3 +21,5 @@ serde_json = { version = "1", optional = true }
 frpc = { workspace = true }
 fval = { workspace = true }
 tracing = { version = "0.1", optional = true }
+mesh = { workspace = true, optional = true }
+chrono = { version = "0.4", optional = true }

@@ -32,6 +32,9 @@ use dmesh_rawnan::raw_wifi::{
     WifiCaptureCounters, WifiLinkMetrics,
 };
 
+#[path = "../../rawnan/src/linux/radio_trace.rs"]
+mod radio_trace;
+
 const DEFAULT_WIFI_IFACE: &str = "wlan1";
 // Firmware raw-NAN peers normally wake every four seconds for a short window.
 // A 700 ms probe cadence walks that phase rather than repeatedly landing on a
@@ -101,14 +104,14 @@ pub struct RawEventCounts {
 
 static HOST_CAPTURE_COUNTERS: std::sync::OnceLock<Mutex<HostCaptureCounters>> =
     std::sync::OnceLock::new();
-static DISCOVERY_EVENT_GATE: std::sync::OnceLock<Mutex<BTreeMap<String, (u128, String)>>> =
+static DISCOVERY_EVENT_GATE: std::sync::OnceLock<Mutex<BTreeMap<String, (u128, Value)>>> =
     std::sync::OnceLock::new();
 
 fn host_capture_counters() -> &'static Mutex<HostCaptureCounters> {
     HOST_CAPTURE_COUNTERS.get_or_init(|| Mutex::new(HostCaptureCounters::default()))
 }
 
-fn discovery_event_gate() -> &'static Mutex<BTreeMap<String, (u128, String)>> {
+fn discovery_event_gate() -> &'static Mutex<BTreeMap<String, (u128, Value)>> {
     DISCOVERY_EVENT_GATE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -4606,8 +4609,7 @@ fn retain_discovery_event(event: &RadioEvent) -> bool {
         "ap_link_local_v6": announce.and_then(|value| value.get("ap_link_local_v6")),
         "active_subscribe": event.value.get("active_subscribe").is_some(),
         "followup_type": event.value.get("followup").and_then(|value| value.get("msg_type")),
-    })
-    .to_string();
+    });
     let now = event.ts_millis;
     let mut gate = discovery_event_gate()
         .lock()
@@ -4644,22 +4646,7 @@ fn push_radio_event(history: &Arc<Mutex<VecDeque<RadioEvent>>>, event: RadioEven
     if event.key == "wifi.rawnan.discovery" && !retain_discovery_event(&event) {
         return;
     }
-    // Every event that reaches this point is one the history retains (packet
-    // rate observations returned above), so it is also the node's `log.watch`
-    // record: `event_type` becomes the record's `kind` and `data` carries the
-    // event's value. `trace_prechecked` marks it as retained regardless of the
-    // per-type watch selection, which still governs other producers.
-    let event_type = event.key.clone();
-    let source = &event.source;
-    let data = event.value.to_string();
-    tracing::info!(
-        target: "dmesh.event",
-        event_type = %event_type,
-        trace_prechecked = true,
-        source = %source,
-        data = %data,
-        message = "event"
-    );
+    radio_trace::retain(&event.key, &event.source, || event.value.clone());
     let mut history = history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

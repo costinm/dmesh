@@ -14,6 +14,9 @@ use super::espnow_bearer::{EspNowBearer, EspNowIngress};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
+#[path = "radio_trace.rs"]
+mod radio_trace;
+
 /// The single local active-publish descriptor.
 pub const NAN_ACTIVE_PUBLISH_INSTANCE: u8 = 1;
 const MAX_PENDING_NAN_FOLLOWUPS: usize = 32;
@@ -235,15 +238,7 @@ impl CaptureHost for Core {
             }
             _ => {}
         }
-        // The event is also the node's `log.watch` record.
-        tracing::info!(
-            target: "dmesh.event",
-            event_type = %event.key,
-            trace_prechecked = true,
-            source = %event.source,
-            data = %event.value,
-            message = "event"
-        );
+        radio_trace::retain(&event.key, &event.source, || event.value);
     }
 
     fn nan_announce(&self, peer: &str, bssid: Option<&str>, payloads: &[&[u8]]) -> NanAnnounce {

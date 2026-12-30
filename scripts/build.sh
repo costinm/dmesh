@@ -55,12 +55,40 @@ dist() {
                 install -Dm755 "$wpa_dir/sbin/$tool" "$dest/bin/$tool"
             elif [[ -x "$wpa_dir/bin/$tool" ]]; then
                 install -Dm755 "$wpa_dir/bin/$tool" "$dest/bin/$tool"
+            elif [[ -n ${DMESH_WPA_SUPPLICANT_DIR:-} ]]; then
+                echo "ERROR: missing $tool in $wpa_dir" >&2
+                return 1
             fi
         done
+    elif [[ -n ${DMESH_WPA_SUPPLICANT_DIR:-} ]]; then
+        echo "ERROR: DMESH_WPA_SUPPLICANT_DIR not found: $wpa_dir" >&2
+        return 1
     fi
 
-    install -Dm644 -t "$dest/share/mesh/schemas/lmesh/1" \
-        crates/lmesh/resources/{schema.fval,net-status.cel}
+    install -Dm644 crates/lmesh/resources/net-status.cel \
+        "$dest/share/mesh/schemas/lmesh/1/net-status.cel"
+    if [[ -f crates/lmesh/resources/schema.fval ]]; then
+        install -Dm644 crates/lmesh/resources/schema.fval \
+            "$dest/share/mesh/schemas/lmesh/1/schema.fval"
+    else
+        local fval_gen="${DMESH_API_GEN:-$(command -v fval-gen || true)}"
+        if [[ -z $fval_gen ]]; then
+            echo "ERROR: missing crates/lmesh/resources/schema.fval and fval-gen not found" >&2
+            return 1
+        fi
+        local -a proto_args=()
+        local name tmp_schema
+        for name in settings transport discovery nan telemetry runtime probe module boot ble diagnostic radio companion net; do
+            proto_args+=(--proto "proto/$name.proto")
+        done
+        for name in lmesh link object wifi; do
+            proto_args+=(--proto "proto/linux/$name.proto")
+        done
+        tmp_schema="$(mktemp)"
+        "$fval_gen" "${proto_args[@]}" --out-schema-fval "$tmp_schema" || { rm -f "$tmp_schema"; return 1; }
+        chmod 644 "$tmp_schema"
+        mv "$tmp_schema" "$dest/share/mesh/schemas/lmesh/1/schema.fval"
+    fi
     install -Dm644 crates/lmesh/mesh-init/lmesh.toml "$dest/etc/mesh-init/lmesh.toml"
     ln -sfn ../share/mesh/schemas "$dest/etc/schemas"
 }
