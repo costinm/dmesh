@@ -2,6 +2,10 @@ syntax = "proto3";
 
 package mesh.companion;
 
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message CompanionPairRequest {
   // Provisioning bearer: `uart` or `ble`.
   string kind = 1;
@@ -12,7 +16,7 @@ message CompanionPairRequest {
   // Optional UART physical baud rate.
   uint32 baud = 4;
   // Optional BLE CoC PSM; default 128.
-  uint32 psm = 5 [(fval.type) = "u16"];
+  uint32 psm = 5 [(c.type) = "u16"];
   // Optional new device name, persisted in NVS during pairing.
   string name = 6;
   // Optional base64 compressed P-256 control-plane root public key (33 bytes).
@@ -74,8 +78,7 @@ message Empty {}
 // private inventory. The hint is public metadata, not authorization; signed
 // identity and shared-secret proof remain required.
 service Companion {
-  option (fval.component) = "companion";
-  option (fval.component_id) = 209;
+  option (mesh.api.component_id) = 209;
   // Provision an unpaired companion
   // `vip6` is optional. The device is identified by its bearer (the serial port or
   // BLE address) and by its signed discovery reply, whose VIP6 the owned record is
@@ -107,10 +110,8 @@ service Companion {
   // mesh lmesh companion.unpair --kind=uart --id=/dev/ttyUSB0
   // ```
   rpc Pair(CompanionPairRequest) returns (Empty) {
-    option (fval.method) = "pair";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
   // Reset a companion to unpaired state
   // `kind` names the bearer carrying this operation; it does not identify the
@@ -129,9 +130,7 @@ service Companion {
   // policy may restrict that ability. The UART exception must never apply to a
   // request that arrives over BLE, even if its `kind` field says `uart`.
   rpc Unpair(CompanionUnpairRequest) returns (Empty) {
-    option (fval.method) = "unpair";
-    option (fval.method_id) = 2;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
 }

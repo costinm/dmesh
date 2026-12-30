@@ -2,7 +2,7 @@
 
 `lmesh-wifi` owns Linux Wi-Fi interfaces and implements platform operations.
 Its local Linux request handlers and the shared cross-platform records are
-specified in the [root API](../../API.md). The running service is named
+specified in [`proto/`](../../proto/). The running service is named
 `lmesh`.
 
 `LMESH_INTERFACES` is the comma-separated allowlist of interfaces owned by the
@@ -20,5 +20,5 @@ explicit `companion.pair`. BLE CoC uses the same public pairing
 method. Pairing is device ownership across all available transports; `kind`
 selects only the transport used for the operation. The current implementation
 checks signed discovery and an existing private per-device pairing result;
-secret provisioning and device reset remain incomplete (see root `API.md`).
+secret provisioning and device reset remain incomplete (see [`proto/companion.proto`](../../proto/companion.proto)).
 `dmesh-cli` can still own an unpaired physical UART for direct diagnostics.

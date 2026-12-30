@@ -2,6 +2,9 @@ syntax = "proto3";
 
 package mesh.link;
 
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message LinkSteerRequest {
   // Target peer identifier.
   string node = 1;
@@ -14,13 +17,10 @@ message LinkSteerRequest {
 message Empty {}
 
 service Link {
-  option (fval.component) = "link";
-  option (fval.component_id) = 221;
+  option (mesh.api.component_id) = 221;
   // Record an explicit steering hint for a peer
   rpc Steer(LinkSteerRequest) returns (Empty) {
-    option (fval.method) = "steer";
-    option (fval.method_id) = 30;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 30;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
 }

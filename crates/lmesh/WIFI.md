@@ -3,7 +3,7 @@
 `lmesh` is the Linux mesh daemon and owns the selected Wi-Fi interface, raw-NAN
 monitor, BLE adapter and local control socket. It does not serve HTTP itself.
 Its radio implementation currently lives in the internal `lmesh-wifi` library;
-the public Wi-Fi request reference is [root API](../../API.md); adapter details
+the public Wi-Fi request reference is [`proto/`](../../proto/); adapter details
 are in [the radio README](../lmesh-wifi/README.md).
 
 ## Endpoints
@@ -95,7 +95,7 @@ required for BLE and USB serial companions.
   discovery. DNS defaults to `1.1.1.1` and `8.8.8.8` (overridable via
   `LMESH_DNS_SERVERS` or `dns = [...]`; `dns = []` disables) and is written to
   `LMESH_RESOLV_CONF` (default `/run/mesh/lmesh/resolv.conf`).
-- **`net.*` control RPCs (`API.md` component `225`)**: `net.status`,
+- **`net.*` control RPCs (`proto/net.proto`, component `225`)**: `net.status`,
   `net.bssid_check` (`fresh`, `apply`, `force`, `min_delta_dbm`),
   `net.bssid_switch` (`bssid`, `ssid`, `pin`, `clear_pin`), `net.reconcile`
   (`allow_fallback`, `prefer_ssid`, `clear_override`), `net.power_save`

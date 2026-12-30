@@ -2,6 +2,9 @@ syntax = "proto3";
 
 package mesh.uart;
 
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message UartStatusRequest {
   // Serial device path (optional when a managed/default port is active).
   string port = 1;
@@ -52,62 +55,42 @@ message UartLogsRequest {
 message Empty {}
 
 service Uart {
-  option (fval.component) = "uart";
-  option (fval.component_id) = 211;
+  option (mesh.api.component_id) = 211;
   // Enumerate available USB/serial ports without opening or claiming them
   rpc List(Empty) returns (Empty) {
-    option (fval.method) = "list";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 1;
   }
   // Inspect UART port session state and modem control lines
   rpc Status(UartStatusRequest) returns (Empty) {
-    option (fval.method) = "status";
-    option (fval.method_id) = 2;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 2;
   }
   // Claim and configure an exclusive UART session
   rpc Open(UartOpenRequest) returns (Empty) {
-    option (fval.method) = "open";
-    option (fval.method_id) = 3;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
   // Release a managed exclusive UART session
   rpc Close(UartCloseRequest) returns (Empty) {
-    option (fval.method) = "close";
-    option (fval.method_id) = 4;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
   // Send `PORT_WAKE` (`0xf8`) and wait for firmware awake acknowledgement
   rpc Wake(UartWakeRequest) returns (Empty) {
-    option (fval.method) = "wake";
-    option (fval.method_id) = 5;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 5;
   }
   // Probe active UART rate and switch volatile physical baud (`0xf9`)
   rpc Baud(UartBaudRequest) returns (Empty) {
-    option (fval.method) = "baud";
-    option (fval.method_id) = 6;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 6;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
   // Pulse the physical reset line (RTS) on a serial device
   rpc Reset(UartResetRequest) returns (Empty) {
-    option (fval.method) = "reset";
-    option (fval.method_id) = 7;
-    option (fval.tier) = "core";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 7;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
   // Return captured sideband UART diagnostic text
   rpc Logs(UartLogsRequest) returns (Empty) {
-    option (fval.method) = "logs";
-    option (fval.method_id) = 8;
-    option (fval.tier) = "debug";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 8;
+    option (google.api.method_visibility).restriction = "DEBUG,ADVANCED";
   }
 }

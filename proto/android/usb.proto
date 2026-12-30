@@ -2,11 +2,15 @@ syntax = "proto3";
 
 package mesh.usb;
 
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message UsbOpenRequest {
   // USB vendor ID.
-  uint32 vendor_id = 1 [(fval.type) = "u16"];
+  uint32 vendor_id = 1 [(c.type) = "u16"];
   // USB product ID.
-  uint32 product_id = 2 [(fval.type) = "u16"];
+  uint32 product_id = 2 [(c.type) = "u16"];
   // Select an available matching device.
   bool auto = 3;
 }
@@ -14,44 +18,33 @@ message UsbOpenRequest {
 message Empty {}
 
 service Usb {
-  option (fval.component) = "usb";
-  option (fval.component_id) = 204;
+  option (mesh.api.component_id) = 204;
   // Report local USB adapter state
   rpc Status(Empty) returns (Empty) {
-    option (fval.method) = "status";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL";
   }
   // List USB devices visible to the host
   rpc Devices(Empty) returns (Empty) {
-    option (fval.method) = "devices";
-    option (fval.method_id) = 2;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "INTERNAL";
   }
   // Open and attach a USB serial device
   rpc Open(UsbOpenRequest) returns (Empty) {
-    option (fval.method) = "open";
-    option (fval.method_id) = 3;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "INTERNAL";
   }
   // Close the active USB bearer
   rpc Close(Empty) returns (Empty) {
-    option (fval.method) = "close";
-    option (fval.method_id) = 4;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "INTERNAL";
   }
   // Read the attached device's signed identity
   // Sends a discovery request over the open USB bearer. The response
   // must carry a valid device signature. This is a read-only identity check and
   // does not pair or claim the device.
   rpc Discover(Empty) returns (Empty) {
-    option (fval.method) = "discover";
-    option (fval.method_id) = 5;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 5;
+    option (google.api.method_visibility).restriction = "INTERNAL";
   }
 }

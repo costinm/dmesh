@@ -1,6 +1,6 @@
 # Device Mesh
 
-The [DMesh API](API.md) is the single schema and request reference for device,
+The [DMesh Proto3 contracts](proto/) are the single schema and request reference for device,
 Linux, Android, and optional module services.
 
 ## Build

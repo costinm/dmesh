@@ -1,7 +1,7 @@
 # Linux BLE
 
 `lmesh-ble-hci` is the Linux BLE adapter. It defines no API: method and field
-numbers are in the [root API](../../API.md). Its whole public surface is two types:
+numbers are in [`proto/ble.proto`](../../proto/ble.proto) and [`proto/companion.proto`](../../proto/companion.proto). Its whole public surface is two types:
 
 - `CocBearer`: a QUIC-lite packet bearer over one L2CAP CoC. `connect` requests
   an encrypted link and checks the negotiated security level; BlueZ's agent

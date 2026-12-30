@@ -2,10 +2,14 @@ syntax = "proto3";
 
 package mesh.telemetry;
 
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message WifiLink {
-  option (fval.repr) = "row";
   // Record schema version.
-  uint32 schema_version = 1 [(fval.type) = "u8"];
+  uint32 schema_version = 1 [(c.type) = "u8"];
   // Interface index.
   uint32 interface_index = 2;
   // Peer MAC address.
@@ -29,13 +33,13 @@ message WifiLink {
   // Transmit airtime.
   uint64 tx_airtime_us = 12;
   // Last signal strength.
-  int32 signal_dbm = 13 [(fval.type) = "i8"];
+  int32 signal_dbm = 13 [(c.type) = "i8"];
   // Average signal strength.
-  int32 signal_avg_dbm = 14 [(fval.type) = "i8"];
+  int32 signal_avg_dbm = 14 [(c.type) = "i8"];
   // Last ACK signal strength.
-  int32 ack_signal_dbm = 15 [(fval.type) = "i8"];
+  int32 ack_signal_dbm = 15 [(c.type) = "i8"];
   // Average ACK signal strength.
-  int32 ack_signal_avg_dbm = 16 [(fval.type) = "i8"];
+  int32 ack_signal_avg_dbm = 16 [(c.type) = "i8"];
   // Receive bitrate.
   uint64 rx_bitrate_kbit_s = 17;
   // Transmit bitrate.
@@ -59,7 +63,6 @@ message WifiLink {
 }
 
 message QuicAssociation {
-  option (fval.repr) = "row";
   // Association id, local to this node.
   uint64 association = 1;
   // Bearer name the association uses (`udp`, `now`, `nan`, `uart`, `ble`, `usb`).
@@ -91,11 +94,10 @@ message QuicAssociation {
 }
 
 message BearerCounters {
-  option (fval.repr) = "row";
   // `udp`, `now`, `nan`, `uart`, `ble`, `usb`.
   string name = 1;
   // Down=0, up=1.
-  uint32 state = 2 [(fval.type) = "u8"];
+  uint32 state = 2 [(c.type) = "u8"];
   // Packets handed to the bearer.
   uint64 tx_submitted = 3;
   // Packets the radio or driver accepted.
@@ -264,7 +266,7 @@ message TelemetryUdp6Response {
 
 message TelemetryWifiLinkResponse {
   // Record schema version.
-  uint32 schema_version = 1 [(fval.type) = "u8"];
+  uint32 schema_version = 1 [(c.type) = "u8"];
   // Interface index.
   uint32 interface_index = 2;
   // Peer MAC address.
@@ -288,13 +290,13 @@ message TelemetryWifiLinkResponse {
   // Transmit airtime.
   uint64 tx_airtime_us = 12;
   // Last signal strength.
-  int32 signal_dbm = 13 [(fval.type) = "i8"];
+  int32 signal_dbm = 13 [(c.type) = "i8"];
   // Average signal strength.
-  int32 signal_avg_dbm = 14 [(fval.type) = "i8"];
+  int32 signal_avg_dbm = 14 [(c.type) = "i8"];
   // Last ACK signal strength.
-  int32 ack_signal_dbm = 15 [(fval.type) = "i8"];
+  int32 ack_signal_dbm = 15 [(c.type) = "i8"];
   // Average ACK signal strength.
-  int32 ack_signal_avg_dbm = 16 [(fval.type) = "i8"];
+  int32 ack_signal_avg_dbm = 16 [(c.type) = "i8"];
   // Receive bitrate.
   uint64 rx_bitrate_kbit_s = 17;
   // Transmit bitrate.
@@ -321,7 +323,7 @@ message TelemetryWifiLinkResponse {
 
 message TelemetryBatteryResponse {
   // Charge level from 0 to 100.
-  uint32 battery_percent = 1 [(fval.type) = "u8"];
+  uint32 battery_percent = 1 [(c.type) = "u8"];
   // Power source is charging the battery.
   bool charging = 2;
   // Platform power-saving mode is active.
@@ -338,31 +340,31 @@ message TelemetryBatteryResponse {
 
 message TelemetryQuicResponse {
   // Associations currently included in this snapshot.
-  uint64 live_associations = 1 [(fval.required) = true];
+  uint64 live_associations = 1 [(google.api.field_behavior) = REQUIRED];
   // Valid QUIC packets received.
-  uint64 received_packets = 2 [(fval.required) = true];
+  uint64 received_packets = 2 [(google.api.field_behavior) = REQUIRED];
   // QUIC packets emitted.
-  uint64 sent_packets = 3 [(fval.required) = true];
+  uint64 sent_packets = 3 [(google.api.field_behavior) = REQUIRED];
   // Received packets containing stream data.
-  uint64 received_stream_packets = 4 [(fval.required) = true];
+  uint64 received_stream_packets = 4 [(google.api.field_behavior) = REQUIRED];
   // Received packets containing only control frames.
-  uint64 received_control_packets = 5 [(fval.required) = true];
+  uint64 received_control_packets = 5 [(google.api.field_behavior) = REQUIRED];
   // Emitted stream packets, including retransmissions.
-  uint64 sent_stream_packets = 6 [(fval.required) = true];
+  uint64 sent_stream_packets = 6 [(google.api.field_behavior) = REQUIRED];
   // Emitted ACK and control packets.
-  uint64 sent_control_packets = 7 [(fval.required) = true];
+  uint64 sent_control_packets = 7 [(google.api.field_behavior) = REQUIRED];
   // Duplicate received packets.
-  uint64 duplicate_packets = 8 [(fval.required) = true];
+  uint64 duplicate_packets = 8 [(google.api.field_behavior) = REQUIRED];
   // Out-of-order received packets.
-  uint64 out_of_order_packets = 9 [(fval.required) = true];
+  uint64 out_of_order_packets = 9 [(google.api.field_behavior) = REQUIRED];
   // Missing packet numbers inferred from receive progress.
-  uint64 inferred_missing_packets = 10 [(fval.required) = true];
+  uint64 inferred_missing_packets = 10 [(google.api.field_behavior) = REQUIRED];
   // Packets sent again after initial transmission.
-  uint64 retransmitted_packets = 11 [(fval.required) = true];
+  uint64 retransmitted_packets = 11 [(google.api.field_behavior) = REQUIRED];
   // Loss-detection events.
-  uint64 loss_events = 12 [(fval.required) = true];
+  uint64 loss_events = 12 [(google.api.field_behavior) = REQUIRED];
   // Bearer submission failures reported to QUIC.
-  uint64 submission_failures = 13 [(fval.required) = true];
+  uint64 submission_failures = 13 [(google.api.field_behavior) = REQUIRED];
 }
 
 message TelemetryQuicAssociationsResponse {
@@ -456,73 +458,62 @@ message TelemetryRuntimeResponse {
 
 message TelemetryDeviceResponse {
   // Running application version.
-  string version = 1 [(fval.required) = true];
+  string version = 1 [(google.api.field_behavior) = REQUIRED];
   // CPU family or host architecture.
-  string cpu_type = 2 [(fval.required) = true];
+  string cpu_type = 2 [(google.api.field_behavior) = REQUIRED];
   // Physical RAM capacity when known.
   uint64 total_ram_bytes = 3;
   // Physical flash capacity when applicable.
   uint64 flash_bytes = 4;
   // main, recovery, linux, or android.
-  string role = 5 [(fval.required) = true];
+  string role = 5 [(google.api.field_behavior) = REQUIRED];
 }
 
 message Empty {}
 
 service Telemetry {
-  option (fval.component) = "telemetry";
-  option (fval.component_id) = 7;
+  option (mesh.api.component_id) = 7;
   // Return local NAN attach, cluster, synchronization, and publish state
   // Every field is optional: an absent field means the platform cannot observe it, never
   // `false` or zero. The same record on Android, Linux and the firmware.
   rpc NanStatus(Empty) returns (TelemetryNanStatusResponse) {
-    option (fval.method) = "nan_status";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return local ESP-NOW submission, receive, admission, dispatch, drop, and error counters
   // Counters are `u64`, monotonic since boot, and an unavailable value is omitted, never sent as zero.
   // Linux reports `rx_dispatched`, `rx_accepted`, and `rx_rejected` derived from retained monitor history.
   rpc Now(Empty) returns (TelemetryNowResponse) {
-    option (fval.method) = "now";
-    option (fval.method_id) = 2;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return local NAN beacon, SDF, Service Info, Follow-up, dispatch, drop, and error counters
   // Counters are `u64`, monotonic since boot, and an unavailable value is omitted, never sent as zero.
   // Fields with a `_us` suffix are gauges (a duration or time), not counters.
   // Linux reports `beacons`, the raw-NAN monitor's beacon count, and no other field.
   rpc Nan(Empty) returns (TelemetryNanResponse) {
-    option (fval.method) = "nan";
-    option (fval.method_id) = 3;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return local raw IPv6 validation, UDP delivery, NDP, transmit, and failure counters
   // Counters are `u64`, monotonic since boot, and an unavailable value is omitted, never sent as zero.
   // Linux reports `rx_invalid` only: discovery datagrams that failed validation.
   rpc Udp6(Empty) returns (TelemetryUdp6Response) {
-    option (fval.method) = "udp6";
-    option (fval.method_id) = 4;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return common optional per-peer Wi-Fi link observations
   // Optional fields distinguish unavailable driver telemetry from a measured zero.
   // A device describes its one peer in the top-level fields; a host with several peers
   // sends a `links` array of such rows and no top-level peer fields.
   rpc WifiLink(Empty) returns (TelemetryWifiLinkResponse) {
-    option (fval.method) = "wifi_link";
-    option (fval.method_id) = 5;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 5;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return the latest portable battery and power snapshot
   // `BatteryState` is the shared optional state for Android, ESP32, and Linux.
@@ -532,11 +523,9 @@ service Telemetry {
   // adapter; `idle_ms` and `charging_ms` describe the current interval, while
   // `total_idle_ms` accumulates since that adapter started.
   rpc Battery(Empty) returns (TelemetryBatteryResponse) {
-    option (fval.method) = "battery";
-    option (fval.method_id) = 6;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 6;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return aggregate QUIC counters for live associations
   // These are QUIC-core counters summed over associations with an active QUIC
@@ -546,60 +535,48 @@ service Telemetry {
   // data. Bearer submission and receive/drop metrics remain in the bearer-specific
   // telemetry methods.
   rpc Quic(Empty) returns (TelemetryQuicResponse) {
-    option (fval.method) = "quic";
-    option (fval.method_id) = 7;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 7;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return QUIC transport state for each live association
   // One row per live association; the same counters as `quic`, per association,
   // plus send-credit state. Round-trip time and congestion window are not listed
   // because the transport does not expose them yet.
   rpc QuicAssociations(Empty) returns (TelemetryQuicAssociationsResponse) {
-    option (fval.method) = "quic_associations";
-    option (fval.method_id) = 8;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 8;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Return common counters for each bearer
   // One row per bearer the node runs. These are the bearer's own submission and
   // receive facts; QUIC's view of the same traffic is in `quic`. Bearer-specific
   // detail stays in that bearer's method (`ble.status`, `now`, `nan`, `udp6`).
   rpc Bearers(Empty) returns (TelemetryBearersResponse) {
-    option (fval.method) = "bearers";
-    option (fval.method_id) = 9;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\"]}";
+    option (mesh.api.id) = 9;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return packet pool, worker stack, and memory metrics
   // Fields are omitted where the platform has no such value (a host process has
   // no worker stacks; a device has no process RSS). Replaces `memory.snapshot` (103/1).
   rpc Memory(Empty) returns (TelemetryMemoryResponse) {
-    option (fval.method) = "memory";
-    option (fval.method_id) = 10;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\",\"host\"]}";
+    option (mesh.api.id) = 10;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return CPU frequency, power-management, and sleep counters
   // Replaces `power.snapshot` (102/1). Battery state stays in `battery`.
   rpc Power(Empty) returns (TelemetryPowerResponse) {
-    option (fval.method) = "power";
-    option (fval.method_id) = 11;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\"]}";
+    option (mesh.api.id) = 11;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return radio lifecycle generations and sleep state
   // Replaces `runtime.snapshot` (101/1).
   rpc Runtime(Empty) returns (TelemetryRuntimeResponse) {
-    option (fval.method) = "runtime";
-    option (fval.method_id) = 12;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{},\"check-all-platforms\":[\"esp32\"]}";
+    option (mesh.api.id) = 12;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Return software version and hardware capacity
   // Static platform information, independent of radio state. Main and Recovery
@@ -608,10 +585,8 @@ service Telemetry {
   // `flash_bytes` is physical flash capacity on ESP and is omitted on hosts where
   // there is no equivalent single flash device.
   rpc Device(Empty) returns (TelemetryDeviceResponse) {
-    option (fval.method) = "device";
-    option (fval.method_id) = 13;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 13;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
 }

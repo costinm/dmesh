@@ -2,6 +2,10 @@ syntax = "proto3";
 
 package mesh.ble;
 
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message BleScanRequest {
   // Scan duration in milliseconds.
   uint32 duration_ms = 2;
@@ -19,7 +23,7 @@ message BleStatusResponse {
   // Current BLE adapter lifecycle generation.
   uint32 generation = 5;
   // Active GAP connection handle.
-  uint32 handle = 6 [(fval.type) = "u16"];
+  uint32 handle = 6 [(c.type) = "u16"];
   // Total CoC SDUs received.
   uint32 coc_rx = 7;
   // Total CoC SDUs rejected.
@@ -31,9 +35,9 @@ message BleStatusResponse {
   // Scan reports matching the DMesh service filter.
   uint32 scan_matches = 11;
   // Address of the last matched scan result.
-  string last_scan_addr = 12 [(fval.type) = "mac"];
+  string last_scan_addr = 12 [(mesh.api.format) = "mac"];
   // Address type of the last matched scan result.
-  uint32 last_scan_addr_type = 13 [(fval.type) = "u8"];
+  uint32 last_scan_addr_type = 13 [(c.type) = "u8"];
   // Signal strength in dBm of the last matched scan result.
   int32 last_scan_rssi = 14;
   // Whether the peer is bonded.
@@ -41,9 +45,9 @@ message BleStatusResponse {
   // Whether a CoC transmit is currently pending.
   bool coc_tx_pending = 16;
   // Local BLE device address.
-  string local_addr = 17 [(fval.type) = "hex", (fval.field_options) = "{\"format\":\"hex\"}"];
+  string local_addr = 17 [(mesh.api.format) = "hex"];
   // Local BLE address type.
-  uint32 local_addr_type = 18 [(fval.type) = "u8"];
+  uint32 local_addr_type = 18 [(c.type) = "u8"];
   // Packets enqueued on BLE ingress.
   uint32 ingress_enqueued = 19;
   // Packets accepted from BLE ingress.
@@ -64,77 +68,62 @@ message BleStatusResponse {
 
 message BleConnectRequest {
   // Peer BLE address bytes encoded as hex.
-  bytes addr = 2 [(fval.field_options) = "{\"format\":\"hex\"}"];
+  bytes addr = 2 [(mesh.api.format) = "hex"];
   // Peer BLE address type.
-  uint32 addr_type = 3 [(fval.type) = "u8"];
+  uint32 addr_type = 3 [(c.type) = "u8"];
   // L2CAP CoC Protocol/Service Multiplexer (PSM).
-  uint32 psm = 4 [(fval.type) = "u16"];
+  uint32 psm = 4 [(c.type) = "u16"];
 }
 
 message BleCocSendRequest {
   // Complete CoC SDU payload encoded as hex; no bearer-local length prefix.
-  bytes data = 2 [(fval.field_options) = "{\"format\":\"hex\"}"];
+  bytes data = 2 [(mesh.api.format) = "hex"];
 }
 
 message Empty {}
 
 service Ble {
-  option (fval.component) = "ble";
-  option (fval.component_id) = 104;
+  option (mesh.api.component_id) = 104;
   // Start the BLE companion radio
   rpc Start(Empty) returns (Empty) {
-    option (fval.method) = "start";
-    option (fval.method_id) = 80;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 80;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Stop the BLE companion radio
   rpc Stop(Empty) returns (Empty) {
-    option (fval.method) = "stop";
-    option (fval.method_id) = 81;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 81;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Start a time-limited BLE scan
   rpc Scan(BleScanRequest) returns (Empty) {
-    option (fval.method) = "scan";
-    option (fval.method_id) = 82;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 82;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Read BLE adapter and link state
   rpc Status(Empty) returns (BleStatusResponse) {
-    option (fval.method) = "status";
-    option (fval.method_id) = 83;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 83;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Stop an active BLE scan
   rpc ScanStop(Empty) returns (Empty) {
-    option (fval.method) = "scan_stop";
-    option (fval.method_id) = 84;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 84;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Connect to a selected BLE peer
   rpc Connect(BleConnectRequest) returns (Empty) {
-    option (fval.method) = "connect";
-    option (fval.method_id) = 85;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 85;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Send one payload as one BLE L2CAP CoC SDU
   rpc CocSend(BleCocSendRequest) returns (Empty) {
-    option (fval.method) = "coc.send";
-    option (fval.method_id) = 86;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 86;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
 }

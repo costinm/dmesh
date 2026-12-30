@@ -2,9 +2,12 @@ syntax = "proto3";
 
 package mesh.nan;
 
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message NanWakeupRequest {
   // Target radio MAC address.
-  string to = 1 [(fval.type) = "mac"];
+  string to = 1 [(mesh.api.format) = "mac"];
 }
 
 message NanPairWakeupRequest {
@@ -15,15 +18,12 @@ message NanPairWakeupRequest {
 message Empty {}
 
 service Nan {
-  option (fval.component) = "nan";
-  option (fval.component_id) = 6;
+  option (mesh.api.component_id) = 6;
   // Direct a NAN wake request to one observed device
   rpc Wakeup(NanWakeupRequest) returns (Empty) {
-    option (fval.method) = "wakeup";
-    option (fval.method_id) = 11;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 11;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
   }
   // Invite only an unpaired device into a time-limited pairing window
   // An observer sends this targeted NAN request before pairing over any bearer.
@@ -31,10 +31,8 @@ service Nan {
   // it. The observer response means the wake was queued, not that the device
   // entered pairing mode or that pairing completed.
   rpc PairWakeup(NanPairWakeupRequest) returns (Empty) {
-    option (fval.method) = "pair_wakeup";
-    option (fval.method_id) = 12;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 12;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
 }

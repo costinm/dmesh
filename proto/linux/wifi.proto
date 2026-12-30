@@ -2,6 +2,10 @@ syntax = "proto3";
 
 package mesh.wifi;
 
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message WifiInterfaceUpRequest {
   // Wireless interface name.
   string iface = 1;
@@ -11,7 +15,7 @@ message WifiInterfaceChannelRequest {
   // Wireless interface name.
   string iface = 1;
   // Target Wi-Fi channel number.
-  uint32 channel = 2 [(fval.type) = "u8"];
+  uint32 channel = 2 [(c.type) = "u8"];
 }
 
 message WifiApStartOpenRequest {
@@ -20,11 +24,11 @@ message WifiApStartOpenRequest {
   // AP network name (SSID).
   string ssid = 2;
   // Operating Wi-Fi channel number.
-  uint32 channel = 3 [(fval.type) = "u8"];
+  uint32 channel = 3 [(c.type) = "u8"];
   // Enable 40 MHz HT40 channel width.
   bool ht40 = 4;
   // AP beacon interval in TU (clamped to 10-1000).
-  uint32 beacon_interval_tu = 5 [(fval.type) = "u16"];
+  uint32 beacon_interval_tu = 5 [(c.type) = "u16"];
 }
 
 message WifiApStopRequest {
@@ -45,61 +49,46 @@ message WifiStaConfigureIpv4Request {
   // Static IPv4 address.
   string address = 2;
   // IPv4 prefix length (CIDR mask bits).
-  uint32 prefix = 3 [(fval.type) = "u8"];
+  uint32 prefix = 3 [(c.type) = "u8"];
 }
 
 message Empty {}
 
 service Wifi {
-  option (fval.component) = "wifi";
-  option (fval.component_id) = 5;
+  option (mesh.api.component_id) = 5;
   // List local Wi-Fi interfaces
   rpc InterfaceList(Empty) returns (Empty) {
-    option (fval.method) = "interface.list";
-    option (fval.method_id) = 30;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 30;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Bring a local Wi-Fi interface up
   rpc InterfaceUp(WifiInterfaceUpRequest) returns (Empty) {
-    option (fval.method) = "interface.up";
-    option (fval.method_id) = 31;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 31;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Set the operating channel on a Wi-Fi interface
   rpc InterfaceChannel(WifiInterfaceChannelRequest) returns (Empty) {
-    option (fval.method) = "interface.channel";
-    option (fval.method_id) = 32;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 32;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Start an open AP on the shared DMesh channel
   rpc ApStartOpen(WifiApStartOpenRequest) returns (Empty) {
-    option (fval.method) = "ap.start_open";
-    option (fval.method_id) = 37;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 37;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Stop AP operation on a Wi-Fi interface
   rpc ApStop(WifiApStopRequest) returns (Empty) {
-    option (fval.method) = "ap.stop";
-    option (fval.method_id) = 38;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 38;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Join an open AP on the shared DMesh channel
   rpc StaJoinOpen(WifiStaJoinOpenRequest) returns (Empty) {
-    option (fval.method) = "sta.join_open";
-    option (fval.method_id) = 40;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 40;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Configure a static IPv4 address on a station interface
   rpc StaConfigureIpv4(WifiStaConfigureIpv4Request) returns (Empty) {
-    option (fval.method) = "sta.configure_ipv4";
-    option (fval.method_id) = 41;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 41;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
 }

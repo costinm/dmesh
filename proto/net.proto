@@ -2,8 +2,11 @@ syntax = "proto3";
 
 package mesh.net;
 
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message BssidCandidate {
-  option (fval.repr) = "row";
   // Candidate AP BSSID (`aa:bb:cc:dd:ee:ff`).
   string bssid = 1;
   // Candidate SSID.
@@ -11,9 +14,9 @@ message BssidCandidate {
   // Candidate frequency in MHz.
   uint32 freq_mhz = 3;
   // Candidate Wi-Fi channel.
-  uint32 channel = 4 [(fval.type) = "u8"];
+  uint32 channel = 4 [(c.type) = "u8"];
   // Candidate signal level in dBm.
-  int32 rssi_dbm = 5 [(fval.type) = "i8"];
+  int32 rssi_dbm = 5 [(c.type) = "i8"];
   // Age of scan result in milliseconds.
   uint32 seen_ms_ago = 6;
   // True if this is the currently associated BSSID.
@@ -37,7 +40,7 @@ message NetStatusResponse {
   // Current operating frequency in MHz.
   uint32 freq_mhz = 5;
   // Current operating Wi-Fi channel.
-  uint32 channel = 6 [(fval.type) = "u8"];
+  uint32 channel = 6 [(c.type) = "u8"];
   // Current STA signal strength in dBm from `SIGNAL_POLL`.
   int32 rssi_dbm = 7;
   // Current 802.11 power-save state (`false` means off).
@@ -51,7 +54,7 @@ message NetStatusResponse {
   // System hostname used for auto-matched static IPv4.
   string hostname = 12;
   // Numeric suffix parsed from `host<N>`, when present.
-  uint32 host_index = 13 [(fval.type) = "u16"];
+  uint32 host_index = 13 [(c.type) = "u16"];
   // True when STA fallback to DMesh quasi-open AP and ESP-NOW is active.
   bool fallback_active = 14;
   // True when periodic BSSID signal monitoring and roaming is enabled.
@@ -68,13 +71,13 @@ message NetBssidCheckRequest {
   // Target SSID to filter scan candidates; defaults to the active STA SSID.
   string ssid = 2;
   // Trigger a fresh scan before evaluating BSSIDs (default true).
-  bool fresh = 3 [(fval.default) = "true"];
+  bool fresh = 3;
   // Switch immediately if recommended. This can interrupt the remote connection.
-  bool apply = 4 [(fval.default) = "false"];
+  bool apply = 4;
   // Bypass signal hysteresis and cooldown gates when evaluating a stronger BSSID.
-  bool force = 5 [(fval.default) = "false"];
+  bool force = 5;
   // Optional override for minimum dBm gain before recommending a roam.
-  uint32 min_delta_dbm = 6 [(fval.type) = "u8"];
+  uint32 min_delta_dbm = 6 [(c.type) = "u8"];
 }
 
 message NetBssidCheckResponse {
@@ -110,9 +113,9 @@ message NetBssidSwitchRequest {
   // Optional SSID if switching profiles or reconnecting.
   string ssid = 3;
   // Pin this BSSID in wpa_supplicant and pause automatic BSSID roaming.
-  bool pin = 4 [(fval.default) = "false"];
+  bool pin = 4;
   // Clear any prior BSSID pin and re-enable automatic roaming.
-  bool clear_pin = 5 [(fval.default) = "false"];
+  bool clear_pin = 5;
 }
 
 message NetBssidSwitchResponse {
@@ -125,7 +128,7 @@ message NetBssidSwitchResponse {
   // Active frequency in MHz after the switch.
   uint32 freq_mhz = 4;
   // Active channel after the switch.
-  uint32 channel = 5 [(fval.type) = "u8"];
+  uint32 channel = 5 [(c.type) = "u8"];
   // Signal strength in dBm after the switch.
   int32 rssi_dbm = 6;
   // Power-save state re-verified after the switch.
@@ -136,11 +139,11 @@ message NetReconcileRequest {
   // Optional owned interface name.
   string iface = 1;
   // Fall back to DMesh quasi-open AP + ESP-NOW when no configured SSID is visible (default true).
-  bool allow_fallback = 2 [(fval.default) = "true"];
+  bool allow_fallback = 2;
   // Optional configured SSID to prefer on this reconciliation pass.
   string prefer_ssid = 3;
   // Clear any prior `transport.set` manual override so automatic reconciliation resumes.
-  bool clear_override = 4 [(fval.default) = "false"];
+  bool clear_override = 4;
 }
 
 message NetReconcileResponse {
@@ -151,7 +154,7 @@ message NetReconcileResponse {
   // Associated BSSID when in STA mode.
   string bssid = 3;
   // Operating Wi-Fi channel.
-  uint32 channel = 4 [(fval.type) = "u8"];
+  uint32 channel = 4 [(c.type) = "u8"];
   // Active stable IPv6 link-local address.
   string link_local_v6 = 5;
   // Active static IPv4 CIDR, if configured.
@@ -164,7 +167,7 @@ message NetPowerSaveRequest {
   // Optional owned interface name.
   string iface = 1;
   // Desired power-save state (`false` disables power saving).
-  bool enabled = 2 [(fval.default) = "false"];
+  bool enabled = 2;
 }
 
 message NetPowerSaveResponse {
@@ -209,48 +212,31 @@ message NetConfigureIpResponse {
 // Host network management, BSSID signal checks, roaming, IPv6 link-local stability,
 // static IPv4/IPv6 addressing, and Wi-Fi power-save control on `lmesh`.
 service Net {
-  option (fval.component) = "net";
-  option (fval.component_id) = 225;
+  option (mesh.api.component_id) = 225;
   // Read the selected host's Wi-Fi link, signal, addresses and roaming state without scanning or changing the connection.
   rpc Status(NetStatusRequest) returns (NetStatusResponse) {
-    option (fval.method) = "status";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 1;
   }
   // Compare access points for an SSID. Scans by default; only switches if apply is true.
   rpc BssidCheck(NetBssidCheckRequest) returns (NetBssidCheckResponse) {
-    option (fval.method) = "bssid_check";
-    option (fval.method_id) = 2;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 2;
   }
   // Switch to a BSSID or clear the current pin. Switching can interrupt remote access.
   rpc BssidSwitch(NetBssidSwitchRequest) returns (NetBssidSwitchResponse) {
-    option (fval.method) = "bssid_switch";
-    option (fval.method_id) = 3;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 3;
   }
   // Reapply network policy, including AP fallback and addressing. This can interrupt remote access.
   rpc Reconcile(NetReconcileRequest) returns (NetReconcileResponse) {
-    option (fval.method) = "reconcile";
-    option (fval.method_id) = 4;
-    option (fval.tier) = "core";
-    option (fval.ui) = "default";
+    option (mesh.api.id) = 4;
   }
   // Set or clear 802.11 power-save mode on the owned interface
   rpc PowerSave(NetPowerSaveRequest) returns (NetPowerSaveResponse) {
-    option (fval.method) = "power_save";
-    option (fval.method_id) = 5;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 5;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
   // Configure stable IPv6 link-local, static IPv4/IPv6, gateway, or optional DHCP
   rpc ConfigureIp(NetConfigureIpRequest) returns (NetConfigureIpResponse) {
-    option (fval.method) = "configure_ip";
-    option (fval.method_id) = 6;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "advanced";
+    option (mesh.api.id) = 6;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
 }

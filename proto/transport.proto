@@ -2,17 +2,22 @@ syntax = "proto3";
 
 package mesh.transport;
 
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 message TransportSetRequest {
   // Selected physical transport: Off=0, STA=1, UART=5, NAN=6.
-  uint32 mode = 1 [(fval.type) = "u8"];
+  uint32 mode = 1 [(c.type) = "u8"];
   // STA target.
   string ssid = 2;
   // Optional directed STA BSSID.
-  string bssid = 3;
+  string bssid = 3 [(mesh.api.format) = "mac"];
   // Selected channel.
-  uint32 channel = 4 [(fval.type) = "u8"];
+  uint32 channel = 4 [(c.type) = "u8"];
   // Raw injection diagnostic rate.
-  uint32 raw_tx_rate = 5 [(fval.type) = "u8"];
+  uint32 raw_tx_rate = 5 [(c.type) = "u8"];
   // Legacy setting; UDP6 always sends through the ESP-IDF/lwIP socket path.
   bool sta_driver_tx = 6;
   // Disable BSSID filtering in raw RX.
@@ -26,33 +31,33 @@ message TransportSetRequest {
   // Legacy diagnostic capture setting.
   bool espnow_capture = 13;
   // NAN discovery-window interval.
-  uint32 nan_dw_interval = 14 [(fval.type) = "u8"];
+  uint32 nan_dw_interval = 14 [(c.type) = "u8"];
   // ESP-NOW policy.
-  uint32 now = 15 [(fval.type) = "u8"];
+  uint32 now = 15 [(c.type) = "u8"];
   // AP policy.
-  uint32 ap = 16 [(fval.type) = "u8"];
+  uint32 ap = 16 [(c.type) = "u8"];
   // Volatile WPA2 override.
-  string passphrase = 17;
+  string passphrase = 17 [(google.api.field_behavior) = INPUT_ONLY, (mesh.api.format) = "secret"];
   // Physical UART selector: 0/default or 1=115200, 2=9600, 3=19200, 4=38400, 5=57600, 6=230400, 7=460800, 8=off, 9=921600. ESP applies the volatile rate after the response finishes; native USB-JTAG ignores it. The UART bearer starts at 115200 and uses this field to upgrade to 921600 after its handshake; `uart.baud` is only a legacy boot override.
-  uint32 uart = 18 [(fval.type) = "u8"];
+  uint32 uart = 18 [(c.type) = "u8"];
   // NAN Data Path policy.
-  uint32 ndp = 19 [(fval.type) = "u8"];
+  uint32 ndp = 19 [(c.type) = "u8"];
   // Open-mode policy.
   bool open = 24;
   // MAC address allowed to apply NAN wake.
-  string wake_target = 25;
+  string wake_target = 25 [(mesh.api.format) = "mac"];
   // BLE policy.
-  uint32 ble = 26 [(fval.type) = "u8"];
+  uint32 ble = 26 [(c.type) = "u8"];
   // Linux-owned interface; omitted on devices.
   string iface = 27;
   // UART ownership: 0 off, 1 line, 2 packet. Overrides the legacy selector's enable state.
-  uint32 uart_mode = 28 [(fval.type) = "u8"];
+  uint32 uart_mode = 28 [(c.type) = "u8"];
   // UART baud rate, independently of the legacy selector.
   uint32 uart_baud = 29;
   // UART peripheral index; 3 selects USB Serial/JTAG.
-  uint32 uart_port = 30 [(fval.type) = "u8"];
+  uint32 uart_port = 30 [(c.type) = "u8"];
   // Module radio: 0 off, 1 LoRa, 2 FSK.
-  uint32 radio_mode = 31 [(fval.type) = "u8"];
+  uint32 radio_mode = 31 [(c.type) = "u8"];
   // Radio center frequency in Hz; 0 selects module settings.
   uint32 radio_frequency = 32;
   // Radio bandwidth in Hz; 0 selects module settings.
@@ -62,26 +67,23 @@ message TransportSetRequest {
   // Requested radio TX power in dBm.
   int32 radio_tx_power = 35;
   // LoRa spreading factor; 0 selects module settings.
-  uint32 radio_spreading_factor = 36 [(fval.type) = "u8"];
+  uint32 radio_spreading_factor = 36 [(c.type) = "u8"];
   // LoRa coding-rate denominator; 0 selects module settings.
-  uint32 radio_coding_rate = 37 [(fval.type) = "u8"];
+  uint32 radio_coding_rate = 37 [(c.type) = "u8"];
   // AP network name; independent of the STA target.
   string ap_ssid = 38;
   // AP passphrase; never returned in public status.
-  string ap_passphrase = 39;
+  string ap_passphrase = 39 [(google.api.field_behavior) = INPUT_ONLY, (mesh.api.format) = "secret"];
 }
 
 message Empty {}
 
 service Transport {
-  option (fval.component) = "transport";
-  option (fval.component_id) = 1;
+  option (mesh.api.component_id) = 1;
   // Apply a partial volatile physical transport request
   rpc Set(TransportSetRequest) returns (Empty) {
-    option (fval.method) = "set";
-    option (fval.method_id) = 4;
-    option (fval.tier) = "internal";
-    option (fval.ui) = "default";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+    option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
   }
 }

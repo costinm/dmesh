@@ -74,8 +74,8 @@ the Linux `lmesh` daemon owns the Wi-Fi bearer and raw-NAN monitor. The
 `lmesh-wifi` crate remains an internal radio implementation library; it no
 longer provides a second daemon.
 
-Local service requests use tagged CBOR with numeric IDs from the
-[root API](../../API.md) over the UDS `/run/mesh/lmesh/mesh.sock.fval`. lmesh
+Local service requests use tagged FVal with numeric IDs from
+[`proto/`](../../proto/) over the UDS `/run/mesh/lmesh/mesh.sock.fval`. lmesh
 does not serve HTTP; an ssh-mesh forwarder to the UDS (planned) provides the
 HTTP/JSON edge, authentication and certificates.
 
@@ -99,7 +99,7 @@ forward HTTP to the lmesh UDS (planned).
 - save valid announcements to files, load from files, GC and timestamp if not updated in 1 day.
 
 The [proto files](../../proto/) define the wire contract. Linux-only handlers
-decode numbered FVal fields with [generated Rust codecs](../lmesh-wifi/API.md).
+decode numbered FVal fields from [`proto/linux/`](../../proto/linux/).
 
 Use ssh-mesh `mesh::catalog` and `mesh::tagged` at the CLI and HTTP gateway
 to resolve names, parse text arguments and present results. The admin gateway

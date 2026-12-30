@@ -3,27 +3,32 @@ syntax = "proto3";
 
 package mesh.probe;
 
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
 // Parameters for initiating a throughput, ordering, and flow-control probe against a target peer.
 message ProbeStartRequest {
   reserved 3, 4, 5;
-  // Required. Total payload bytes per active direction (must be >= 1; up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
-  uint64 bytes = 1;
+  // Total payload bytes per active direction (must be >= 1; up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
+  uint64 bytes = 1 [(google.api.field_behavior) = REQUIRED];
   // Nominal chunk or frame payload size in bytes (>= 4; defaults to 1168 on host gateways when omitted).
-  uint32 packet_size = 2 [(fval.type) = "u16"];
+  uint32 packet_size = 2 [(c.type) = "u16"];
   // Optional QUIC ACK-eliciting packet threshold (1..=8; default 2 when supported). Rejected by single-stream handlers.
-  uint32 ack_frequency = 6 [(fval.type) = "u8"];
+  uint32 ack_frequency = 6 [(c.type) = "u8"];
   // Optional maximum receiver ACK delay in milliseconds (1..=25; default 5 when supported). Rejected by single-stream handlers.
-  uint32 ack_delay_ms = 7 [(fval.type) = "u8"];
+  uint32 ack_delay_ms = 7 [(c.type) = "u8", (mesh.api.unit) = "ms"];
   // Optional additional bytes sent on a background low-priority stream. Rejected by single-stream handlers.
   uint32 low_priority_bytes = 8;
   // Optional additional bytes sent on an urgent high-priority stream. Rejected by single-stream handlers.
   uint32 high_priority_bytes = 9;
   // Optional concurrent normal stream count (1..=4; default 1). Values above 1 are rejected by single-stream handlers.
-  uint32 parallel_streams = 10 [(fval.type) = "u8"];
+  uint32 parallel_streams = 10 [(c.type) = "u8"];
   // Optional initial receiver pause in milliseconds before reading payload (default 0).
-  uint32 initial_consume_delay_ms = 11;
+  uint32 initial_consume_delay_ms = 11 [(mesh.api.unit) = "ms"];
   // Optional per-chunk receiver pause in milliseconds for backpressure testing (default 0).
-  uint32 consume_delay_ms = 12;
+  uint32 consume_delay_ms = 12 [(mesh.api.unit) = "ms"];
   // Target probed node URI (for example "mesh://<id>", "udp://<host:port>", "quic://<host:port>", "qmux://<target>", "espnow://<mac>", "usb://", or "ble://"). Required unless "via" specifies a full route.
   string peer = 13;
   // Optional transfer direction relative to the probe client: "download" (default), "upload", or simultaneous "both" (two concurrent streams).
@@ -49,7 +54,7 @@ message ProbeStartResponse {
   // Total payload bytes transferred and confirmed across active directions (including peer-confirmed upload); pattern-checked only when verify=true.
   uint64 received_bytes = 4;
   // Total measured transfer duration in microseconds.
-  uint64 elapsed_us = 5;
+  uint64 elapsed_us = 5 [(mesh.api.unit) = "us"];
   // Optional local link or bearer selector used for the probe, when provided or known.
   string link = 6;
   // Optional relay hop or circuit route used for the probe, when applicable.
@@ -59,38 +64,38 @@ message ProbeStartResponse {
   // Optional download payload bytes received and confirmed (0 for upload-only).
   uint64 download_bytes = 9;
   // Optional measured upload duration in microseconds (0 for download-only).
-  uint64 upload_elapsed_us = 10;
+  uint64 upload_elapsed_us = 10 [(mesh.api.unit) = "us"];
   // Optional measured download duration in microseconds (0 for upload-only).
-  uint64 download_elapsed_us = 11;
+  uint64 download_elapsed_us = 11 [(mesh.api.unit) = "us"];
   // Optional aggregate throughput in megabits per second across active directions.
-  double mbps = 12;
+  double mbps = 12 [(mesh.api.unit) = "Mbps"];
   // Optional upload throughput in megabits per second.
-  double upload_mbps = 13;
+  double upload_mbps = 13 [(mesh.api.unit) = "Mbps"];
   // Optional download throughput in megabits per second.
-  double download_mbps = 14;
+  double download_mbps = 14 [(mesh.api.unit) = "Mbps"];
 }
 
 // Workload parameters received by probe.handler on the target node (client routing tags omitted).
 message ProbeHandlerRequest {
   reserved 3, 4, 5;
-  // Required. Total payload bytes for this single-direction stream (up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
-  uint64 bytes = 1;
+  // Total payload bytes for this single-direction stream (up to 64 MiB on host drivers, subject to stricter peer limits on constrained devices).
+  uint64 bytes = 1 [(google.api.field_behavior) = REQUIRED];
   // Chunk size in bytes (>= 4) used to build or validate the deterministic payload.
-  uint32 packet_size = 2 [(fval.type) = "u16"];
+  uint32 packet_size = 2 [(c.type) = "u16"];
   // Optional QUIC ACK-eliciting packet threshold (1..=8). Rejected by single-stream handlers.
-  uint32 ack_frequency = 6 [(fval.type) = "u8"];
+  uint32 ack_frequency = 6 [(c.type) = "u8"];
   // Optional maximum receiver ACK delay in milliseconds (1..=25). Rejected by single-stream handlers.
-  uint32 ack_delay_ms = 7 [(fval.type) = "u8"];
+  uint32 ack_delay_ms = 7 [(c.type) = "u8", (mesh.api.unit) = "ms"];
   // Optional additional bytes on a low-priority stream. Rejected by single-stream handlers.
   uint32 low_priority_bytes = 8;
   // Optional additional bytes on a high-priority stream. Rejected by single-stream handlers.
   uint32 high_priority_bytes = 9;
   // Optional concurrent normal stream count (1..=4). Values above 1 are rejected by single-stream handlers.
-  uint32 parallel_streams = 10 [(fval.type) = "u8"];
+  uint32 parallel_streams = 10 [(c.type) = "u8"];
   // Optional initial receiver pause in milliseconds before reading payload (default 0).
-  uint32 initial_consume_delay_ms = 11;
+  uint32 initial_consume_delay_ms = 11 [(mesh.api.unit) = "ms"];
   // Optional per-chunk receiver pause in milliseconds for backpressure testing (default 0).
-  uint32 consume_delay_ms = 12;
+  uint32 consume_delay_ms = 12 [(mesh.api.unit) = "ms"];
   // Stream direction relative to the probe client: "download" (default) or "upload". Clients implement "both" with two concurrent single-direction streams.
   string direction = 14;
   // Optional deterministic byte-pattern validation (default false; exact byte counts and FIN are always required).
@@ -127,9 +132,10 @@ message ProbeHandlerResponse {
 // (`clamp(bytes / 8192, 30, 300)` seconds) unless overridden by an envelope
 // timeout.
 service Probe {
-  option (fval.component) = "probe";
-  option (fval.component_id) = 8;
-  // Initiate a throughput and flow-control probe toward a target peer
+  option (mesh.api.component_id) = 8;
+
+  // Initiate a throughput and flow-control probe toward a target peer.
+  //
   // Instructs the receiving node (or the envelope destination `to`, tag 15) to
   // run a probe against `peer` (or `via`) and return the measured summary.
   // Client-side routing selectors (`peer`, `to`, `link`, `via`) are stripped
@@ -140,28 +146,25 @@ service Probe {
   // the target. Fails with an error on invalid arguments, missing `peer`/`via`,
   // unsupported `link`, unreachable peer, payload mismatch, or timeout.
   rpc Start(ProbeStartRequest) returns (ProbeStartResponse) {
-    option (fval.method) = "start";
-    option (fval.method_id) = 1;
-    option (fval.tier) = "debug";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true,\"check-all\":{\"bytes\":65536,\"packet_size\":1024,\"parallel_streams\":1},\"check-all-platforms\":[\"esp32\",\"host\",\"android\"]}";
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "DEBUG,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
-  // Serve a streaming probe workload on the target node
-  // Stream handler (`execution=stream`) invoked on the probed node. For
-  // `upload`, the caller sends `bytes` of deterministic payload followed by
-  // `FIN`; the responder validates the upload through `FIN` and replies with
-  // `ProbeHandlerResponse` (`bytes = 0`, `uploaded_bytes = bytes`). For
-  // `download`, the responder replies with `ProbeHandlerResponse` followed
-  // directly by `bytes` of deterministic payload and `FIN`. Unsupported
-  // parameters (such as `peer`, `direction="both"`, multi-stream, priority,
-  // ACK tuning on single-stream handlers, or bytes above the peer limit) are
-  // rejected with an error header and no body.
-  rpc Handler(ProbeHandlerRequest) returns (ProbeHandlerResponse) {
-    option (fval.method) = "handler";
-    option (fval.method_id) = 2;
-    option (fval.execution) = "stream";
-    option (fval.tier) = "debug";
-    option (fval.ui) = "advanced";
-    option (fval.method_options) = "{\"dmesh-device\":true}";
+
+  // Serve a streaming probe workload on the target node.
+  //
+  // Stream handler invoked on the probed node. For `upload`, the caller sends
+  // `bytes` of deterministic payload followed by `FIN`; the responder validates
+  // the upload through `FIN` and replies with `ProbeHandlerResponse`
+  // (`bytes = 0`, `uploaded_bytes = bytes`). For `download`, the responder
+  // replies with `ProbeHandlerResponse` followed directly by `bytes` of
+  // deterministic payload and `FIN`. Unsupported parameters (such as `peer`,
+  // `direction="both"`, multi-stream, priority, ACK tuning on single-stream
+  // handlers, or bytes above the peer limit) are rejected with an error header
+  // and no body.
+  rpc Handler(stream ProbeHandlerRequest) returns (stream ProbeHandlerResponse) {
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "DEBUG,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
   }
 }
