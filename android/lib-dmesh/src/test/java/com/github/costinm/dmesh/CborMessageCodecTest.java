@@ -394,4 +394,57 @@ public class CborMessageCodecTest {
         deep[37] = 0xCC80_0001; // TAGGED root footer (cnt=1)
         try { Envelope.decode(words(deep)); fail(); } catch (IllegalArgumentException expected) { }
     }
+
+    @Test public void fval4EnvelopeExtendedTagsAndLargeContainers() {
+        Envelope req = new Envelope();
+        req.componentName = "net";
+        req.methodName = "wifi_scan";
+        req.id = 42L;
+        req.timeoutMs = 5000L;
+        req.cid = 225L;
+        req.event = 7L;
+        req.from = "android-local";
+        req.putField("fresh", true);
+        req.putField("channel", 6);
+        byte[] encoded = req.encode();
+        Envelope dec = Envelope.decode(encoded);
+        assertEquals(Long.valueOf(225), dec.componentTag);
+        assertEquals(Long.valueOf(225), dec.cid);
+        assertEquals("wifi_scan", dec.methodName);
+        assertEquals(42L, dec.id);
+        assertEquals(Long.valueOf(5000), dec.timeoutMs);
+        assertEquals(Long.valueOf(7), dec.event);
+        assertEquals("android-local", dec.from);
+        assertTrue(dec.getBoolField("fresh", false));
+        assertEquals(6, dec.getIntField("channel", 0));
+
+        Envelope ok = Envelope.ok(42L, "accepted");
+        Envelope okDec = Envelope.decode(ok.encode());
+        assertEquals(42L, okDec.id);
+        assertEquals("accepted", okDec.result);
+
+        Envelope err = Envelope.err(42L, "boom");
+        Envelope errDec = Envelope.decode(err.encode());
+        assertEquals(42L, errDec.id);
+        assertTrue(errDec.error instanceof Map);
+
+        // Large list > 128 items (formerly capped at 128) now round-trips cleanly.
+        java.util.ArrayList<Integer> big = new java.util.ArrayList<>(200);
+        for (int i = 0; i < 200; i++) big.add(i);
+        @SuppressWarnings("unchecked")
+        List<Object> bigDec = (List<Object>) Fval4Codec.decodeValue(Fval4Codec.encodeValue(big));
+        assertEquals(200, bigDec.size());
+        assertEquals(199L, bigDec.get(199));
+
+        // Typed int[] / long[] round-trip in Bundle.
+        Bundle data = new Bundle();
+        data.putIntArray("channels", new int[] {1, 6, 11});
+        data.putLongArray("ts", new long[] {1000L, 1L << 40});
+        Bundle root = new Bundle();
+        root.putBundle("data", data);
+        MeshStream stream = Fval4Codec.decode(Fval4Codec.encodeBundle(root));
+        assertEquals(MeshStream.ENCODING_FVAL4, stream.encoding);
+        assertArrayEquals(new int[] {1, 6, 11}, stream.data.getIntArray("channels"));
+        assertArrayEquals(new long[] {1000L, 1L << 40}, stream.data.getLongArray("ts"));
+    }
 }

@@ -211,23 +211,12 @@ pub fn encode_profile_control_response(
         let used = encoder.len();
         drop(encoder);
         return tagged::encode_numeric_response(
-            control::CONTROL_COMPONENT,
-            control_method(request),
             id,
             &result[..used],
             out,
         );
     }
     None
-}
-
-fn control_method(request: control::Request<'_>) -> u64 {
-    match request {
-        control::Request::SettingsGet { .. } => control::SETTINGS_GET,
-        control::Request::SettingsSet { .. } => control::SETTINGS_SET,
-        control::Request::SettingsList => control::SETTINGS_LIST,
-        control::Request::TransportSet { .. } => control::TRANSPORT_SET,
-    }
 }
 
 #[cfg(test)]

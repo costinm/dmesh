@@ -16,7 +16,7 @@ import com.github.costinm.dmesh.MeshStream;
 import com.github.costinm.dmesh.MeshStreamHandler;
 import com.github.costinm.dmesh.MeshStreamHandlers;
 import com.github.costinm.dmeshnative.AndroidTransportBridge;
-import com.github.costinm.dmesh.CborMessageCodec;
+import com.github.costinm.dmesh.Fval4Codec;
 import com.github.costinm.dmeshnative.MeshNode;
 import com.github.costinm.dmeshnative.MeshNativeStream;
 
@@ -29,7 +29,7 @@ import java.util.Map;
  * Transport-neutral Android message gateway.
  *
  * SSH direct streams, QUIC-lite control streams, and HTTP/2 streams each adapt
- * their byte channel to an {@link Endpoint}. This class owns the one Java CBOR
+ * their byte channel to an {@link Endpoint}. This class owns the one Java FVal4
  * to MeshStream/Bundle projection and the Android-only DirectBinder routing.
  */
 public final class MessageStreamGateway implements MeshNode.MeshCallback {
@@ -108,6 +108,11 @@ public final class MessageStreamGateway implements MeshNode.MeshCallback {
     }
 
     @Override
+    public byte[] onPlatformRecord(byte[] envelope) {
+        return AndroidTransportBridge.get(context).handlePlatformRecord(envelope);
+    }
+
+    @Override
     public String onBleCommand(String method, String params) {
         return AndroidTransportBridge.get(context).bleCommand(method, params);
     }
@@ -153,7 +158,7 @@ public final class MessageStreamGateway implements MeshNode.MeshCallback {
     public void onMessage(Endpoint endpoint, byte[] record) {
         final MeshStream stream;
         try {
-            stream = CborMessageCodec.decode(record);
+            stream = Fval4Codec.decode(record);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "invalid message record from " + endpoint.id(), error);
             return;
@@ -235,7 +240,7 @@ public final class MessageStreamGateway implements MeshNode.MeshCallback {
     }
 
     private static boolean send(Endpoint endpoint, MeshStream stream) {
-        return endpoint.send(CborMessageCodec.encode(stream));
+        return endpoint.send(Fval4Codec.encode(stream));
     }
 
     private synchronized NativeEndpoint nativeEndpointFor(long clientId) {
@@ -280,7 +285,7 @@ public final class MessageStreamGateway implements MeshNode.MeshCallback {
             if (callback == null) return false;
             try {
                 return DirectBinder.transact(callback, DirectBinder.TRANSACT_EVENT,
-                        CborMessageCodec.decode(record), null, null);
+                        Fval4Codec.decode(record), null, null);
             } catch (IllegalArgumentException error) {
                 Log.w(TAG, "unable to project DirectBinder response", error);
                 return false;

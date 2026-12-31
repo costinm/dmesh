@@ -9,7 +9,7 @@
 //! remain outside this bearer-neutral module.
 
 use fval::wire::{Decoder, Encoder};
-use frpc::envelope::{Name, Record, decode};
+use frpc::envelope::{Record, decode, decode_any};
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use sha2::{Digest, Sha256};
@@ -102,7 +102,7 @@ impl<const N: usize> Default for ServiceInfoHandoff<N> {
     }
 }
 
-/// Construct announce signing bytes `{1: 6, 2: kind, 5: <fields without tag 6>}`
+/// Construct announce signing bytes `{2: kind, 5: <fields without tag 6>, 13: 6}`
 /// directly from received field bytes, requiring `TAGGED` (`0xF4`) and strictly
 /// ascending unique tags (`> 0`).
 pub fn signing_bytes_from_fields(kind: u64, fields: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -129,13 +129,13 @@ pub fn signing_bytes_from_fields(kind: u64, fields: &[u8], out: &mut [u8]) -> Op
     let (sig_start, sig_end) = sig_span?;
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(kind).ok()?;
     e.uint(5).ok()?;
     e.raw(&fields[..sig_start]).ok()?;
     e.raw(&fields[sig_end..]).ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -745,8 +745,6 @@ pub fn encode(announce: Announce, out: &mut [u8]) -> Option<usize> {
 pub fn encode_discovery_request(id: u64, out: &mut [u8]) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(ANNOUNCE_DISCOVERY).ok()?;
     e.uint(3).ok()?;
@@ -754,6 +752,8 @@ pub fn encode_discovery_request(id: u64, out: &mut [u8]) -> Option<usize> {
     e.uint(5).ok()?;
     e.begin_tagged().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -762,8 +762,10 @@ pub fn encode_discovery_request(id: u64, out: &mut [u8]) -> Option<usize> {
 pub fn discovery_request_id(packet: &[u8]) -> Option<u64> {
     let record = decode(packet)?;
     if record.to.is_some()
-        || record.component != Some(Name::Tag(ANNOUNCE_COMPONENT))
-        || record.method != Some(Name::Tag(ANNOUNCE_DISCOVERY))
+        || record.component.is_some()
+        || record.cid != Some(ANNOUNCE_COMPONENT as u32)
+        || record.method != Some(ANNOUNCE_DISCOVERY as u32)
+        || record.event.is_some()
     {
         return None;
     }
@@ -809,19 +811,11 @@ pub fn encode_with_discovery_facts(
     {
         return None;
     }
-    let component = match record.component? {
-        Name::Tag(value) => value,
-        _ => return None,
-    };
-    let method = match record.method? {
-        Name::Tag(value) => value,
-        _ => return None,
-    };
+    let component = u64::from(record.cid?);
+    let method = u64::from(record.method?);
     let fields = record.fields?;
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(component).ok()?;
     e.uint(2).ok()?;
     e.uint(method).ok()?;
     if let Some(id) = record.id {
@@ -841,6 +835,8 @@ pub fn encode_with_discovery_facts(
     e.uint(3).ok()?;
     e.uint(u64::from(facts.nan_visible_nodes)).ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(component).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -921,8 +917,6 @@ fn encode_inner(
     let has_signature = include_signature && supplied_signature;
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(announce.kind).ok()?;
     if let Some(id) = id {
@@ -984,6 +978,8 @@ fn encode_inner(
         e.bool(true).ok()?;
     }
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1008,10 +1004,15 @@ pub fn is_followups_observed_request(packet: &[u8]) -> bool {
 
 /// True only for the canonical unified device-observation request.
 pub fn is_devices_observed_request(packet: &[u8]) -> bool {
-    let Some(record)=decode(packet) else {return false;};
-    record.to.is_none() && record.params.is_none()
-        && record.component==Some(Name::Tag(ANNOUNCE_COMPONENT))
-        && record.method==Some(Name::Tag(ANNOUNCE_DEVICES_OBSERVED))
+    let Some(record) = decode(packet) else {
+        return false;
+    };
+    record.to.is_none()
+        && record.params.is_none()
+        && record.component.is_none()
+        && record.cid == Some(ANNOUNCE_COMPONENT as u32)
+        && record.method == Some(ANNOUNCE_DEVICES_OBSERVED as u32)
+        && record.event.is_none()
         && crate::discovery_nodes::Options::decode(record.fields).is_some()
 }
 
@@ -1020,8 +1021,10 @@ fn is_empty_observation_request(packet: &[u8], method: u64) -> bool {
         return false;
     };
     if record.to.is_some()
-        || record.component != Some(Name::Tag(ANNOUNCE_COMPONENT))
-        || record.method != Some(Name::Tag(method))
+        || record.component.is_some()
+        || record.cid != Some(ANNOUNCE_COMPONENT as u32)
+        || record.method != Some(method as u32)
+        || record.event.is_some()
     {
         return false;
     }
@@ -1071,8 +1074,6 @@ fn encode_nan_target_request(
 ) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(method).ok()?;
     e.uint(3).ok()?;
@@ -1082,6 +1083,8 @@ fn encode_nan_target_request(
     e.uint(1).ok()?;
     e.bytes(&target).ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1097,8 +1100,10 @@ pub fn decode_nan_pair_wakeup_request(record: Record<'_>) -> Option<[u8; 6]> {
 
 fn decode_nan_target_request(record: Record<'_>, method: u64) -> Option<[u8; 6]> {
     if record.to.is_some()
-        || record.component != Some(Name::Tag(ANNOUNCE_COMPONENT))
-        || record.method != Some(Name::Tag(method))
+        || record.component.is_some()
+        || record.cid != Some(ANNOUNCE_COMPONENT as u32)
+        || record.method != Some(method as u32)
+        || record.event.is_some()
     {
         return None;
     }
@@ -1136,13 +1141,13 @@ fn parse_mac_text(value: &str) -> Option<[u8; 6]> {
 fn encode_empty_observation_request(method: u64, out: &mut [u8]) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(method).ok()?;
     e.uint(5).ok()?;
     e.begin_tagged().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1151,8 +1156,6 @@ fn encode_empty_observation_request(method: u64, out: &mut [u8]) -> Option<usize
 pub fn encode_observed_response(entries: &[ObservedAnnounce<'_>], out: &mut [u8]) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(ANNOUNCE_OBSERVED).ok()?;
     e.uint(5).ok()?;
@@ -1177,6 +1180,8 @@ pub fn encode_observed_response(entries: &[ObservedAnnounce<'_>], out: &mut [u8]
     }
     e.end().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1189,8 +1194,6 @@ pub fn encode_followups_observed_response(
 ) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(ANNOUNCE_FOLLOWUPS_OBSERVED).ok()?;
     e.uint(5).ok()?;
@@ -1217,6 +1220,8 @@ pub fn encode_followups_observed_response(
     }
     e.end().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1230,8 +1235,6 @@ pub fn encode_devices_observed_response(
 ) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(ANNOUNCE_DEVICES_OBSERVED).ok()?;
     e.uint(5).ok()?;
@@ -1327,6 +1330,8 @@ pub fn encode_devices_observed_response(
     }
     e.end().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(ANNOUNCE_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1334,10 +1339,8 @@ pub fn encode_devices_observed_response(
 /// Decode the result of a correlated `discovery.nodes` stream response.
 /// Unknown fields are skipped so an older host can inspect newer firmware.
 pub fn decode_devices_observed_response(packet: &[u8]) -> Option<Vec<ObservedDeviceOwned>> {
-    let record = decode(packet)?;
-    if record.component != Some(Name::Tag(ANNOUNCE_COMPONENT))
-        || record.method != Some(Name::Tag(ANNOUNCE_DEVICES_OBSERVED))
-    {
+    let record = decode_any(packet)?;
+    if record.error.is_some() {
         return None;
     }
     let mut result = Decoder::new(record.result?);
@@ -1389,17 +1392,18 @@ pub fn decode_devices_observed_response(packet: &[u8]) -> Option<Vec<ObservedDev
 }
 
 pub fn decode_record(record: Record<'_>) -> Option<Announce> {
-    if record.component != Some(Name::Tag(ANNOUNCE_COMPONENT)) {
+    if record.component.is_some()
+        || record.cid != Some(ANNOUNCE_COMPONENT as u32)
+        || record.event.is_some()
+    {
         return None;
     }
-    let kind = match record.method? {
-        Name::Tag(
-            value @ (ANNOUNCE_DISCOVERY
-            | ANNOUNCE_TRANSITION_BEGIN
-            | ANNOUNCE_SLEEP_PENDING
-            | ANNOUNCE_TRANSITION_COMPLETE
-            | ANNOUNCE_WAKE),
-        ) => value,
+    let kind = match u64::from(record.method?) {
+        value @ (ANNOUNCE_DISCOVERY
+        | ANNOUNCE_TRANSITION_BEGIN
+        | ANNOUNCE_SLEEP_PENDING
+        | ANNOUNCE_TRANSITION_COMPLETE
+        | ANNOUNCE_WAKE) => value,
         _ => return None,
     };
     let mut d = Decoder::new(record.fields?);
@@ -1792,8 +1796,6 @@ mod tests {
             .unwrap();
         let mut response = [0; 1_100];
         let response_len = frpc::envelope::encode_numeric_response(
-            ANNOUNCE_COMPONENT,
-            ANNOUNCE_DEVICES_OBSERVED,
             7,
             fields,
             &mut response,
@@ -1833,8 +1835,6 @@ mod tests {
         let fields = frpc::envelope::decode(&direct[..used]).unwrap().fields.unwrap();
         let mut response = [0; 700];
         let len = frpc::envelope::encode_numeric_response(
-            ANNOUNCE_COMPONENT,
-            ANNOUNCE_DEVICES_OBSERVED,
             3,
             fields,
             &mut response,
@@ -1925,8 +1925,6 @@ mod tests {
         let mut unsigned_buf = [0u8; 256];
         let mut e = Encoder::from_slice(&mut unsigned_buf);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -1940,6 +1938,8 @@ mod tests {
         e.uint(99).unwrap();
         e.bytes(b"extra").unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let ulen = e.len();
         let sig: Signature = key.sign(&unsigned_buf[..ulen]);
@@ -1947,8 +1947,6 @@ mod tests {
         let mut signed_buf = [0u8; 320];
         let mut e = Encoder::from_slice(&mut signed_buf);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -1964,6 +1962,8 @@ mod tests {
         e.uint(99).unwrap();
         e.bytes(b"extra").unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let slen = e.len();
         assert!(verify_identity(&signed_buf[..slen]));
@@ -1972,8 +1972,6 @@ mod tests {
         let mut map_buf = [0u8; 320];
         let mut e = Encoder::from_slice(&mut map_buf);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -1989,6 +1987,8 @@ mod tests {
         e.uint(99).unwrap();
         e.bytes(b"extra").unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let mlen = e.len();
         assert!(!verify_identity(&map_buf[..mlen]));
@@ -1997,8 +1997,6 @@ mod tests {
         let mut ooo = [0u8; 128];
         let mut e = Encoder::from_slice(&mut ooo);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -2008,6 +2006,8 @@ mod tests {
         e.uint(FIELD_DEVICE_ID).unwrap();
         e.bytes(dev_id).unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let ooo_len = e.len();
         assert!(decode_announce(&ooo[..ooo_len]).is_none());
@@ -2017,8 +2017,6 @@ mod tests {
         let mut dup = [0u8; 128];
         let mut e = Encoder::from_slice(&mut dup);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -2028,6 +2026,8 @@ mod tests {
         e.uint(FIELD_DEVICE_ID).unwrap();
         e.bytes(dev_id).unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let dup_len = e.len();
         assert!(decode_announce(&dup[..dup_len]).is_none());
@@ -2051,8 +2051,6 @@ mod tests {
         let mut injected = [0u8; 320];
         let mut e = Encoder::from_slice(&mut injected);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(ANNOUNCE_DISCOVERY).unwrap();
         e.uint(5).unwrap();
@@ -2060,6 +2058,8 @@ mod tests {
         e.uint(99).unwrap();
         e.bytes(b"tamper").unwrap();
         e.end().unwrap();
+        e.uint(13).unwrap();
+        e.uint(ANNOUNCE_COMPONENT).unwrap();
         e.end().unwrap();
         let ilen = e.len();
         assert!(decode_announce(&injected[..ilen]).is_some());

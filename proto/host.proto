@@ -1,0 +1,362 @@
+syntax = "proto3";
+
+package mesh.host;
+
+import "buf/validate/validate.proto";
+import "c.proto";
+import "google/protobuf/struct.proto";
+import "mesh/api/annotations.proto";
+
+// Hardware and running firmware partition metadata.
+message Device {
+  option (mesh.api.tuple) = true;
+  // Milliseconds since boot.
+  uint64 uptime_ms = 1 [(mesh.api.unit) = "ms"];
+  // ESP chip model number.
+  uint32 chip = 2;
+  // Total flash size in bytes.
+  uint32 flash_size = 3 [(mesh.api.unit) = "B"];
+  // Running partition label; omitted when unavailable.
+  string partition_label = 4;
+  // Running partition flash address.
+  uint32 partition_address = 5;
+  // Running partition size in bytes.
+  uint32 partition_size = 6 [(mesh.api.unit) = "B"];
+  // Factory Wi-Fi station MAC (6 bytes).
+  bytes mac = 7 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac",
+    (mesh.api.label) = "MAC"
+  ];
+  // Physical start of the executing runtime within its partition; omitted if unknown.
+  uint32 image_address = 8;
+  // 64 KiB-rounded flash span of the executing runtime; omitted if unknown.
+  uint32 image_size = 9 [(mesh.api.unit) = "B"];
+}
+
+// Host Wi-Fi summary included in `DeviceInfo`.
+message WifiStatus {
+  option (mesh.api.tuple) = true;
+  // Station state: 0 off, 1 joining, 2 up.
+  uint32 sta = 1 [(c.type) = "u8"];
+  // Joined network SSID when up.
+  string ssid = 2 [(mesh.api.label) = "SSID"];
+  // Station IPv4 address as text when up.
+  string ip = 3 [
+    (buf.validate.field).string.ipv4 = true,
+    (mesh.api.label) = "IP"
+  ];
+  // Signal strength when up.
+  int32 rssi = 4 [
+    (c.type) = "i8",
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // Soft AP is running.
+  bool ap_up = 5;
+  // Active channel.
+  uint32 channel = 6 [(c.type) = "u8"];
+  // Cumulative ESP-NOW action path counters since boot.
+  NowStats now = 7;
+}
+
+// Cumulative ESP-NOW action-frame counters since boot.
+message NowStats {
+  option (mesh.api.tuple) = true;
+  // Private receive hook invocations (either call form).
+  uint32 dispatcher = 1;
+  // Action request in-band reply hook invocations.
+  uint32 tx_response_hook = 2;
+  // Frames delivered to the ESP-NOW link.
+  uint32 actions = 3;
+  // Dropped: source matches a local address.
+  uint32 self_echoes = 4;
+  // Dropped: near-simultaneous duplicate copy.
+  uint32 duplicates = 5;
+  // Dropped: malformed native call.
+  uint32 invalid = 6;
+  // Dropped: body failed to parse.
+  uint32 parse = 7;
+  // Dropped: concurrent callback held the parser.
+  uint32 busy = 8;
+  // Total drops across the reasons above.
+  uint32 drops = 9;
+  // Frames accepted by the driver.
+  uint32 tx = 10;
+  // Frames refused by the driver.
+  uint32 tx_failures = 11;
+  // Last driver error code (0 when clean).
+  int32 tx_last_error = 12;
+  // Total private receive-hook invocations before gating.
+  uint32 hook_calls = 13;
+  // Hook invocations while the ESP-NOW link was stopped.
+  uint32 disabled = 14;
+}
+
+// Device heap memory snapshot.
+message Heap {
+  option (mesh.api.tuple) = true;
+  // Free heap bytes.
+  uint32 free = 1 [(mesh.api.unit) = "B"];
+  // Largest contiguous allocation available now.
+  uint32 largest = 2 [(mesh.api.unit) = "B"];
+  // Minimum free heap observed since boot.
+  uint32 lowest_free = 3 [(mesh.api.unit) = "B"];
+  // Total heap bytes.
+  uint32 total = 4 [(mesh.api.unit) = "B"];
+  // Free internal RAM bytes.
+  uint32 free_internal = 5 [(mesh.api.unit) = "B"];
+  // Largest free internal RAM block.
+  uint32 largest_internal = 6 [(mesh.api.unit) = "B"];
+}
+
+// Non-active installed image sharing a module slot name.
+message Shadowed {
+  option (mesh.api.tuple) = true;
+  // 64 KiB page of the shadowed image.
+  uint32 page = 1;
+  // Embedded manifest version.
+  uint32 version = 2;
+  // True when same version as the active image (lowest page is active).
+  bool duplicate = 3;
+}
+
+// Installed XIP module slot status.
+message Slot {
+  option (mesh.api.tuple) = true;
+  // Module slot name.
+  string name = 1;
+  // Primary component ID of the module.
+  uint32 tag = 2 [(c.type) = "u16"];
+  // A module image is installed.
+  bool installed = 3;
+  // The module instance is running.
+  bool running = 4;
+  // Active image manifest version (0 if unset; higher is newer).
+  uint32 version = 5;
+  // Return code of the last handler call.
+  int32 last = 6;
+  // Total handler invocations.
+  uint32 runs = 7;
+  // Duration of the last handler call.
+  uint32 ms = 8 [(mesh.api.unit) = "ms"];
+  // Worker stack high-water mark in bytes.
+  uint32 stack_free = 9 [(mesh.api.unit) = "B"];
+  // Result of the last start attempt's image check.
+  int32 check = 10;
+  // True if the module stopped with unreleased memory (requires reboot before replacement).
+  bool reboot = 11;
+  // 64 KiB page of the module partition holding the active image.
+  uint32 page = 12;
+  // Other installed images of this module name (older recovery versions and duplicates).
+  repeated Shadowed shadowed = 13;
+  // True if a panic quarantined this module until power cycle or explicit clear.
+  bool quarantined = 14;
+  // Live managed heap allocations in bytes (0 when not running).
+  uint32 heap_used = 15 [(mesh.api.unit) = "B"];
+  // Managed allocation quota in bytes (0xffffffff = unlimited; 0 when not running).
+  uint32 heap_quota = 16 [(mesh.api.unit) = "B"];
+}
+
+// Host power-management and sleep telemetry.
+message PowerInfo {
+  option (mesh.api.tuple) = true;
+  // 0 idle, 1 sleeping, 2 resuming, 3 awake between cycles.
+  uint32 state = 1 [(c.type) = "u8"];
+  // Power management frequency scaling configured.
+  uint32 pm_configured = 2 [(c.type) = "u8"];
+  // Automatic light sleep enabled when idle.
+  uint32 auto_light_sleep = 3 [(c.type) = "u8"];
+  // Tickless idle compiled in.
+  uint32 tickless_idle = 4 [(c.type) = "u8"];
+  // Current CPU frequency.
+  uint32 cpu_mhz = 5 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // Configured minimum CPU frequency.
+  uint32 min_mhz = 6 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // Configured maximum CPU frequency.
+  uint32 max_mhz = 7 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // RTOS tick rate.
+  uint32 tick_hz = 8 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "Hz"
+  ];
+  // Remaining sleep cycles for the active request.
+  uint32 cycles_left = 9 [(c.type) = "u16"];
+  // Last wakeup cause (0 none, 4 timer, 7 GPIO, 8 UART).
+  uint32 wake_cause = 10 [(c.type) = "u8"];
+  // Promiscuous receive active.
+  uint32 promiscuous = 11 [(c.type) = "u8"];
+  // Total light sleeps attempted.
+  uint32 sleep_attempts = 12;
+  // Sleeps completed without error.
+  uint32 sleep_entries = 13;
+  // Sleeps skipped immediately due to a power-management lock.
+  uint32 sleep_skipped = 14;
+  // Last sleep requested duration.
+  uint32 last_requested_us = 15 [(mesh.api.unit) = "us"];
+  // Last sleep actual duration.
+  uint32 last_duration_us = 16 [(mesh.api.unit) = "us"];
+  // Last wake-to-radio-ready duration.
+  uint32 last_resume_us = 17 [(mesh.api.unit) = "us"];
+  // Active RTOS task count.
+  uint32 tasks = 18;
+  // RTOS tick count since boot.
+  uint32 ticks = 19;
+  // Internal heap free bytes.
+  uint32 heap_free = 20 [(mesh.api.unit) = "B"];
+  // Minimum internal heap free bytes since boot.
+  uint32 heap_min = 21 [(mesh.api.unit) = "B"];
+  // Largest contiguous internal heap block.
+  uint32 heap_largest = 22 [(mesh.api.unit) = "B"];
+  // Frames dropped by the early receive filter.
+  uint32 filter_dropped = 23;
+  // Promiscuous frames delivered.
+  uint32 promisc_frames = 24;
+  // Last sleep mode: 0 physical, 1 soft (radio cycled around delay while USB host attached).
+  uint32 soft_sleep = 25 [(c.type) = "u8"];
+  // Activity grace window (5 s from serial bytes or validated directed packet) is active.
+  uint32 active_window = 26 [(c.type) = "u8"];
+  // Open runtime TCP sockets plus the default UDP listener.
+  uint32 ip_sockets = 27 [(c.type) = "u8"];
+  // Attached USB console currently vetoes physical sleep.
+  bool usb_sleep_blocked = 28;
+  // USB sleep opt-in policy is enabled.
+  bool usb_sleep_allowed = 29;
+  // Remaining explicit temporary awake hold; reading does not extend it.
+  uint32 awake_remaining_ms = 30 [(mesh.api.unit) = "ms"];
+}
+
+// Structured module panic and allocation-failure diagnostic record.
+message Panic {
+  option (mesh.api.tuple) = true;
+  // Record kind string (`"panic"`).
+  string event = 1;
+  // Crashing module name.
+  string module = 2;
+  // Bounded panic message bytes.
+  bytes message = 3;
+  // Failed allocation size in bytes.
+  uint32 requested = 4 [(mesh.api.unit) = "B"];
+  // Free internal heap at rejection.
+  uint32 free = 5 [(mesh.api.unit) = "B"];
+  // Largest free internal block at rejection.
+  uint32 largest = 6 [(mesh.api.unit) = "B"];
+  // Module managed heap bytes used.
+  uint32 used = 7 [(mesh.api.unit) = "B"];
+  // Module managed allocation quota.
+  uint32 quota = 8 [(mesh.api.unit) = "B"];
+  // Rejection reason: 1 reserve, 2 allocator/quota, 3 post-allocation reserve.
+  uint32 reason = 9;
+  // Crashing module image version.
+  uint32 module_version = 10;
+  // Free internal RAM at allocation failure.
+  uint32 internal_free = 11 [(mesh.api.unit) = "B"];
+  // Largest free internal block at failure.
+  uint32 internal_largest = 12 [(mesh.api.unit) = "B"];
+  // Packet slots holding storage at failure.
+  uint32 pool_allocated = 13;
+  // Idle packet buffers available for reclamation.
+  uint32 pool_cached = 14;
+  // Queued packet references at failure.
+  uint32 queue_depth = 15;
+  // Allocated queue descriptors at failure.
+  uint32 queue_capacity = 16;
+  // Sum of live modules' managed heap payload bytes.
+  uint32 module_heap_used = 17 [(mesh.api.unit) = "B"];
+  // Idle packet storage reclaimed during this allocation attempt.
+  uint32 reclaimed_bytes = 18 [(mesh.api.unit) = "B"];
+}
+
+// Global packet delivery queue and shared packet pool snapshot.
+message Packets {
+  option (mesh.api.tuple) = true;
+  // Pool references currently queued for modules.
+  uint32 depth = 1;
+  // Allocated global queue descriptors.
+  uint32 capacity = 2;
+  // Maximum queued references since initialization.
+  uint32 high_water = 3;
+  // Packet references accepted into the FIFO.
+  uint32 accepted = 4;
+  // References handed to a live target for dispatch.
+  uint32 dispatched = 5;
+  // Refused because no queue descriptor was available.
+  uint32 queue_full = 6;
+  // Queued references cancelled when their target stopped.
+  uint32 owner_stopped = 7;
+  // Native receive refusals because no packet storage was available.
+  uint32 rx_pool_empty = 8;
+  // Physical slot ceiling.
+  uint32 pool_slots = 9;
+  // Physical slots currently backed by storage (in-use + cached).
+  uint32 pool_allocated = 10;
+  // Unclaimed slots (may not have storage allocated yet).
+  uint32 pool_available = 11;
+  // True when counter collection is enabled (else tags 3..8 report 0).
+  bool counters_enabled = 12;
+  // Idle allocated slots ready for callback RX without allocation.
+  uint32 rx_ready = 13;
+}
+
+message HostHeapInfo {
+  // Free heap bytes.
+  uint32 free = 1 [(mesh.api.unit) = "B"];
+  // Largest contiguous allocation available now.
+  uint32 largest = 2 [(mesh.api.unit) = "B"];
+  // Minimum free heap observed since boot.
+  uint32 lowest_free = 3 [(mesh.api.unit) = "B"];
+  // Total heap bytes.
+  uint32 total = 4 [(mesh.api.unit) = "B"];
+  // Free internal RAM bytes.
+  uint32 free_internal = 5 [(mesh.api.unit) = "B"];
+  // Largest free internal RAM block.
+  uint32 largest_internal = 6 [(mesh.api.unit) = "B"];
+}
+
+message HostDeviceInfo {
+  // Hardware and running image metadata.
+  Device device = 1;
+  // Live Wi-Fi summary; empty when the host has no radio.
+  WifiStatus wifi = 2;
+  // Heap snapshot matching `HeapInfo`.
+  Heap heap = 3;
+  // Installed module slots; empty when enumeration is unavailable.
+  repeated Slot modules = 4;
+  // Cached component status map: `{component: {method: {1: updated_ms, 2: status_map}}}`.
+  google.protobuf.Value components = 5;
+  // Global packet queue and pool snapshot; empty when unsupported.
+  Packets packets = 6;
+  // Native power and sleep state, independent of optional modules.
+  PowerInfo power = 7;
+}
+
+message Empty {}
+
+// Host runtime status views.
+// Built-in records are sampled synchronously without invoking other modules;
+// contributed component status entries are cached and may be stale.
+service Host {
+  option (mesh.api.version) = 1;
+
+  // Report free, largest-block, and minimum-since-boot device heap memory.
+  rpc HeapInfo(Empty) returns (HostHeapInfo) {
+    option (mesh.api.id) = 45;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Report structured device, Wi-Fi, heap, module slot, packet pool, and power status.
+  // Never invokes another module and never returns partial records on buffer overflow.
+  rpc DeviceInfo(Empty) returns (HostDeviceInfo) {
+    option (mesh.api.id) = 60;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+}

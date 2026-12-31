@@ -7,7 +7,7 @@
 //! bearer, not of this schema.
 
 use fval::wire::{Decoder, Encoder, SliceSink};
-use frpc::envelope::{Name, Record, decode};
+use frpc::envelope::{Record, decode};
 
 /// Component for device-local settings and transport lifecycle.  Board modules
 /// receive their own component IDs rather than adding methods here.
@@ -98,17 +98,20 @@ pub fn decode_request(packet: &[u8]) -> Option<Request<'_>> {
 }
 
 pub fn decode_record(record: Record<'_>) -> Option<Request<'_>> {
-    if record.component != Some(Name::Tag(CONTROL_COMPONENT)) {
+    if record.component.is_some()
+        || record.cid != Some(CONTROL_COMPONENT as u32)
+        || record.event.is_some()
+    {
         return None;
     }
-    match record.method? {
-        Name::Tag(SETTINGS_GET) => {
+    match u64::from(record.method?) {
+        SETTINGS_GET => {
             let fields = record.fields?;
             Some(Request::SettingsGet {
                 key: field_bytes(fields, FIELD_KEY)?,
             })
         }
-        Name::Tag(SETTINGS_SET) => {
+        SETTINGS_SET => {
             let fields = record.fields?;
             Some(Request::SettingsSet {
                 key: field_bytes(fields, FIELD_KEY)?,
@@ -118,10 +121,10 @@ pub fn decode_record(record: Record<'_>) -> Option<Request<'_>> {
         // Schema adapters are allowed to omit an empty map.  Treat that as
         // equivalent to the compact CBOR encoder's `{}` so `settings.list`
         // is a normal tagged stream handler on every bearer.
-        Name::Tag(SETTINGS_LIST) => record.fields.map_or(Some(Request::SettingsList), |fields| {
+        SETTINGS_LIST => record.fields.map_or(Some(Request::SettingsList), |fields| {
             map_is_empty(fields).then_some(Request::SettingsList)
         }),
-        Name::Tag(TRANSPORT_SET) => {
+        TRANSPORT_SET => {
             let fields = record.fields?;
             Some(Request::TransportSet {
                 kind: transport_kind(field_uint(fields, FIELD_MODE)?)?,
@@ -178,8 +181,6 @@ fn field_uint(encoded: &[u8], wanted: u64) -> Option<u64> {
 pub fn encode_request(request: Request<'_>, id: Option<u64>, out: &mut [u8]) -> Option<usize> {
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(CONTROL_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(match request {
         Request::SettingsGet { .. } => SETTINGS_GET,
@@ -214,6 +215,8 @@ pub fn encode_request(request: Request<'_>, id: Option<u64>, out: &mut [u8]) -> 
         }
     }
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(CONTROL_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -345,12 +348,12 @@ mod tests {
         // the stream handler is not formatter- or bearer-dependent.
         let wire = [
             fval::wire::op::TAGGED,
-            1,
-            CONTROL_COMPONENT as u8,
             2,
             SETTINGS_LIST as u8,
             3,
             7,
+            13,
+            CONTROL_COMPONENT as u8,
             fval::wire::op::BREAK,
         ];
         assert_eq!(decode_request(&wire), Some(Request::SettingsList));
@@ -359,11 +362,9 @@ mod tests {
     #[test]
     fn directed_control_is_not_executed_locally() {
         use fval::wire::op;
-        // {component: 1, method: settings.list, fields: {}, to: "e7"}
+        // {method: settings.list, fields: {}, to: "e7", cid: 1}
         let wire = [
             op::TAGGED,
-            1,
-            1,
             2,
             3,
             5,
@@ -373,6 +374,8 @@ mod tests {
             0x82,
             b'e',
             b'7',
+            13,
+            1,
             op::BREAK,
         ];
         assert_eq!(decode_request(&wire), None);

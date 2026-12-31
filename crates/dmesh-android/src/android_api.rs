@@ -14,8 +14,8 @@ use mesh::tagged::{NameOrTag, TaggedFields, TaggedRecord};
 use mesh::wire::TaggedRecordHandler;
 use fval::wire::{Decoder, Encoder, SliceSink, op};
 use frpc::envelope::{
-    Name, Record, decode as decode_envelope, encode_error_header, encode_numeric_error,
-    encode_numeric_response,
+    Record, decode as decode_envelope, decode_any as decode_any_envelope, encode_error_header,
+    encode_numeric_error, encode_numeric_response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,42 +23,42 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::power::BatteryState;
 
-pub const TELEMETRY_COMPONENT: u64 = 7;
+pub const RADIO_TELEMETRY_COMPONENT: u64 = 7;
 pub const NAN_STATUS_METHOD: u64 = 1;
 pub const NOW_METRICS_METHOD: u64 = 2;
 pub const NAN_METRICS_METHOD: u64 = 3;
 pub const UDP6_METRICS_METHOD: u64 = 4;
 pub const WIFI_LINK_METRICS_METHOD: u64 = 5;
-pub const BATTERY_METHOD: u64 = 6;
-pub const QUIC_METRICS_METHOD: u64 = 7;
-pub const QUIC_ASSOCIATIONS_METHOD: u64 = 8;
-pub const BEARERS_METHOD: u64 = 9;
-pub const MEMORY_METHOD: u64 = 10;
-pub const POWER_METHOD: u64 = 11;
-pub const RUNTIME_METHOD: u64 = 12;
-pub const DEVICE_METHOD: u64 = 13;
 
-pub const TELEMETRY_METHODS: [u64; 13] = [
+pub const RADIO_TELEMETRY_METHODS: [u64; 5] = [
     NAN_STATUS_METHOD,
     NOW_METRICS_METHOD,
     NAN_METRICS_METHOD,
     UDP6_METRICS_METHOD,
     WIFI_LINK_METRICS_METHOD,
+];
+
+pub const TELEMETRY_COMPONENT: u64 = mesh::generated_api_ids::COMPONENT_TELEMETRY as u64;
+pub const DEVICE_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_DEVICE as u64;
+pub const MEMORY_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_MEMORY as u64;
+pub const BATTERY_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_BATTERY as u64;
+pub const POWER_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_POWER as u64;
+pub const QUIC_METRICS_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_QUIC as u64;
+pub const QUIC_ASSOCIATIONS_METHOD: u64 =
+    mesh::generated_api_ids::METHOD_TELEMETRY_QUIC_ASSOCIATIONS as u64;
+pub const BEARERS_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_BEARERS as u64;
+
+pub const TELEMETRY_METHODS: [u64; 7] = [
+    DEVICE_METHOD,
+    MEMORY_METHOD,
     BATTERY_METHOD,
+    POWER_METHOD,
     QUIC_METRICS_METHOD,
     QUIC_ASSOCIATIONS_METHOD,
     BEARERS_METHOD,
-    MEMORY_METHOD,
-    POWER_METHOD,
-    RUNTIME_METHOD,
-    DEVICE_METHOD,
 ];
 
 pub const TELEMETRY_RESPONSE_MAX_BYTES: usize = 512;
-
-pub const DIAGNOSTIC_COMPONENT: u64 = 9;
-pub const DIAGNOSTIC_STATUS_METHOD: u64 = 1;
-pub const DIAGNOSTIC_SERVICES_METHOD: u64 = 2;
 
 pub const BLE_COMPONENT: u64 = 104;
 pub const BLE_SCAN_METHOD: u64 = 82;
@@ -122,8 +122,12 @@ pub mod methods {
         "wakeup",
     );
 
-    pub const TELEMETRY_NAN_STATUS: Method =
-        Method::new(TELEMETRY_COMPONENT, "telemetry", NAN_STATUS_METHOD, "nan_status");
+    pub const TELEMETRY_NAN_STATUS: Method = Method::new(
+        RADIO_TELEMETRY_COMPONENT,
+        "radio_telemetry",
+        NAN_STATUS_METHOD,
+        "nan_status",
+    );
     pub const TELEMETRY_BATTERY: Method =
         Method::new(TELEMETRY_COMPONENT, "telemetry", BATTERY_METHOD, "battery");
     pub const TELEMETRY_QUIC_METRICS: Method =
@@ -140,10 +144,6 @@ pub mod methods {
         Method::new(TELEMETRY_COMPONENT, "telemetry", MEMORY_METHOD, "memory");
     pub const TELEMETRY_DEVICE: Method =
         Method::new(TELEMETRY_COMPONENT, "telemetry", DEVICE_METHOD, "device");
-
-    pub const STATUS: Method = Method::new(DIAGNOSTIC_COMPONENT, "", DIAGNOSTIC_STATUS_METHOD, "status");
-    pub const SERVICES: Method =
-        Method::new(DIAGNOSTIC_COMPONENT, "", DIAGNOSTIC_SERVICES_METHOD, "services");
 
     pub const BLE_SCAN: Method = Method::new(BLE_COMPONENT, "ble", BLE_SCAN_METHOD, "scan");
     pub const BLE_STATUS: Method = Method::new(BLE_COMPONENT, "ble", BLE_STATUS_METHOD, "status");
@@ -171,15 +171,13 @@ pub mod methods {
     pub const COMPANION_UNPAIR: Method = Method::new(209, "companion", 2, "unpair");
 }
 
-/// Encode an empty, correlated read request for one telemetry method.
-pub fn encode_telemetry_request(method: u64, id: u64, out: &mut [u8]) -> Option<usize> {
-    if !TELEMETRY_METHODS.contains(&method) {
+/// Encode an empty, correlated read request for one radio-telemetry (component 7) method.
+pub fn encode_radio_telemetry_request(method: u64, id: u64, out: &mut [u8]) -> Option<usize> {
+    if !RADIO_TELEMETRY_METHODS.contains(&method) {
         return None;
     }
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(TELEMETRY_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(method).ok()?;
     e.uint(3).ok()?;
@@ -187,14 +185,38 @@ pub fn encode_telemetry_request(method: u64, id: u64, out: &mut [u8]) -> Option<
     e.uint(5).ok()?;
     e.begin_tagged().ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(RADIO_TELEMETRY_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
 
-/// Validate a decoded telemetry read request record.
-pub fn decode_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)> {
+/// Encode an empty, correlated read request for one telemetry (component 2002) method.
+pub fn encode_telemetry_request(method: u64, id: u64, out: &mut [u8]) -> Option<usize> {
+    if !TELEMETRY_METHODS.contains(&method) {
+        return None;
+    }
+    let mut e = Encoder::from_slice(out);
+    e.begin_tagged().ok()?;
+    e.uint(2).ok()?;
+    e.uint(method).ok()?;
+    e.uint(3).ok()?;
+    e.uint(id).ok()?;
+    e.uint(5).ok()?;
+    e.begin_tagged().ok()?;
+    e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(TELEMETRY_COMPONENT).ok()?;
+    e.end().ok()?;
+    Some(e.len())
+}
+
+/// Validate a decoded radio-telemetry (component 7) read request record.
+pub fn decode_radio_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)> {
     if record.to.is_some()
-        || record.component != Some(Name::Tag(TELEMETRY_COMPONENT))
+        || record.component.is_some()
+        || record.cid != Some(RADIO_TELEMETRY_COMPONENT as u32)
+        || record.event.is_some()
         || record.params.is_some()
         || record.data.is_some()
         || record.result.is_some()
@@ -202,10 +224,37 @@ pub fn decode_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)>
     {
         return None;
     }
-    let method = match record.method? {
-        Name::Tag(method) if TELEMETRY_METHODS.contains(&method) => method,
-        _ => return None,
-    };
+    let method = u64::from(record.method?);
+    if !RADIO_TELEMETRY_METHODS.contains(&method) {
+        return None;
+    }
+    if let Some(fields) = record.fields {
+        let mut d = Decoder::new(fields);
+        d.begin_tagged_or_map().ok()?;
+        if !d.at_container_end() || !d.is_finished() {
+            return None;
+        }
+    }
+    Some((method, record.id?))
+}
+
+/// Validate a decoded generic telemetry (component 2002) read request record.
+pub fn decode_telemetry_request_record(record: Record<'_>) -> Option<(u64, u64)> {
+    if record.to.is_some()
+        || record.component.is_some()
+        || record.cid != Some(TELEMETRY_COMPONENT as u32)
+        || record.event.is_some()
+        || record.params.is_some()
+        || record.data.is_some()
+        || record.result.is_some()
+        || record.error.is_some()
+    {
+        return None;
+    }
+    let method = u64::from(record.method?);
+    if !TELEMETRY_METHODS.contains(&method) {
+        return None;
+    }
     if let Some(fields) = record.fields {
         let mut d = Decoder::new(fields);
         d.begin_tagged_or_map().ok()?;
@@ -327,8 +376,6 @@ pub fn encode_device_status_response(id: u64, status: DeviceStatus<'_>) -> Optio
 
     let mut response = [0u8; 288];
     let response_len = encode_numeric_response(
-        DIAGNOSTIC_COMPONENT,
-        DIAGNOSTIC_STATUS_METHOD,
         id,
         &result[..result_len],
         &mut response,
@@ -898,21 +945,21 @@ pub fn decode_companion_unpair_cbor(
 
 /// Correlated success or error response helper for `component`/`method`.
 pub fn encode_result_or_error(
-    component: u64,
-    method: u64,
+    _component: u64,
+    _method: u64,
     id: u64,
     outcome: Result<Vec<u8>, String>,
 ) -> Option<Vec<u8>> {
     match outcome {
         Ok(result) => {
             let mut out = vec![0u8; result.len() + 48];
-            let used = encode_numeric_response(component, method, id, &result, &mut out)?;
+            let used = encode_numeric_response(id, &result, &mut out)?;
             out.truncate(used);
             Some(out)
         }
         Err(message) => {
             let mut out = vec![0u8; message.len() + 48];
-            let used = encode_numeric_error(component, method, id, message.as_bytes(), &mut out)?;
+            let used = encode_numeric_error(id, message.as_bytes(), &mut out)?;
             out.truncate(used);
             Some(out)
         }
@@ -1150,9 +1197,10 @@ impl AndroidRouter {
         if record.to.is_some() {
             return None;
         }
-        let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?) else {
+        if record.component.is_some() || record.event.is_some() {
             return None;
-        };
+        }
+        let (component, method) = (u64::from(record.cid?), u64::from(record.method?));
         let timeout_ms = record.timeout;
         let id = record.id;
         if let Some(entry) = self.lookup(component, method)
@@ -1205,8 +1253,11 @@ impl AndroidRouter {
         if record.to.is_some() {
             return framed.shutdown().await;
         }
-        let (Some(Name::Tag(component)), Some(Name::Tag(method))) =
-            (record.component, record.method)
+        if record.component.is_some() || record.event.is_some() {
+            return framed.shutdown().await;
+        }
+        let (Some(component), Some(method)) =
+            (record.cid.map(u64::from), record.method.map(u64::from))
         else {
             return framed.shutdown().await;
         };
@@ -1249,13 +1300,13 @@ impl AndroidRouter {
 }
 
 pub fn numeric_error_vec(
-    component: u64,
-    method: u64,
+    _component: u64,
+    _method: u64,
     id: u64,
     message: &[u8],
 ) -> Option<Vec<u8>> {
     let mut out = vec![0u8; message.len() + 48];
-    let used = encode_numeric_error(component, method, id, message, &mut out)?;
+    let used = encode_numeric_error(id, message, &mut out)?;
     out.truncate(used);
     Some(out)
 }
@@ -1406,7 +1457,7 @@ mod tests {
     async fn router_enforces_local_only_and_serves_gateway_and_streams() {
         let router = Arc::new(AndroidRouter::new());
         assert!(router.register(
-            methods::STATUS,
+            methods::TELEMETRY_DEVICE,
             SyncBytesFn(|request| {
                 let record = decode_envelope(request)?;
                 encode_device_status_response(
@@ -1419,22 +1470,6 @@ mod tests {
                         sta_ipv4: b"unavailable",
                     },
                 )
-            }),
-        ));
-        let router_for_services = router.clone();
-        assert!(router.register(
-            methods::SERVICES,
-            AsyncUnaryFn::new(move |request, _| {
-                let router = router_for_services.clone();
-                Box::pin(async move {
-                    let record = decode_envelope(&request)?;
-                    encode_result_or_error(
-                        DIAGNOSTIC_COMPONENT,
-                        DIAGNOSTIC_SERVICES_METHOD,
-                        record.id?,
-                        Ok(router.encode_service_catalog()),
-                    )
-                })
             }),
         ));
         assert!(router.register_local_only(
@@ -1477,8 +1512,8 @@ mod tests {
         });
         let mut req_buf = [0u8; 64];
         let req_len = frpc::envelope::encode_numeric_empty_request(
-            methods::STATUS_TEXT.component,
-            methods::STATUS_TEXT.method,
+            methods::STATUS_TEXT.component as u32,
+            methods::STATUS_TEXT.method as u32,
             11,
             &mut req_buf,
         )
@@ -1487,11 +1522,11 @@ mod tests {
             .await
             .unwrap();
         server_task.await.unwrap();
-        let decoded = decode_envelope(&raw_reply).unwrap();
+        let decoded = decode_any_envelope(&raw_reply).unwrap();
         assert_eq!(decoded.id, Some(11));
         assert!(decoded.error.is_some());
 
-        // Service catalog (`9/2`) lists registered methods sorted by (component, method).
+        // Service catalog lists registered methods sorted by (component, method).
         let catalog = router.encode_service_catalog();
         let mut d = Decoder::new(&catalog);
         d.begin_list().unwrap();
@@ -1500,7 +1535,7 @@ mod tests {
             d.skip().unwrap();
             catalog_count += 1;
         }
-        assert_eq!(catalog_count, 4);
+        assert_eq!(catalog_count, 3);
         assert!(d.is_finished());
     }
 

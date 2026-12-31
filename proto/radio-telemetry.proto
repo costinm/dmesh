@@ -1,0 +1,351 @@
+// Local radio-link telemetry data for NAN, ESP-NOW, raw UDP6, and Wi-Fi links.
+// Generic process, device, memory, battery, power, and QUIC/bearer telemetry lives in
+// `/ws/rust/ssh-mesh/proto/telemetry.proto`.
+syntax = "proto3";
+
+package mesh.radio_telemetry;
+
+import "c.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
+// Per-peer Wi-Fi link observation row (used in `links` on multi-station hosts).
+message WifiLink {
+  // Record schema version.
+  // Default: 1.
+  uint32 schema_version = 1 [(c.type) = "u8"];
+  // Linux interface index (`ifindex`).
+  // Default: 0.
+  uint32 interface_index = 2;
+  // Peer 6-byte MAC address.
+  // Default: empty.
+  bytes peer_mac = 3 [(mesh.api.format) = "mac"];
+  // Bytes received from the peer.
+  // Default: 0.
+  uint64 rx_bytes = 4 [(mesh.api.unit) = "B"];
+  // Bytes sent to the peer.
+  // Default: 0.
+  uint64 tx_bytes = 5 [(mesh.api.unit) = "B"];
+  // Packets received from the peer.
+  // Default: 0.
+  uint64 rx_packets = 6;
+  // Packets sent to the peer.
+  // Default: 0.
+  uint64 tx_packets = 7;
+  // Driver MAC transmit retries.
+  // Default: 0.
+  uint64 mac_tx_retries = 8;
+  // Driver MAC transmit failures.
+  // Default: 0.
+  uint64 mac_tx_failed = 9;
+  // Received frames dropped.
+  // Default: 0.
+  uint64 rx_dropped = 10;
+  // Receive airtime in microseconds.
+  // Default: 0.
+  uint64 rx_airtime_us = 11 [(mesh.api.unit) = "us"];
+  // Transmit airtime in microseconds.
+  // Default: 0.
+  uint64 tx_airtime_us = 12 [(mesh.api.unit) = "us"];
+  // Most recent signal strength in dBm.
+  // Default: 0.
+  int32 signal_dbm = 13 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Average signal strength in dBm.
+  // Default: 0.
+  int32 signal_avg_dbm = 14 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Most recent ACK signal strength in dBm.
+  // Default: 0.
+  int32 ack_signal_dbm = 15 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Average ACK signal strength in dBm.
+  // Default: 0.
+  int32 ack_signal_avg_dbm = 16 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Receive bitrate in kbit/s.
+  // Default: 0.
+  uint64 rx_bitrate_kbit_s = 17;
+  // Transmit bitrate in kbit/s.
+  // Default: 0.
+  uint64 tx_bitrate_kbit_s = 18;
+  // Driver-expected throughput in kbit/s.
+  // Default: 0.
+  uint64 expected_throughput_kbit_s = 19;
+  // Raw bearer frames received.
+  // Default: 0.
+  uint64 bearer_rx_frames = 20;
+  // Raw bearer receive drops.
+  // Default: 0.
+  uint64 bearer_rx_drops = 21;
+  // Raw bearer invalid frames.
+  // Default: 0.
+  uint64 bearer_rx_invalid = 22;
+  // UDP datagrams delivered from this bearer.
+  // Default: 0.
+  uint64 bearer_udp_delivered = 23;
+  // Neighbor advertisements sent.
+  // Default: 0.
+  uint64 bearer_ndp_advertisements = 24;
+  // Raw bearer transmit failures.
+  // Default: 0.
+  uint64 bearer_tx_failures = 25;
+  // Raw injection MAC completion failures.
+  // Default: 0.
+  uint64 raw_tx_completion_failures = 26;
+}
+
+// Local NAN attach, cluster, synchronization, and publish state.
+// Absent fields indicate values unavailable on this platform, never false or zero.
+message NanStatus {
+  // True when the local NAN adapter or runtime is attached and operational.
+  // Default: false.
+  bool active = 1;
+  // Current cluster identifier (6-byte cluster BSSID).
+  // Default: empty.
+  bytes cluster_id = 2 [(mesh.api.format) = "hex"];
+  // Current synchronization-master identifier, when exposed by the stack.
+  // Default: empty.
+  bytes sync_id = 3 [(mesh.api.format) = "hex"];
+  // True when periodic DMesh announce publication is active.
+  // Default: false.
+  bool publishing = 4;
+  // True when announce publication was requested and is still pending.
+  // Default: false.
+  bool publish_pending = 5;
+}
+
+// Local ESP-NOW submission, receive, admission, and drop counters (monotonic since boot).
+message NowStats {
+  // Calls made to the serialized ESP-NOW action sender.
+  // Default: 0.
+  uint64 tx_attempted = 1;
+  // NOW frames accepted by the driver (local submission only, not peer receipt).
+  // Default: 0.
+  uint64 tx_accepted = 2;
+  // NOW submissions rejected before driver acceptance.
+  // Default: 0.
+  uint64 tx_failed = 3;
+  // Received ESP-NOW frames dispatched.
+  // Default: 0.
+  uint64 rx_dispatched = 4;
+  // Received ESP-NOW action frames accepted.
+  // Default: 0.
+  uint64 rx_accepted = 5;
+  // Received ESP-NOW frames rejected.
+  // Default: 0.
+  uint64 rx_rejected = 6;
+  // Received self-echo frames filtered.
+  // Default: 0.
+  uint64 rx_self_echo = 7;
+  // Received ESP-NOW frames dropped.
+  // Default: 0.
+  uint64 rx_dropped = 8;
+  // NOW submissions refused due to temporary driver pressure.
+  // Default: 0.
+  uint64 tx_busy = 18;
+}
+
+// Local NAN beacon, SDF, Service Info, and Follow-up counters (monotonic since boot).
+message NanStats {
+  // NAN beacon frames received.
+  // Default: 0.
+  uint64 beacons = 1;
+  // NAN service discovery frames received.
+  // Default: 0.
+  uint64 sdfs = 2;
+  // NAN follow-up frames received.
+  // Default: 0.
+  uint64 followups_rx = 3;
+  // NAN follow-up frames queued for transmission.
+  // Default: 0.
+  uint64 followups_queued = 4;
+  // NAN follow-up frames sent.
+  // Default: 0.
+  uint64 followups_sent = 5;
+  // NAN follow-up frames dropped.
+  // Default: 0.
+  uint64 followups_dropped = 6;
+  // Service info attributes matched.
+  // Default: 0.
+  uint64 service_info_matched = 7;
+  // Service info items enqueued.
+  // Default: 0.
+  uint64 service_info_enqueued = 8;
+  // Service info items dropped.
+  // Default: 0.
+  uint64 service_info_dropped = 9;
+  // Service info items dispatched.
+  // Default: 0.
+  uint64 service_info_dispatched = 10;
+  // Active publish transmissions attempted.
+  // Default: 0.
+  uint64 active_publish_attempted = 11;
+  // Active publish transmissions sent.
+  // Default: 0.
+  uint64 active_publish_sent = 12;
+  // Active publish transmissions dropped.
+  // Default: 0.
+  uint64 active_publish_dropped = 13;
+  // Active discovery requests queued.
+  // Default: 0.
+  uint64 active_discovery_queued = 14;
+  // Active discovery Subscribe SDFs accepted by the driver.
+  // Default: 0.
+  uint64 active_discovery_sent = 15;
+  // Active discovery Subscribe SDF driver submission failures.
+  // Default: 0.
+  uint64 active_discovery_dropped = 16;
+}
+
+// Local raw IPv6 validation, UDP delivery, NDP, and TX counters (monotonic since boot).
+message Udp6Stats {
+  // Raw IPv6 frames received.
+  // Default: 0.
+  uint64 rx_frames = 1;
+  // Received frames dropped due to queue pressure.
+  // Default: 0.
+  uint64 rx_queue_drops = 2;
+  // Discovery datagrams or frames that failed validation.
+  // Default: 0.
+  uint64 rx_invalid = 3;
+  // UDP datagrams delivered.
+  // Default: 0.
+  uint64 udp_delivered = 4;
+  // Neighbor advertisements sent.
+  // Default: 0.
+  uint64 ndp_advertisements = 5;
+  // Transmit failures.
+  // Default: 0.
+  uint64 tx_failures = 6;
+  // Raw transmit completions reported.
+  // Default: 0.
+  uint64 raw_tx_completions = 7;
+  // Raw transmit completion failures reported.
+  // Default: 0.
+  uint64 raw_tx_completion_failures = 8;
+}
+
+// Optional per-peer Wi-Fi link observations.
+// Single-peer nodes populate top-level fields; multi-station hosts populate `links`.
+message WifiLinkStats {
+  // Record schema version.
+  // Default: 1.
+  uint32 schema_version = 1 [(c.type) = "u8"];
+  // Interface index.
+  // Default: 0.
+  uint32 interface_index = 2;
+  // Peer 6-byte MAC address.
+  // Default: empty.
+  bytes peer_mac = 3 [(mesh.api.format) = "mac"];
+  // Bytes received from the peer.
+  // Default: 0.
+  uint64 rx_bytes = 4 [(mesh.api.unit) = "B"];
+  // Bytes sent to the peer.
+  // Default: 0.
+  uint64 tx_bytes = 5 [(mesh.api.unit) = "B"];
+  // Packets received.
+  // Default: 0.
+  uint64 rx_packets = 6;
+  // Packets sent.
+  // Default: 0.
+  uint64 tx_packets = 7;
+  // Driver MAC transmit retries.
+  // Default: 0.
+  uint64 mac_tx_retries = 8;
+  // Driver MAC transmit failures.
+  // Default: 0.
+  uint64 mac_tx_failed = 9;
+  // Received frames dropped.
+  // Default: 0.
+  uint64 rx_dropped = 10;
+  // Receive airtime in microseconds.
+  // Default: 0.
+  uint64 rx_airtime_us = 11 [(mesh.api.unit) = "us"];
+  // Transmit airtime in microseconds.
+  // Default: 0.
+  uint64 tx_airtime_us = 12 [(mesh.api.unit) = "us"];
+  // Last signal strength in dBm.
+  // Default: 0.
+  int32 signal_dbm = 13 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Average signal strength in dBm.
+  // Default: 0.
+  int32 signal_avg_dbm = 14 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Last ACK signal strength in dBm.
+  // Default: 0.
+  int32 ack_signal_dbm = 15 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Average ACK signal strength in dBm.
+  // Default: 0.
+  int32 ack_signal_avg_dbm = 16 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Receive bitrate in kbit/s.
+  // Default: 0.
+  uint64 rx_bitrate_kbit_s = 17;
+  // Transmit bitrate in kbit/s.
+  // Default: 0.
+  uint64 tx_bitrate_kbit_s = 18;
+  // Driver-expected throughput in kbit/s.
+  // Default: 0.
+  uint64 expected_throughput_kbit_s = 19;
+  // Raw bearer frames received.
+  // Default: 0.
+  uint64 bearer_rx_frames = 20;
+  // Raw bearer receive drops.
+  // Default: 0.
+  uint64 bearer_rx_drops = 21;
+  // Raw bearer invalid frames.
+  // Default: 0.
+  uint64 bearer_rx_invalid = 22;
+  // UDP datagrams delivered from this bearer.
+  // Default: 0.
+  uint64 bearer_udp_delivered = 23;
+  // Neighbor advertisements sent.
+  // Default: 0.
+  uint64 bearer_ndp_advertisements = 24;
+  // Raw bearer transmit failures.
+  // Default: 0.
+  uint64 bearer_tx_failures = 25;
+  // Raw injection MAC completion failures.
+  // Default: 0.
+  uint64 raw_tx_completion_failures = 26;
+  // One row per peer for hosts tracking multiple stations.
+  // Default: empty.
+  repeated WifiLink links = 27;
+}
+
+message Empty {}
+
+// Local radio-link telemetry for NAN, NOW, UDP6, and Wi-Fi links.
+service RadioTelemetry {
+  option (mesh.api.component_id) = 7;
+
+  // Return local NAN attach, cluster, synchronization, and publish state.
+  rpc NanStatus(Empty) returns (NanStatus) {
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Return local ESP-NOW submission, receive, admission, and drop counters.
+  rpc Now(Empty) returns (NowStats) {
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Return local NAN beacon, SDF, Service Info, and Follow-up counters.
+  rpc Nan(Empty) returns (NanStats) {
+    option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Return local raw IPv6 validation, UDP delivery, NDP, and TX counters.
+  rpc Udp6(Empty) returns (Udp6Stats) {
+    option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Return optional per-peer Wi-Fi link observations.
+  rpc WifiLink(Empty) returns (WifiLinkStats) {
+    option (mesh.api.id) = 5;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+}

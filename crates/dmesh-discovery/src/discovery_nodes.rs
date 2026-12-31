@@ -54,11 +54,13 @@ impl Options {
     }
 }
 pub fn header(id: u64, out: &mut [u8]) -> Option<usize> {
-    tagged::encode_numeric_response(6, 9, id, &[op::TAGGED, 1, 1, op::BREAK], out)
+    tagged::encode_numeric_response(id, &[op::TAGGED, 1, 1, op::BREAK], out)
 }
 pub fn is_header(record: tagged::Record<'_>) -> bool {
-    record.component == Some(tagged::Name::Tag(6))
-        && record.method == Some(tagged::Name::Tag(9))
+    record.component.is_none()
+        && record.cid.is_none()
+        && record.method.is_none()
+        && record.event.is_none()
         && matches!(
             record.result,
             Some(&[op::TAGGED, 1, 1, op::BREAK]) | Some(&[op::MAP, 1, 1, op::BREAK])

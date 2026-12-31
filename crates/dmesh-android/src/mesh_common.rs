@@ -120,7 +120,6 @@ pub fn start_mesh(
     if let Some(h_port) = node.http_port() {
         let app_state = ssh_mesh::AppState {
             ssh_server: node.clone(),
-            target_http_address: None,
             ssh_client_manager: client_manager.clone(),
             web_root: Some(base_path.join("web")),
         };

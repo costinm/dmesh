@@ -18,7 +18,6 @@ use tracing::{debug, error, warn};
 /// may still override this through `LMESH_ANNOUNCE_INTERVAL_SECS`.
 const DEFAULT_ANNOUNCE_INTERVAL_SECS: u64 = 5 * 60;
 const ANNOUNCE_INTERVAL_ENV: &str = "LMESH_ANNOUNCE_INTERVAL_SECS";
-const RAW_WIFI_CHANNEL_ENV: &str = "LMESH_RAW_WIFI_CHANNEL";
 const MUX_UDS_ENV: &str = "LMESH_MUX_UDS";
 const AUTH_FILE_ENV: &str = "LMESH_AUTH_FILE";
 
@@ -86,28 +85,17 @@ static COMMON_REGISTRY: LazyLock<mesh::registry::ServiceRegistry> =
 pub type RegistryExtension =
     Box<dyn FnOnce(&Registry, &[u8], &Arc<LocalDiscovery>) + Send>;
 
-/// Who owns the Wi-Fi radio. `Internal` is this crate's `RadioService` (the
-/// experimental AP/NAN/NOW stack). `External` means the executable runs the radio
-/// itself (`rawnan`'s raw bearer) and registers every radio-facing method; this crate
-/// then neither starts the radio nor registers those methods.
-pub enum RadioOwner {
-    Internal(Arc<dyn crate::espnow_bearer::EspNowIngress>),
-    External,
-}
-
 /// Run the shared Linux mesh control plane.
 pub async fn run_mesh_service(
     defaults: RuntimeDefaults,
     now_mux: Option<quic_mux::TokioMux>,
     now_peer: Option<Arc<std::sync::atomic::AtomicU64>>,
     mux_acceptors: Vec<quic_mux::TokioMuxAcceptor>,
-    radio: RadioOwner,
     extend: RegistryExtension,
 ) -> Result<()> {
     let (trace_buffer, _trace_guard) = mesh::local_trace::init("lmesh");
     mesh::local_trace::serve("lmesh", trace_buffer.clone());
-    if let Err(error) = run_server(defaults, now_mux, now_peer, mux_acceptors, radio, extend).await
-    {
+    if let Err(error) = run_server(defaults, now_mux, now_peer, mux_acceptors, extend).await {
         // mesh-init intentionally discards child stderr in the production
         // service unit. Persist the startup failure in the service log so a
         // stale control socket is diagnosable without changing radio state or
@@ -123,11 +111,9 @@ async fn run_server(
     now_mux: Option<quic_mux::TokioMux>,
     now_peer: Option<Arc<std::sync::atomic::AtomicU64>>,
     mux_acceptors: Vec<quic_mux::TokioMuxAcceptor>,
-    radio: RadioOwner,
     extend: RegistryExtension,
 ) -> Result<()> {
     crate::mesh_core::note_service_started();
-    let external_radio = matches!(radio, RadioOwner::External);
     let mut discovery = LocalDiscovery::new(None).await?;
     // The shared LAN label is local configuration only. The wire announce
     // carries the resulting IPv6 address and this service's distinct UDP
@@ -144,60 +130,10 @@ async fn run_server(
     if let Some(peer) = now_peer {
         service.set_now_peer(peer);
     }
-    if let RadioOwner::Internal(ingress) = radio {
-        service.set_espnow_ingress(ingress);
-    }
-    // Netlink is only an advisory hint. A base-device event waits for the USB
-    // driver to settle, then runs the same presence-edge check as the periodic
-    // fallback. AP, monitor, carrier, and P2P events are ignored.
-    let owned_interfaces = service.wifi_owned_interfaces();
-    let owned_base_interfaces = owned_interfaces.names().to_vec();
-    let owns_wifi = !owned_base_interfaces.is_empty() && !external_radio;
-    if owns_wifi {
-        let (link_events, mut link_event_rx) = tokio::sync::mpsc::unbounded_channel();
-        std::thread::spawn(move || {
-            lmesh_wifi::recovery::watch_link_events(owned_interfaces, link_events)
-        });
-        let recovery_service = service.clone();
-        tokio::spawn(async move {
-            while let Some(event) = link_event_rx.recv().await {
-                let is_base = event
-                    .iface
-                    .as_deref()
-                    .is_some_and(|iface| owned_base_interfaces.iter().any(|owned| owned == iface));
-                if !is_base {
-                    continue;
-                }
-                sleep(Duration::from_secs(30)).await;
-                let result = recovery_service.reconcile_wifi_health();
-                if result.get("state").and_then(serde_json::Value::as_str)
-                    == Some("reappeared_reinitialized")
-                {
-                    warn!(?event, ?result, "lmesh_wifi_reappeared_reinitialized");
-                }
-            }
-        });
-        let presence_service = service.clone();
-        tokio::spawn(async move {
-            // Establish the initial presence state without disturbing an already
-            // initialized radio, then provide a five-minute fallback for missed
-            // USB/netlink events.
-            let _ = presence_service.reconcile_wifi_health();
-            loop {
-                sleep(Duration::from_secs(5 * 60)).await;
-                let result = presence_service.reconcile_wifi_health();
-                if result.get("state").and_then(serde_json::Value::as_str)
-                    == Some("reappeared_reinitialized")
-                {
-                    warn!(?result, "lmesh_wifi_periodic_reappeared_reinitialized");
-                }
-            }
-        });
-    }
     // One registry serves both the QUIC streams and the control socket.
     let public_key = discovery.public_key_bytes().to_vec();
     let extension_discovery = discovery.clone();
-    let cbor_handler = LmeshCborHandler::new(service.clone(), external_radio, move |registry| {
+    let cbor_handler = LmeshCborHandler::new(service.clone(), move |registry| {
         extend(registry, &public_key, &extension_discovery)
     });
     // QUIC streams route passive `ComponentDirectory` components first (single-pass
@@ -260,23 +196,6 @@ async fn run_server(
         }))
         .await;
     discovery.announce().await?;
-    let active_publish_started = Instant::now();
-    if owns_wifi {
-        match service.refresh_active_nan_publish(0) {
-            Ok(status) => debug!(?status, "rawnan_active_publish_configured"),
-            Err(error) => warn!(%error, "rawnan_active_publish_configure_failed"),
-        }
-        let channel = raw_wifi_channel();
-        // A Wi-Fi-owning lmesh launcher may opt into its local P2P/NAN fixture.
-        let p2p_started = service.start_default_p2p_go(channel);
-        if p2p_started.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-            debug!(?p2p_started, channel, "lmesh_default_p2p_nan_started");
-        } else {
-            warn!(?p2p_started, channel, "lmesh_default_p2p_nan_start_failed");
-        }
-    } else {
-        debug!("lmesh_udp_only_no_wifi_owner");
-    }
     debug!(
         public_key = %service.public_key_b64(),
         "service_started"
@@ -292,21 +211,6 @@ async fn run_server(
             }
         }
     });
-    // Keep NAN publish aligned with UDP multicast. Updating the descriptor
-    // makes it pending for the next DW; it does not send from this timer or
-    // change the permanent monitor fixture.
-    if owns_wifi {
-        let active_publish_service = service.clone();
-        tokio::spawn(async move {
-            loop {
-                sleep(Duration::from_secs(DEFAULT_ANNOUNCE_INTERVAL_SECS)).await;
-                let uptime_secs = active_publish_started.elapsed().as_secs();
-                if let Err(error) = active_publish_service.refresh_active_nan_publish(uptime_secs) {
-                    warn!(%error, "rawnan_active_publish_refresh_failed");
-                }
-            }
-        });
-    }
 
     let listen_path = standalone_listen_path(defaults)?;
     let listen_path = listen_path.to_string_lossy().into_owned();
@@ -378,21 +282,18 @@ fn announce_interval() -> Duration {
     Duration::from_secs(secs.unwrap_or(DEFAULT_ANNOUNCE_INTERVAL_SECS))
 }
 
-fn raw_wifi_channel() -> u8 {
-    std::env::var(RAW_WIFI_CHANNEL_ENV)
-        .ok()
-        .and_then(|value| value.parse::<u8>().ok())
-        .filter(|channel| (1..=13).contains(channel))
-        .unwrap_or(6)
-}
-
 fn parse_announce_interval_secs(value: &str) -> Option<u64> {
     let secs = value.trim().parse::<u64>().ok()?;
     (secs > 0).then_some(secs)
 }
 
 fn standalone_listen_path(defaults: RuntimeDefaults) -> Result<PathBuf> {
-    resolve_relative_path(PathBuf::from(defaults.control_socket))
+    let raw = std::env::var("LMESH_CONTROL_SOCKET")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| defaults.control_socket.to_owned());
+    resolve_relative_path(PathBuf::from(raw))
 }
 
 fn is_disabled_endpoint_value(value: &str) -> bool {
@@ -850,7 +751,7 @@ where
     };
     let is_component = envelope
         .component()
-        .is_some_and(|comp| components.has_component(comp));
+        .is_some_and(|comp| components.has_component(&comp));
     if is_component {
         let (_, remaining) = framed.into_parts();
         let boxed: Box<dyn mesh::MeshStream> = Box::new(stream);
@@ -968,7 +869,7 @@ impl StreamHandler for LmeshNodeStreamHandler {
             };
             let is_component = envelope
                 .component()
-                .is_some_and(|comp| self.components.has_component(comp));
+                .is_some_and(|comp| self.components.has_component(&comp));
             if is_component {
                 let (_, remaining) = framed.into_parts();
                 let (mut bridge_io, handler_io) = tokio::io::duplex(32 * 1024);
@@ -1019,7 +920,7 @@ fn control_request(bytes: &[u8]) -> Result<(mesh::tagged::TaggedRecord, Vec<u8>)
         for i in 0..root.len()? {
             let (key, value) = root.pair_at(i)?;
             let tag = key.as_u64()?;
-            if tag > 12 || tag == 0 || seen & (1 << tag) != 0 {
+            if tag > 14 || tag == 0 || seen & (1 << tag) != 0 {
                 return Err(fval::Error::Invalid);
             }
             seen |= 1 << tag;
@@ -1115,7 +1016,7 @@ async fn handle_seqpacket_connection(
                 && let mesh::tagged::NameOrTag::Tag(component) = record.component
                 && matches!(record.method, mesh::tagged::NameOrTag::Tag(_))
                 && !is_discovery_nodes_record(&record)
-                && !handler.components.has_component(frpc::envelope::Name::Tag(component.into()))
+                && !handler.components.has_component(&mesh::tagged::NameOrTag::Tag(component))
             {
                 let Some(reply) = handler.dispatch_numbered(&wire, ctx).await else {
                     let err = mesh::wire::response_error(
@@ -1157,21 +1058,12 @@ struct LmeshCborHandler {
 }
 
 impl LmeshCborHandler {
-    fn new(
-        service: Arc<LmeshService>,
-        external_radio: bool,
-        extend: impl FnOnce(&Registry),
-    ) -> Self {
+    fn new(service: Arc<LmeshService>, extend: impl FnOnce(&Registry)) -> Self {
         let components = Arc::new(mesh::ComponentDirectory::from_static(
             LMESH_COMPONENTS,
             service.clone(),
         ));
-        let registry = linux_registry(
-            service.clone(),
-            Arc::downgrade(&components),
-            external_radio,
-            extend,
-        );
+        let registry = linux_registry(service.clone(), Arc::downgrade(&components), extend);
         Self {
             service,
             components,
@@ -1222,86 +1114,25 @@ fn number_common_names_in_header(header: &[u8]) -> Option<Vec<u8>> {
 /// Host methods answered directly by [`host_component_response`].
 /// The host identity and settings methods every Linux node answers.
 const COMMON_HOST_METHODS: &[Method] = &[
-    methods::STATUS,
     methods::SETTINGS_GET,
     methods::SETTINGS_SET,
     methods::SETTINGS_LIST,
     methods::TELEMETRY_DEVICE,
 ];
 
-const HOST_METHODS: &[Method] = &[
-    methods::STATUS,
-    methods::SETTINGS_GET,
-    methods::SETTINGS_SET,
-    methods::SETTINGS_LIST,
-    methods::RADIO_TX,
-    methods::RADIO_CONTROL,
-    methods::RADIO_SNAPSHOT,
-    methods::RADIO_RESET_COUNTERS,
-    methods::NAN_PAIR_WAKEUP,
-    methods::TELEMETRY_DEVICE,
-];
-
-const fn lmesh(
-    component: u64,
-    component_name: &'static str,
-    method: u64,
-    name: &'static str,
-) -> Method {
-    Method::new(component, component_name, method, name)
-}
-
-/// Methods answered by the lmesh request adapter ([`decode_common_fields`]
-/// and `LmeshService::handle_request`): the common methods Linux implements
-/// plus the Linux-only and development methods.
-const REQUEST_METHODS: &[Method] = &[
-    methods::TRANSPORT_SET,
-    methods::DISCOVERY_ACTIVE,
-    methods::NAN_WAKEUP,
-    methods::TELEMETRY_NAN_STATUS,
-    lmesh(4, "lmesh", 8, "send"),
-    lmesh(4, "lmesh", 10, "messages.history"),
-    lmesh(221, "link", 30, "steer"),
-    lmesh(224, "object", 30, "nan.dry_run"),
-    lmesh(5, "wifi", 30, "interface.list"),
-    lmesh(5, "wifi", 31, "interface.up"),
-    lmesh(5, "wifi", 32, "interface.channel"),
-    lmesh(5, "wifi", 37, "ap.start_open"),
-    lmesh(5, "wifi", 38, "ap.stop"),
-    lmesh(5, "wifi", 40, "sta.join_open"),
-    lmesh(5, "wifi", 41, "sta.configure_ipv4"),
-];
-
-/// How a registered Linux method is executed.
-#[derive(Clone, Copy)]
-enum Executor {
-    Host,
-    Request,
-}
-
-/// A registered Linux handler: decode the tagged request, run it against the
+/// A registered Linux host handler: decode the tagged request, run it against the
 /// service, and answer with a correlated tagged record. A handler that
 /// returns `None` leaves the dispatcher to answer the shared numeric error.
 #[derive(Clone)]
 struct LinuxHandler {
     service: Arc<LmeshService>,
-    executor: Executor,
 }
 
 impl Handler for LinuxHandler {
     fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
         Box::pin(async move {
             let id = serde_json::Value::from(call.record.id?);
-            let response = match self.executor {
-                Executor::Host => host_component_response(&self.service, call.record)?,
-                Executor::Request => match decode_linux_fields(&call.record)
-                    .unwrap_or_else(|| decode_common_fields(call.record)) {
-                    Ok(request) => self.service.handle_request(request).await,
-                    Err(error) => {
-                        mesh::protocol::Response::err(format!("invalid request: {error}"))
-                    }
-                },
-            };
+            let response = host_component_response(&self.service, call.record)?;
             let response = if response.success {
                 mesh::wire::response_ok(id, response.data.unwrap_or(serde_json::Value::Null))
             } else {
@@ -1318,57 +1149,26 @@ impl Handler for LinuxHandler {
 }
 
 /// The registry for one lmesh service: every method Linux implements, and
-/// nothing else. `battery`, `power.snapshot`, `memory.snapshot` and the BLE
-/// scan/connect methods have no Linux source today and are not registered.
+/// nothing else. Radio-facing methods are registered by the executable via `extend`.
 fn linux_registry(
     service: Arc<LmeshService>,
-    components: std::sync::Weak<mesh::ComponentDirectory>,
-    external_radio: bool,
+    _components: std::sync::Weak<mesh::ComponentDirectory>,
     extend: impl FnOnce(&Registry),
 ) -> Arc<Registry> {
     Arc::new_cyclic(|this: &std::sync::Weak<Registry>| {
         let registry = Registry::new();
-        // With an external radio the executable registers every radio-facing method
-        // (and Linux has no extensions beyond the common API); only the host
-        // identity methods remain here.
-        let host: &[Method] = if external_radio { COMMON_HOST_METHODS } else { HOST_METHODS };
-        let request: &[Method] = if external_radio { &[] } else { REQUEST_METHODS };
-        for (list, executor) in [(host, Executor::Host), (request, Executor::Request)] {
-            for method in list {
-                let handler = LinuxHandler {
-                    service: service.clone(),
-                    executor,
-                };
-                let needs_auth = matches!(
-                    *method,
-                    methods::SETTINGS_SET
-                        | methods::RADIO_TX
-                        | methods::RADIO_CONTROL
-                        | methods::RADIO_RESET_COUNTERS
-                        | methods::NAN_PAIR_WAKEUP
-                        | methods::TRANSPORT_SET
-                ) || (!external_radio
-                    && method.component == 5
-                    && matches!(method.method, 31 | 32 | 37 | 38 | 40 | 41));
-                let registered = if needs_auth {
-                    registry.register(*method, Authorized(handler))
-                } else {
-                    registry.register(*method, handler)
-                };
-                assert!(registered, "lmesh method registered twice or table full");
-            }
+        for method in COMMON_HOST_METHODS {
+            let handler = LinuxHandler {
+                service: service.clone(),
+            };
+            let registered = if *method == methods::SETTINGS_SET {
+                registry.register(*method, Authorized(handler))
+            } else {
+                registry.register(*method, handler)
+            };
+            assert!(registered, "lmesh method registered twice or table full");
         }
-        register_telemetry(&registry, &service, external_radio);
-        assert!(
-            registry.register(
-                methods::SERVICES,
-                ServicesHandler {
-                    registry: this.clone(),
-                    components,
-                },
-            ),
-            "services registered twice"
-        );
+        register_telemetry(&registry, &service);
         assert!(
             registry.register_stream(
                 methods::DISCOVERY_NODES,
@@ -1386,9 +1186,9 @@ fn linux_registry(
 }
 
 /// The telemetry methods Linux has a source for, each an ordinary registered
-/// handler returning its generated struct (`API.md`). `bearers`, `power` and
-/// `runtime` have no Linux source and are not registered.
-fn register_telemetry(registry: &Registry, service: &Arc<LmeshService>, external_radio: bool) {
+/// handler returning its generated struct. Radio telemetry (`now`, `nan`, `udp6`,
+/// `wifi_link`, `nan_status`) is registered by the executable via `extend`.
+fn register_telemetry(registry: &Registry, service: &Arc<LmeshService>) {
     use crate::rpc_router as api;
     macro_rules! typed {
         ($method:expr, $request:ty, $call:ident) => {{
@@ -1404,16 +1204,6 @@ fn register_telemetry(registry: &Registry, service: &Arc<LmeshService>, external
                 "telemetry method registered twice"
             );
         }};
-    }
-    if !external_radio {
-        typed!(methods::TELEMETRY_NOW_METRICS, api::TelemetryNowRequest, telemetry_now);
-        typed!(methods::TELEMETRY_NAN_METRICS, api::TelemetryNanRequest, telemetry_nan);
-        typed!(methods::TELEMETRY_UDP6_METRICS, api::TelemetryUdp6Request, telemetry_udp6);
-        typed!(
-            methods::TELEMETRY_WIFI_LINK_METRICS,
-            api::TelemetryWifiLinkRequest,
-            telemetry_wifi_link
-        );
     }
     typed!(methods::TELEMETRY_MEMORY, api::TelemetryMemoryRequest, telemetry_memory);
     let quic = service.clone();
@@ -1534,10 +1324,30 @@ fn create_probe_component(service: &Arc<LmeshService>) -> Arc<dyn mesh::Componen
     Arc::new(ProbeComponentHandler(Arc::clone(service)))
 }
 
+const PROBE_METHODS: &[mesh::MethodSpec] = &[
+    mesh::MethodSpec {
+        name: "start",
+        id: 1,
+        execution: mesh::MethodExecution::Unary,
+    },
+    mesh::MethodSpec {
+        name: "handler",
+        id: 2,
+        execution: mesh::MethodExecution::Stream,
+    },
+];
+
+const COMPONENT_PROBE: mesh::ComponentSpec = mesh::ComponentSpec {
+    name: "probe",
+    id: Some(8),
+    version: 1,
+    methods: PROBE_METHODS,
+};
+
 /// Passively registered `lmesh` components in `.rodata`. Zero component handlers
 /// are instantiated at boot; each `create` function runs only on the first matching request.
 const LMESH_COMPONENTS: &[mesh::StaticComponent<Arc<LmeshService>>] = &[mesh::StaticComponent {
-    spec: &quic_tools::COMPONENT_PROBE,
+    spec: &COMPONENT_PROBE,
     create: create_probe_component,
 }];
 
@@ -1546,7 +1356,7 @@ const LMESH_COMPONENTS: &[mesh::StaticComponent<Arc<LmeshService>>] = &[mesh::St
 async fn dispatch_local_discovery_active(registry: &Registry) -> bool {
     let mut wire = [0; 48];
     let Some(len) = frpc::envelope::encode_numeric_empty_request(
-        methods::DISCOVERY_ACTIVE.component, methods::DISCOVERY_ACTIVE.method, 1, &mut wire,
+        methods::DISCOVERY_ACTIVE.component as u32, methods::DISCOVERY_ACTIVE.method as u32, 1, &mut wire,
     ) else {
         return false;
     };
@@ -1626,40 +1436,6 @@ impl MethodStreamHandler for DiscoveryNodesHandler {
     }
 }
 
-/// `services`: the methods this service's registry and passive [`mesh::ComponentDirectory`]
-/// hold, as `[component, method, name]` rows. Inspecting passive component specs never
-/// instantiates their handlers.
-#[derive(Clone)]
-struct ServicesHandler {
-    registry: std::sync::Weak<Registry>,
-    components: std::sync::Weak<mesh::ComponentDirectory>,
-}
-
-impl Handler for ServicesHandler {
-    fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
-        Box::pin(async move {
-            let id = mesh::cbor::decode_record(call.data).ok()?.id?;
-            let registry = self.registry.upgrade()?;
-            let mut rows: Vec<(u64, u64, String)> = registry
-                .methods()
-                .into_iter()
-                .map(|m| (m.component, m.method, m.wire_name()))
-                .collect();
-            if let Some(components) = self.components.upgrade() {
-                rows.extend(components.catalog_rows());
-            }
-            rows.sort_by_key(|(c, m, _)| (*c, *m));
-            rows.dedup_by_key(|(c, m, _)| (*c, *m));
-            let services = serde_json::Value::Array(
-                rows.into_iter()
-                    .map(|(c, m, name)| serde_json::json!([c, m, name]))
-                    .collect(),
-            );
-            mesh::cbor::encode_record(&mesh::wire::response_ok(id, services)).ok()
-        })
-    }
-}
-
 /// ssh-mesh's common methods, dispatched by number as tagged CBOR.
 #[derive(Clone, Copy)]
 struct CommonHandler;
@@ -1696,11 +1472,7 @@ impl LmeshCborHandler {
                 dmesh_discovery::discovery::inventory_json(&view),
             )));
         }
-        let comp_name = match &record.component {
-            mesh::tagged::NameOrTag::Name(s) => frpc::envelope::Name::Text(s.as_bytes()),
-            mesh::tagged::NameOrTag::Tag(t) => frpc::envelope::Name::Tag(u64::from(*t)),
-        };
-        if self.components.has_component(comp_name) {
+        if self.components.has_component(&record.component) {
             return mesh::wire::TaggedRecordHandler::handle_record(&*self.components, record).await;
         }
         let request = mesh::cbor::encode_record(&number_common_names(record))?;
@@ -1818,24 +1590,17 @@ fn record_keeps_to_as_local_argument(record: &mesh::tagged::TaggedRecord) -> boo
 
 /// Decode shared host operations directly from the borrowed FVal2 envelope.
 fn host_component_response(
-    service: &crate::mesh_core::LmeshService,
+    _service: &crate::mesh_core::LmeshService,
     record: frpc::envelope::Record<'_>,
 ) -> Option<mesh::protocol::Response> {
     use dmesh_discovery::control::{self, Request};
-    use dmesh_rawnan::raw_wifi::{self, RawWifiInterface, RawWifiLabRequest};
-    use frpc::envelope::Name;
     use mesh::protocol::Response;
 
-    let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?)
-    else {
+    if record.component.is_some() || record.event.is_some() {
         return None;
-    };
+    }
+    let (component, method) = (u64::from(record.cid?), u64::from(record.method?));
     let response = match (component, method) {
-        // Connection diagnostics (`services` is `ServicesHandler`).
-        (
-            crate::rpc_router::DIAGNOSTIC_COMPONENT,
-            crate::rpc_router::DIAGNOSTIC_STATUS_METHOD,
-        ) => service.host_status(),
         // Common control-plane settings, backed by the shared settings store.
         (control::CONTROL_COMPONENT, control::SETTINGS_GET | control::SETTINGS_SET | control::SETTINGS_LIST) =>
             match control::decode_record(record) {
@@ -1845,40 +1610,7 @@ fn host_component_response(
                 Some(Request::SettingsList) => host_settings_list(),
                 _ => Response::err("invalid settings request"),
             },
-        // Raw-radio laboratory surface.
-        (
-            dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
-            dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_TX,
-        ) => match raw_wifi::decode_raw_wifi_tx_record(record) {
-            Ok(tx) => service.host_radio_tx_local(
-                (tx.interface == RawWifiInterface::Ap).then(|| "ap".to_owned()),
-                tx.channel, tx.frame, raw_wifi_rate_mbps(tx.rate as u64)),
-            Err(e) => Response::err(e),
-        },
-        (
-            dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
-            dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_CONTROL,
-        ) => match raw_wifi::decode_raw_wifi_handler_record(record) {
-            Ok(RawWifiLabRequest::Control(fields)) => service.host_radio_control(&fields),
-            _ => Response::err("invalid radio.control request"),
-        },
-        (
-            dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
-            dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_SNAPSHOT,
-        ) => service.host_radio_snapshot(),
-        (
-            dmesh_rawnan::raw_wifi::RAW_WIFI_COMPONENT,
-            dmesh_rawnan::raw_wifi::RAW_WIFI_METHOD_RESET_COUNTERS,
-        ) => service.host_radio_reset_counters(),
-        // Directed pairing wake.
-        (
-            dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-            dmesh_discovery::announce::ANNOUNCE_NAN_PAIR_WAKEUP,
-        ) => match dmesh_discovery::announce::decode_nan_pair_wakeup_request(record) {
-            Some(to) => service.host_pair_wakeup(&wake_target(to)),
-            None => mesh::protocol::Response::err("nan.pair_wakeup requires to"),
-        },
-        // Host identity.
+        // Host identity & uptime (mesh.telemetry 2002/1).
         (
             crate::rpc_router::TELEMETRY_COMPONENT,
             crate::rpc_router::DEVICE_METHOD,
@@ -1954,115 +1686,28 @@ fn host_settings_list() -> mesh::protocol::Response {
     }
 }
 
-/// Map the shared raw-rate enum onto a physical Mbps value. `0` is Auto.
-fn raw_wifi_rate_mbps(rate: u64) -> Option<u8> {
-    match rate {
-        1 => Some(6),
-        2 => Some(9),
-        3 => Some(12),
-        4 => Some(18),
-        5 => Some(24),
-        6 => Some(36),
-        7 => Some(48),
-        8 => Some(54),
-        _ => None,
-    }
-}
-
-fn wake_target([a, b, c, d, e, f]: [u8; 6]) -> String {
-    format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
-}
-
-/// Host service identity for the shared firmware-identity surface.
+/// Host service identity and uptime for `mesh.telemetry` (`2002/1`).
 fn host_device_telemetry() -> mesh::protocol::Response {
     mesh::protocol::Response::ok_with_data(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "cpu_type": std::env::consts::ARCH,
         "role": "linux",
         "total_ram_bytes": dmesh_discovery::host_total_ram_bytes(),
+        "uptime_secs": crate::mesh_core::service_uptime_secs(),
     }))
 }
 
-// Decode Linux-only methods from the borrowed FVal fields. Common methods
-// have their own adapters and must not be claimed by this dispatcher.
-fn decode_linux_fields(
-    record: &frpc::envelope::Record<'_>,
-) -> Option<Result<crate::mesh_core::Request>> {
-    use crate::mesh_core::{Request, api::*};
-    use frpc::envelope::Name;
-    use fval::wire::op;
-    let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?) else {
-        return None;
-    };
-    let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
-    macro_rules! decode {
-        ($ty:ty) => {
-            match <$ty>::decode_cbor(fields) {
-                Ok(req) => req,
-                Err(err) => return Some(Err(anyhow::Error::msg(err))),
-            }
-        };
-    }
-    macro_rules! required {
-        ($value:expr) => {
-            match $value {
-                Some(v) => v,
-                None => return Some(Err(anyhow::anyhow!("{} is required", stringify!($value)))),
-            }
-        };
-    }
-    Some(Ok(match (component, method) {
-        (4, 8) => {
-            let r = decode!(LmeshSendRequest);
-            Request::Send { radio: r.radio, destination: r.destination, payload: required!(r.payload) }
-        }
-        (4, 10) => {
-            let r = decode!(LmeshMessagesHistoryRequest);
-            Request::MessagesHistory { keys: r.keys, limit: r.limit.map(|n| n.min(usize::MAX as u64) as usize) }
-        }
-        (221, 30) => {
-            let r = decode!(LinkSteerRequest);
-            Request::LinkSteer { node: r.node, radio: r.radio, reason: r.reason }
-        }
-        (224, 30) => {
-            let r = decode!(ObjectNanDryRunRequest);
-            return Some((|| Ok(Request::ObjectNanDryRun {
-                image_size: r.image_size.context("image_size is required")?.try_into()?,
-                mtu: r.mtu.map(usize::try_from).transpose()?,
-            }))());
-        }
-        (5, 30) => Request::WifiInterfaceList,
-        (5, 31) => Request::WifiInterfaceUp { iface: decode!(WifiInterfaceUpRequest).iface },
-        (5, 32) => {
-            let r = decode!(WifiInterfaceChannelRequest);
-            Request::WifiInterfaceChannel { iface: r.iface, channel: required!(r.channel) }
-        }
-        (5, 37) => {
-            let r = decode!(WifiApStartOpenRequest);
-            Request::WifiApStartOpen { iface: r.iface, ssid: r.ssid, channel: r.channel,
-                ht40: r.ht40, beacon_interval_tu: r.beacon_interval_tu }
-        }
-        (5, 38) => Request::WifiApStop { iface: decode!(WifiApStopRequest).iface },
-        (5, 40) => {
-            let r = decode!(WifiStaJoinOpenRequest);
-            Request::WifiStaJoinOpen { iface: r.iface, ssid: required!(r.ssid) }
-        }
-        (5, 41) => {
-            let r = decode!(WifiStaConfigureIpv4Request);
-            Request::WifiStaConfigureIpv4 { iface: r.iface, address: required!(r.address), prefix: r.prefix }
-        }
-        _ => return None,
-    }))
-}
-
+#[cfg(test)]
 fn decode_common_fields(record: frpc::envelope::Record<'_>) -> Result<crate::mesh_core::Request> {
     use crate::mesh_core::{Request, TransportFlagRequest, TransportKindRequest};
     use crate::rpc_router::{DiscoveryActiveRequest, TaggedCbor, TransportSetRequest};
     use dmesh_discovery::{announce, control};
-    use frpc::envelope::Name;
     use fval::wire::op;
     let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
-    let (Some(Name::Tag(component)), Some(Name::Tag(method))) = (record.component, record.method) else {
+    if record.component.is_some() || record.event.is_some() {
+        anyhow::bail!("numeric method required");
+    }
+    let (Some(component), Some(method)) = (record.cid.map(u64::from), record.method.map(u64::from)) else {
         anyhow::bail!("numeric method required");
     };
     Ok(match (component, method) {
@@ -2085,17 +1730,21 @@ fn decode_common_fields(record: frpc::envelope::Record<'_>) -> Result<crate::mes
             let r = DiscoveryActiveRequest::decode_cbor(fields).map_err(anyhow::Error::msg)?;
             Request::DiscoveryActive {
                 medium: r.medium,
-                to: record.to.and_then(|n| n.as_str()).map(str::to_owned).or(r.to),
+                to: record.to.map(str::to_owned).or(r.to),
             }
         }
         (announce::ANNOUNCE_COMPONENT, announce::ANNOUNCE_NAN_WAKEUP) => {
             let to = match record.to {
-                Some(n) => n.as_str().context("invalid wake target")?.to_owned(),
-                None => wake_target(announce::decode_nan_wakeup_request(record).context("invalid wake target")?),
+                Some(n) => n.to_owned(),
+                None => {
+                    let [a, b, c, d, e, f] = announce::decode_nan_wakeup_request(record)
+                        .context("invalid wake target")?;
+                    format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
+                }
             };
             Request::NanWakeup { to }
         }
-        (crate::rpc_router::TELEMETRY_COMPONENT, crate::rpc_router::NAN_STATUS_METHOD) => Request::NanStatus,
+        (crate::rpc_router::RADIO_TELEMETRY_COMPONENT, crate::rpc_router::NAN_STATUS_METHOD) => Request::NanStatus,
         _ => anyhow::bail!("unsupported lmesh request"),
     })
 }
@@ -2108,7 +1757,7 @@ mod tests {
     fn decode_lmesh_tagged_request(record: &mesh::tagged::TaggedRecord) -> Result<crate::mesh_core::Request> {
         let wire = mesh::cbor::encode_record(record)?;
         let envelope = frpc::envelope::decode(&wire).context("invalid FVal2 request")?;
-        decode_linux_fields(&envelope).unwrap_or_else(|| decode_common_fields(envelope))
+        decode_common_fields(envelope)
     }
 
     fn edge_catalog() -> Arc<mesh::catalog::ResolvedCatalog> {
@@ -2129,7 +1778,7 @@ mod tests {
         let transport = test_catalog()
             .parse_argv(
                 "transport.set",
-                &["--mode=6".into(), "--iface=wlan0".into()],
+                &["--sta=1".into(), "--iface=wlan0".into()],
             )
             .unwrap();
         assert!(matches!(
@@ -2143,7 +1792,7 @@ mod tests {
         let catalog = public_tools_json();
         let tools = catalog.as_array().unwrap();
         let mut seen = std::collections::HashSet::new();
-        for method in HOST_METHODS.iter().chain(REQUEST_METHODS) {
+        for method in COMMON_HOST_METHODS.iter() {
             assert!(
                 seen.insert((method.component, method.method)),
                 "{} is registered twice",
@@ -2251,7 +1900,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            frpc::envelope::decode(&network)
+            frpc::envelope::decode_any(&network)
                 .unwrap()
                 .error
                 .is_some()
@@ -2315,7 +1964,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(visible.contains(&"discovery.nodes"));
         assert!(visible.contains(&"discovery.active"));
-        assert!(visible.contains(&"transport.set"));
+        assert!(visible.contains(&"net.status"));
         assert!(!visible.contains(&"wifi.raw.send"));
         assert!(!visible.contains(&"wifi.rawnan.status"));
         assert!(!visible.contains(&"lmesh.nodes"));
@@ -2326,14 +1975,21 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>();
+        assert!(names.contains(&"transport.set"));
         assert!(names.contains(&"probe.start"));
         assert!(names.contains(&"probe.handler"));
-        assert!(names.contains(&"telemetry.nan_status"));
+        assert!(names.contains(&"radio_telemetry.nan_status"));
+        assert!(names.contains(&"telemetry.device"));
+        assert!(names.contains(&"telemetry.memory"));
         assert!(names.contains(&"settings.get"));
         assert!(names.contains(&"settings.set"));
         assert!(names.contains(&"settings.list"));
-        assert!(names.contains(&"radio.snapshot"));
-        assert!(names.contains(&"radio.control"));
+        assert!(names.contains(&"net.wifi_scan"));
+        assert!(names.contains(&"ble.status"));
+        assert!(names.contains(&"uart.list"));
+        assert!(!names.contains(&"diagnostic.status"));
+        assert!(!names.contains(&"diagnostic.services"));
+        assert!(!names.contains(&"uart.discover"));
         assert!(!names.contains(&"lmesh.nodes"));
         assert!(!names.contains(&"lmesh.neighbors"));
         for retired in [
@@ -2344,6 +2000,15 @@ mod tests {
             "lmesh.status",
             "lmesh.links.list",
             "lmesh.ping",
+            "lmesh.send",
+            "link.steer",
+            "object.nan_dry_run",
+            "wifi.interface_list",
+            "radio.snapshot",
+            "radio.control",
+            "boot.recovery",
+            "module.status",
+            "runtime.reset",
             "wifi.rawnan.status",
             "wifi.raw.metrics",
             "wifi.raw.send",
@@ -2360,65 +2025,43 @@ mod tests {
     #[test]
     fn catalog_declares_the_safe_fleet_stream_matrix() {
         let catalog = public_tools_json();
-        let selected = catalog
+        let catalog_names: std::collections::BTreeSet<&str> = catalog
             .as_array()
             .unwrap()
             .iter()
-            .filter(|tool| {
-                tool.get("x-check-all")
-                    .is_some_and(serde_json::Value::is_object)
-            })
             .filter_map(|tool| tool["name"].as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-
-        let expected = [
-            "discovery.nodes",
-            "probe.start",
-            "radio.snapshot",
-            "services",
-            "settings.get",
-            "settings.list",
-            "status",
-            "telemetry.bearers",
-            "telemetry.memory",
-            "telemetry.nan",
-            "telemetry.nan_status",
-            "telemetry.now",
-            "telemetry.power",
-            "telemetry.runtime",
-            "telemetry.udp6",
-            "telemetry.wifi_link",
-            "wifi.scan",
-        ]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(selected, expected);
-        let probe = catalog
-            .as_array()
-            .unwrap()
+            .collect();
+        let check_all_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/check-all.json");
+        let matrix: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&check_all_path).unwrap()).unwrap();
+        let entries = matrix.as_array().unwrap();
+        assert!(entries.len() >= 15);
+        for entry in entries {
+            let method = entry["method"].as_str().unwrap();
+            assert!(
+                catalog_names.contains(method),
+                "check-all method {method} missing from edge schema"
+            );
+            assert!(
+                entry["platforms"]
+                    .as_array()
+                    .is_some_and(|platforms| !platforms.is_empty()),
+                "{method} needs an explicit supported-platform list"
+            );
+        }
+        let probe = entries
             .iter()
-            .find(|tool| tool["name"] == "probe.start")
-            .expect("probe must be catalogued for fleet checks");
+            .find(|entry| entry["method"] == "probe.start")
+            .expect("probe must be in check-all.json");
         assert_eq!(
-            probe["x-check-all"],
+            probe["params"],
             serde_json::json!({"bytes": 65536, "packet_size": 1024, "parallel_streams": 1})
         );
         assert_eq!(
-            probe["x-check-all-platforms"],
+            probe["platforms"],
             serde_json::json!(["esp32", "host", "android"])
         );
-        for tool in catalog.as_array().unwrap().iter().filter(|tool| {
-            tool.get("x-check-all")
-                .is_some_and(serde_json::Value::is_object)
-        }) {
-            assert!(
-                tool.get("x-check-all-platforms")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|platforms| !platforms.is_empty()),
-                "{} needs an explicit supported-platform list",
-                tool["name"].as_str().unwrap_or("unnamed")
-            );
-        }
     }
 
     #[test]
@@ -2514,7 +2157,7 @@ mod tests {
         use fval::wire::Encoder;
         let mut e = Encoder::to_vec();
         e.begin_tagged().unwrap();
-        for (key, value) in [(1, 5), (2, 32), (3, 42)] {
+        for (key, value) in [(2, 32), (3, 42)] {
             e.u64(key).unwrap();
             e.u64(value).unwrap();
         }
@@ -2534,6 +2177,8 @@ mod tests {
         e.bytes(b"peer").unwrap();
         e.u64(10).unwrap();
         e.bytes(b"\xff\0").unwrap();
+        e.u64(13).unwrap();
+        e.u64(5).unwrap();
         e.end().unwrap();
         let flat = fval::flat::from_wire_value(&e.finish_vec()).unwrap();
         let (header, wire) = control_request(&flat).unwrap();
@@ -2560,31 +2205,6 @@ mod tests {
     }
 
     #[test]
-    fn local_wifi_method_uses_generated_numeric_tags() {
-        use crate::mesh_core::api::WifiInterfaceChannelRequest;
-        use frpc::envelope::{Name, Record};
-        let fields = WifiInterfaceChannelRequest {
-            iface: Some("wlan0".into()),
-            channel: Some(6),
-        }.encode_cbor();
-        let mut record = Record {
-            component: Some(Name::Tag(5)),
-            method: Some(Name::Tag(32)),
-            fields: Some(&fields),
-            ..Default::default()
-        };
-        assert!(matches!(
-            decode_linux_fields(&record).unwrap().unwrap(),
-            crate::mesh_core::Request::WifiInterfaceChannel { channel: 6, iface: Some(iface) }
-                if iface == "wlan0"
-        ));
-        record.fields = None;
-        assert!(decode_linux_fields(&record).unwrap().is_err());
-        record.method = Some(Name::Tag(999));
-        assert!(decode_linux_fields(&record).is_none());
-    }
-
-    #[test]
     fn active_discovery_keeps_its_explicit_path_local() {
         let mut record = test_catalog()
             .record_from_value("discovery.active", &serde_json::json!({}))
@@ -2592,42 +2212,6 @@ mod tests {
         record.id = Some(serde_json::json!(1));
         record.to = Some(serde_json::json!("udp://[fe80::44]:3339"));
         assert!(record_keeps_to_as_local_argument(&record));
-    }
-
-    #[test]
-    fn radio_tx_edge_encoder_converts_hex_input_to_bytes() {
-        let catalog = public_tools_json();
-        let tool = catalog
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == "radio.tx")
-            .unwrap();
-        assert_eq!(tool["inputSchema"]["properties"]["frame"]["type"], "string");
-        assert_eq!(tool["inputSchema"]["properties"]["frame"]["format"], "hex");
-
-        // Text-to-byte conversion belongs at the caller's edge.
-        let mut record = test_catalog()
-            .record_from_value(
-                "radio.tx",
-                &serde_json::json!({
-                    "id": 43,
-                    "to": "e9",
-                    "frame": "hex:d000ffffffff00112233445566778899aabbccddeeff00112233445566",
-                    "channel": 6,
-                    "interface": 1,
-                    "rate": 6,
-                }),
-            )
-            .unwrap();
-        record.to = None;
-        let wire = test_catalog().encode_request(&record).unwrap();
-        let request = dmesh_rawnan::raw_wifi::decode_raw_wifi_tx_record(
-            frpc::envelope::decode(&wire).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(request.channel, 6);
-        assert_eq!(request.frame[0], 0xd0);
     }
 
     #[tokio::test]
@@ -2850,7 +2434,7 @@ mod tests {
     async fn passive_probe_component_stays_unloaded_at_boot_and_serves_named_and_numeric_mux_streams() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use quic_tools::{
-            ProbeDirection, ProbeServiceRequest, exchange, probe_duplex, probe_stream,
+            ProbeDirection, ProbeServiceRequest, probe_duplex, probe_stream,
         };
 
         struct StreamOnlyProbeComponent;
@@ -2879,7 +2463,7 @@ mod tests {
 
         const TEST_COMPONENTS: &[mesh::StaticComponent<Arc<AtomicUsize>>] =
             &[mesh::StaticComponent {
-                spec: &quic_tools::COMPONENT_PROBE,
+                spec: &COMPONENT_PROBE,
                 create: create_counted_probe,
             }];
 
@@ -2891,17 +2475,9 @@ mod tests {
         assert_eq!(instantiations.load(Ordering::SeqCst), 0);
         assert!(!components.is_active("probe"));
 
-        let comp_weak = Arc::downgrade(&components);
-        let registry = Arc::new_cyclic(|this: &std::sync::Weak<Registry>| {
+        let registry = Arc::new({
             let r = Registry::new();
             register_common_methods(&r);
-            assert!(r.register(
-                methods::SERVICES,
-                ServicesHandler {
-                    registry: this.clone(),
-                    components: comp_weak,
-                },
-            ));
             r
         });
 
@@ -2938,22 +2514,11 @@ mod tests {
         let (mux, _acc) =
             quic_mux::TokioMux::client(tcp_stream, quic_mux::TokioMuxConfig::default());
 
-        // 1. Querying `services` lists `[8, 1, "probe.start"]` and `[8, 2, "probe.handler"]`
-        //    from passive `.rodata` metadata WITHOUT instantiating `StreamOnlyProbeComponent`!
-        let services_req = mesh::cbor::encode_record(&mesh::tagged::TaggedRecord {
-            component: mesh::tagged::NameOrTag::Tag(methods::SERVICES.component as u32),
-            method: mesh::tagged::NameOrTag::Tag(methods::SERVICES.method as u32),
-            id: Some(serde_json::json!(41)),
-            ..Default::default()
-        })
-        .unwrap();
-        let mut s_srv = mux.open_bidi().await.unwrap();
-        let raw_srv = exchange(&mut s_srv, &[&services_req]).await.unwrap();
-        let srv_reply = mesh::cbor::decode_record(&raw_srv).unwrap();
-        let srv_rows = srv_reply.result.unwrap();
-        let rows = srv_rows.as_array().unwrap();
-        assert!(rows.contains(&serde_json::json!([8, 1, "probe.start"])));
-        assert!(rows.contains(&serde_json::json!([8, 2, "probe.handler"])));
+        // 1. Inspecting passive `.rodata` metadata lists `[8, 1, "probe.start"]` and
+        //    `[8, 2, "probe.handler"]` WITHOUT instantiating `StreamOnlyProbeComponent`!
+        let passive_rows = components.catalog_rows();
+        assert!(passive_rows.contains(&(8, 1, "probe.start".to_owned())));
+        assert!(passive_rows.contains(&(8, 2, "probe.handler".to_owned())));
         assert_eq!(instantiations.load(Ordering::SeqCst), 0);
         assert!(!components.is_active("probe"));
 
@@ -2967,7 +2532,7 @@ mod tests {
         enc.uint(1).unwrap();
         enc.bytes(b"probe").unwrap();
         enc.uint(2).unwrap();
-        enc.bytes(b"handler").unwrap();
+        enc.uint(quic_tools::PROBE_HANDLER).unwrap();
         enc.uint(3).unwrap();
         enc.uint(301).unwrap();
         enc.uint(5).unwrap();
@@ -3020,7 +2585,7 @@ mod tests {
         use mesh::wire::TaggedRecordHandler as _;
         let discovery = Arc::new(LocalDiscovery::new(None).await.unwrap());
         let service = Arc::new(LmeshService::new(discovery));
-        let handler = LmeshCborHandler::new(service, true, |_| {});
+        let handler = LmeshCborHandler::new(service, |_| {});
 
         for (component, method) in [
             (
@@ -3132,7 +2697,7 @@ mod tests {
         let current_uid = unsafe { libc::getuid() };
         let discovery = Arc::new(LocalDiscovery::new(None).await.unwrap());
         let service = Arc::new(LmeshService::new(discovery));
-        let handler = LmeshCborHandler::new(service, true, |registry| {
+        let handler = LmeshCborHandler::new(service, |registry| {
             registry.register(Method::new(99, "test", 2, "auth_echo"), Authorized(PeerEcho));
         });
 
@@ -3185,7 +2750,7 @@ mod tests {
 
         // (b) Explicit delegate with `*.example.com`: valid succeeds w/ uid cleared, bad/missing rejected.
         let scoped_auth = Arc::new(mesh::auth::AuthConfig {
-            peers: vec![mesh::auth::PeerConfig {
+            peers: vec![mesh::auth::AuthPeer {
                 uid: Some(current_uid),
                 delegate: Some("*.example.com".to_owned()),
                 ..Default::default()
@@ -3228,7 +2793,7 @@ mod tests {
 
         // (c) Wildcard delegate forwarding `anon`: public succeeds; Authorized & forward_record fail.
         let wildcard_auth = Arc::new(mesh::auth::AuthConfig {
-            peers: vec![mesh::auth::PeerConfig {
+            peers: vec![mesh::auth::AuthPeer {
                 uid: Some(current_uid),
                 delegate: Some("*".to_owned()),
                 ..Default::default()

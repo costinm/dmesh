@@ -97,7 +97,6 @@ fn discovery_device_domain() -> Option<String> {
 // The Wi-Fi crate owns the radio implementation. Re-export the wire protocol
 // here so existing Android/JNI callers keep the established lmesh path.
 pub use lmesh_wifi::radio_protocol;
-pub mod api;
 
 /// Shared mesh discovery endpoint. Both supervised host services join it.
 pub const DISCOVERY_MULTICAST_PORT: u16 = 5227;
@@ -1558,12 +1557,8 @@ impl LmeshService {
         }
         let discovery_key = mesh_discovery_key(destination);
         let target = discovery_key.as_deref().unwrap_or(destination);
-        // The service's own default port, for a peer that advertises none (an
-        // ESP uses its raw UDP6 listener port).
-        let default_port = std::env::var("LMESH_OBJECT_SERVER_PORT")
-            .ok()
-            .and_then(|value| value.parse::<u16>().ok())
-            .unwrap_or(STABLE_WIFI_UDP_PORT);
+        // Fixed cross-platform DMesh UDP port when a peer advertises none.
+        let default_port = STABLE_WIFI_UDP_PORT;
         match self.discovery.engine().resolve_udp_in(
             target,
             default_port,
@@ -2146,16 +2141,7 @@ pub(crate) async fn scan_esp_uart_observers(
         });
     }
 
-    let mut ports: Vec<String> = std::env::var("LMESH_ESP_UART_PORTS")
-        .ok()
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut ports: Vec<String> = Vec::new();
 
     let status_req = TaggedRecord {
         component: NameOrTag::Name("uart".into()),
@@ -2303,19 +2289,11 @@ static LAST_DISCOVERY_DIR_SYNC_MS: AtomicU64 = AtomicU64::new(0);
 const DISCOVERY_DIR_SYNC_THROTTLE_MS: u64 = 1_000;
 
 fn resolve_shared_discovery_dir() -> Option<std::path::PathBuf> {
-    for key in [
-        "LMESH_DISCOVERY_DIR",
-        "DMESH_DISCOVERY_DIR",
-        "SSH_MESH_DISCOVERY_DIR",
-    ] {
-        if let Ok(val) = std::env::var(key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(std::path::PathBuf::from(trimmed));
-            }
-        }
-    }
-    None
+    std::env::var("LMESH_DISCOVERY_DIR")
+        .ok()
+        .map(|val| val.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 fn maybe_sync_shared_discovery_dir(engine: &dmesh_discovery::Engine, force: bool) {
@@ -2486,8 +2464,6 @@ mod tests {
     fn compact_dmesh_stream_response_normalizes_for_mesh_http_and_ssh() {
         let mut response = [0u8; 64];
         let used = frpc::envelope::encode_numeric_response(
-            crate::rpc_router::TELEMETRY_COMPONENT,
-            crate::rpc_router::NOW_METRICS_METHOD,
             42,
             &[fval::wire::op::TRUE],
             &mut response,
@@ -2946,8 +2922,8 @@ mod tests {
     #[tokio::test]
     async fn tokio_mux_client_to_server_request_and_probe_mux_against_serve_mux_connection() {
         use crate::rpc_router::{
-            Call, DIAGNOSTIC_COMPONENT, DIAGNOSTIC_STATUS_METHOD, Handler, Method,
-            ProbeStreamHandler, Registry, RegistryStreamHandler, Reply, methods,
+            Call, DEVICE_METHOD, Handler, Method, ProbeStreamHandler, Registry,
+            RegistryStreamHandler, Reply, TELEMETRY_COMPONENT, methods,
         };
         use quic_tools::{
             ProbeDirection, ProbeServiceRequest, encode_probe_handler_request, probe_mux,
@@ -2961,8 +2937,6 @@ mod tests {
                     let id = call.record.id?;
                     let mut out = [0u8; 64];
                     let used = frpc::envelope::encode_numeric_response(
-                        DIAGNOSTIC_COMPONENT,
-                        DIAGNOSTIC_STATUS_METHOD,
                         id,
                         &[fval::wire::op::TRUE],
                         &mut out,
@@ -2974,12 +2948,7 @@ mod tests {
 
         let registry = Arc::new(Registry::new());
         assert!(registry.register(
-            Method::new(
-                DIAGNOSTIC_COMPONENT,
-                "diagnostic",
-                DIAGNOSTIC_STATUS_METHOD,
-                "status",
-            ),
+            Method::new(TELEMETRY_COMPONENT, "telemetry", DEVICE_METHOD, "device"),
             EchoStatusHandler,
         ));
         assert!(registry.register_stream(
@@ -3002,8 +2971,8 @@ mod tests {
 
         let mut req_buf = [0u8; 64];
         let req_len = frpc::envelope::encode_numeric_empty_request(
-            DIAGNOSTIC_COMPONENT,
-            DIAGNOSTIC_STATUS_METHOD,
+            TELEMETRY_COMPONENT as u32,
+            DEVICE_METHOD as u32,
             77,
             &mut req_buf,
         )

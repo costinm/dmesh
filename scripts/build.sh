@@ -70,24 +70,41 @@ dist() {
     if [[ -f crates/lmesh/resources/schema.fval ]]; then
         install -Dm644 crates/lmesh/resources/schema.fval \
             "$dest/share/mesh/schemas/lmesh/1/schema.fval"
+        if [[ -f crates/lmesh/resources/schema.min.fval ]]; then
+            install -Dm644 crates/lmesh/resources/schema.min.fval \
+                "$dest/share/mesh/schemas/lmesh/1/schema.min.fval"
+        fi
     else
-        local fval_gen="${DMESH_API_GEN:-$(command -v fval-gen || true)}"
+        local fval_gen="${DMESH_API_GEN:-}"
+        if [[ -z $fval_gen ]]; then
+            local fval_dir="${DMESH_FVAL_DIR:-${FVAL_DIR:-$PWD/../fval}}"
+            for cand in "$fval_dir/target/release/fval-gen" "$fval_dir/target/debug/fval-gen"; do
+                if [[ -x $cand ]]; then
+                    fval_gen="$cand"
+                    break
+                fi
+            done
+        fi
+        [[ -n $fval_gen ]] || fval_gen="$(command -v fval-gen || true)"
         if [[ -z $fval_gen ]]; then
             echo "ERROR: missing crates/lmesh/resources/schema.fval and fval-gen not found" >&2
             return 1
         fi
         local -a proto_args=()
-        local name tmp_schema
-        for name in settings transport discovery nan telemetry runtime probe module boot ble diagnostic radio companion net; do
+        local name tmp_dir ssh_mesh_dir="${DMESH_SSH_MESH_DIR:-$PWD/../rust/ssh-mesh}"
+        for name in lmesh transport discovery radio-telemetry ble companion provision net uart; do
             proto_args+=(--proto "proto/$name.proto")
         done
-        for name in lmesh link object wifi; do
-            proto_args+=(--proto "proto/linux/$name.proto")
+        for ssh_proto in probe telemetry; do
+            if [[ -f "$ssh_mesh_dir/proto/$ssh_proto.proto" ]]; then
+                proto_args+=(--proto "$ssh_mesh_dir/proto/$ssh_proto.proto")
+            fi
         done
-        tmp_schema="$(mktemp)"
-        "$fval_gen" "${proto_args[@]}" --out-schema-fval "$tmp_schema" || { rm -f "$tmp_schema"; return 1; }
-        chmod 644 "$tmp_schema"
-        mv "$tmp_schema" "$dest/share/mesh/schemas/lmesh/1/schema.fval"
+        tmp_dir="$(mktemp -d)"
+        "$fval_gen" "${proto_args[@]}" --out-schema-dir "$tmp_dir" --out-schema-stem lmesh || { rm -rf "$tmp_dir"; return 1; }
+        install -Dm644 "$tmp_dir/lmesh.schema.fval" "$dest/share/mesh/schemas/lmesh/1/schema.fval"
+        install -Dm644 "$tmp_dir/lmesh.min.fval" "$dest/share/mesh/schemas/lmesh/1/schema.min.fval"
+        rm -rf "$tmp_dir"
     fi
     install -Dm644 crates/lmesh/mesh-init/lmesh.toml "$dest/etc/mesh-init/lmesh.toml"
     ln -sfn ../share/mesh/schemas "$dest/etc/schemas"

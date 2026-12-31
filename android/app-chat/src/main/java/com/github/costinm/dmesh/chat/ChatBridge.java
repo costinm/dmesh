@@ -6,17 +6,16 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.os.Parcel;
-import android.os.RemoteException;
 import android.util.Log;
 
 import com.github.costinm.dmesh.DirectBinder;
-
-import org.json.JSONObject;
+import com.github.costinm.dmesh.Fval4Codec;
+import com.github.costinm.dmesh.MeshStream;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 
 public class ChatBridge {
     private static final String TAG = "DMeshChat";
@@ -27,7 +26,7 @@ public class ChatBridge {
     private static ServiceConnection connection;
 
     private static final DirectBinder CALLBACK = new DirectBinder((code, msg, reply) -> {
-        enqueueEvent(new String(msg.payload, StandardCharsets.UTF_8));
+        enqueueEvent(decodeEventLine(msg.payload, msg.encoding));
         return true;
     });
 
@@ -36,7 +35,6 @@ public class ChatBridge {
         Context app = context.getApplicationContext();
         sendPayload(app, requestForText(text));
     }
-
 
     public static String drainEvents() {
         StringBuilder out = new StringBuilder();
@@ -48,21 +46,9 @@ public class ChatBridge {
         return out.toString();
     }
 
-    private static class ChatRequest {
-        final String method;
-        final byte[] payload;
-        final Bundle extras;
+    private static final ArrayList<MeshStream> PENDING = new ArrayList<>();
 
-        ChatRequest(String method, byte[] payload, Bundle extras) {
-            this.method = method;
-            this.payload = payload;
-            this.extras = extras;
-        }
-    }
-
-    private static final ArrayList<ChatRequest> PENDING = new ArrayList<>();
-
-    private static ChatRequest requestForText(String text) {
+    private static MeshStream requestForText(String text) {
         String trimmed = text == null ? "" : text.trim();
         String method;
         String body = trimmed;
@@ -77,25 +63,42 @@ public class ChatBridge {
         } else {
             method = "chat.message";
         }
-        try {
-            JSONObject data = new JSONObject();
-            data.put("from", "app-chat-ui");
-            data.put("text", body);
-            if ("messages.subscribe".equals(method)) data.put("keys", body);
-            byte[] payload = new JSONObject().put("method", method).put("data", data)
-                    .toString().getBytes(StandardCharsets.UTF_8);
-            Bundle extras = new Bundle();
-            extras.putString(DirectBinder.METHOD, method);
-            extras.putString("keys", body);
-            extras.putString("text", body);
-            extras.putString("from", "app-chat-ui");
-            return new ChatRequest(method, payload, extras);
-        } catch (Exception e) {
-            throw new IllegalStateException("cannot encode chat request", e);
+        MeshStream stream = new MeshStream(method);
+        stream.encoding = MeshStream.ENCODING_FVAL4;
+        stream.data.putString("from", "app-chat-ui");
+        stream.data.putString("text", body);
+        if ("messages.subscribe".equals(method)) {
+            stream.data.putString("keys", body);
         }
+        stream.fields.put("from", "app-chat-ui");
+        stream.fields.put("text", body);
+        stream.fields.put("keys", body);
+
+        LinkedHashMap<Object, Object> data = new LinkedHashMap<>();
+        data.put("from", "app-chat-ui");
+        data.put("text", body);
+        if ("messages.subscribe".equals(method)) data.put("keys", body);
+        LinkedHashMap<Object, Object> root = new LinkedHashMap<>();
+        root.put("method", method);
+        root.put("data", data);
+        stream.payload = Fval4Codec.encodeValue(root);
+        return stream;
     }
 
-    private static void sendPayload(Context app, ChatRequest req) {
+    private static String decodeEventLine(byte[] payload, String encoding) {
+        if (payload == null || payload.length == 0) return "";
+        if (MeshStream.ENCODING_FVAL4.equals(encoding) || "cbor".equals(encoding)) {
+            try {
+                Object decoded = Fval4Codec.decodeValue(payload);
+                return String.valueOf(decoded);
+            } catch (IllegalArgumentException ignored) {
+                // Fall back to UTF-8 text for diagnostic replies.
+            }
+        }
+        return new String(payload, StandardCharsets.UTF_8);
+    }
+
+    private static void sendPayload(Context app, MeshStream req) {
         synchronized (LOCK) {
             if (remote != null) {
                 sendNow(req);
@@ -105,7 +108,6 @@ public class ChatBridge {
         }
         bind(app);
     }
-
 
     private static void bind(Context app) {
         synchronized (LOCK) {
@@ -121,13 +123,13 @@ public class ChatBridge {
         ServiceConnection sc = new ServiceConnection() {
             @Override
             public void onServiceConnected(ComponentName name, IBinder service) {
-                ArrayList<ChatRequest> copy;
+                ArrayList<MeshStream> copy;
                 synchronized (LOCK) {
                     remote = service;
                     copy = new ArrayList<>(PENDING);
                     PENDING.clear();
                 }
-                for (ChatRequest req : copy) {
+                for (MeshStream req : copy) {
                     sendNow(req);
                 }
             }
@@ -147,11 +149,11 @@ public class ChatBridge {
             synchronized (LOCK) {
                 connection = null;
             }
-            enqueueEvent("{\"method\":\"messages.error\",\"data\":{\"error\":\"bind to app-dmesh failed\"}}");
+            enqueueEvent("messages.error: bind to app-dmesh failed");
         }
     }
 
-    private static void sendNow(ChatRequest req) {
+    private static void sendNow(MeshStream req) {
         IBinder binder;
         synchronized (LOCK) {
             binder = remote;
@@ -159,31 +161,31 @@ public class ChatBridge {
         if (binder == null || req == null) {
             return;
         }
-
-        // 1-way async for continuous subscriptions, 2-way sync for queries/commands
+        Bundle extras = req.toDirectExtras();
         if ("messages.subscribe".equals(req.method)) {
             boolean ok = DirectBinder.transactAsync(
-                    binder, DirectBinder.TRANSACT_MESSAGE, req.payload, "json", req.extras, CALLBACK, null);
+                    binder, DirectBinder.TRANSACT_MESSAGE, req.payload,
+                    MeshStream.ENCODING_FVAL4, extras, CALLBACK, null);
             if (!ok) {
-                enqueueEvent("{\"method\":\"messages.error\",\"data\":{\"error\":\"direct binder async send failed\"}}");
+                enqueueEvent("messages.error: direct binder async send failed");
             }
         } else {
             DirectBinder.DirectMessage[] replyOut = new DirectBinder.DirectMessage[1];
             boolean ok = DirectBinder.transactSync(
-                    binder, DirectBinder.TRANSACT_MESSAGE, req.payload, "json", req.extras, null, replyOut);
+                    binder, DirectBinder.TRANSACT_MESSAGE, req.payload,
+                    MeshStream.ENCODING_FVAL4, extras, null, replyOut);
             if (ok && replyOut[0] != null && replyOut[0].payload != null && replyOut[0].payload.length > 0) {
-                enqueueEvent(new String(replyOut[0].payload, StandardCharsets.UTF_8));
+                enqueueEvent(decodeEventLine(replyOut[0].payload, replyOut[0].encoding));
             } else if (!ok) {
-                // Fallback to async if sync is unsupported or failed
                 boolean asyncOk = DirectBinder.transactAsync(
-                        binder, DirectBinder.TRANSACT_MESSAGE, req.payload, "json", req.extras, CALLBACK, null);
+                        binder, DirectBinder.TRANSACT_MESSAGE, req.payload,
+                        MeshStream.ENCODING_FVAL4, extras, CALLBACK, null);
                 if (!asyncOk) {
-                    enqueueEvent("{\"method\":\"messages.error\",\"data\":{\"error\":\"direct binder send failed\"}}");
+                    enqueueEvent("messages.error: direct binder send failed");
                 }
             }
         }
     }
-
 
     private static void enqueueEvent(String line) {
         synchronized (LOCK) {

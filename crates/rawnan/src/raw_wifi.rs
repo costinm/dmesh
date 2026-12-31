@@ -7,7 +7,7 @@
 //! shared wire schema never claims platform support.
 
 use fval::wire::{Decoder, Encoder, op};
-use frpc::envelope::{Name, Record, decode, decode_any};
+use frpc::envelope::{Record, decode, decode_any};
 
 pub const RAW_WIFI_OP_TX: u64 = 1;
 /// Configure the receiver/transmitter lab state, then return a snapshot.
@@ -130,8 +130,6 @@ fn encode_raw_wifi_tx_request_with_optional_id(
     }
     let mut encoder = Encoder::from_slice(out);
     encoder.begin_tagged().ok()?;
-    encoder.uint(1).ok()?;
-    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.uint(2).ok()?;
     encoder.uint(RAW_WIFI_METHOD_TX).ok()?;
     if let Some(id) = id {
@@ -153,6 +151,8 @@ fn encode_raw_wifi_tx_request_with_optional_id(
     encoder.uint(6).ok()?;
     encoder.bool(request.disable_11b).ok()?;
     encoder.end().ok()?;
+    encoder.uint(13).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.end().ok()?;
     Some(encoder.len())
 }
@@ -178,13 +178,13 @@ pub fn encode_raw_wifi_snapshot_request(method: u64, out: &mut [u8]) -> Option<u
     }
     let mut encoder = Encoder::from_slice(out);
     encoder.begin_tagged().ok()?;
-    encoder.uint(1).ok()?;
-    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.uint(2).ok()?;
     encoder.uint(method).ok()?;
     encoder.uint(5).ok()?;
     encoder.begin_tagged().ok()?;
     encoder.end().ok()?;
+    encoder.uint(13).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.end().ok()?;
     Some(encoder.len())
 }
@@ -205,8 +205,6 @@ pub fn encode_raw_wifi_snapshot_request_with_id(
     }
     let mut encoder = Encoder::from_slice(out);
     encoder.begin_tagged().ok()?;
-    encoder.uint(1).ok()?;
-    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.uint(2).ok()?;
     encoder.uint(method).ok()?;
     encoder.uint(3).ok()?;
@@ -214,6 +212,8 @@ pub fn encode_raw_wifi_snapshot_request_with_id(
     encoder.uint(5).ok()?;
     encoder.begin_tagged().ok()?;
     encoder.end().ok()?;
+    encoder.uint(13).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.end().ok()?;
     Some(encoder.len())
 }
@@ -228,8 +228,6 @@ pub fn encode_raw_wifi_control_request(
 ) -> Option<usize> {
     let mut encoder = Encoder::from_slice(out);
     encoder.begin_tagged().ok()?;
-    encoder.uint(1).ok()?;
-    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.uint(2).ok()?;
     encoder.uint(RAW_WIFI_METHOD_CONTROL).ok()?;
     encoder.uint(5).ok()?;
@@ -326,6 +324,8 @@ pub fn encode_raw_wifi_control_request(
         encoder.uint(u64::from(value)).ok()?;
     }
     encoder.end().ok()?;
+    encoder.uint(13).ok()?;
+    encoder.uint(RAW_WIFI_COMPONENT).ok()?;
     encoder.end().ok()?;
     Some(encoder.len())
 }
@@ -1163,8 +1163,6 @@ pub fn encode_raw_wifi_snapshot(
     }
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(RAW_WIFI_COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(method).ok()?;
     e.uint(6).ok()?;
@@ -1432,6 +1430,8 @@ pub fn encode_raw_wifi_snapshot(
         e.uint(u64::from(value)).ok()?;
     }
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(RAW_WIFI_COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
@@ -1440,14 +1440,11 @@ pub fn encode_raw_wifi_snapshot(
 /// This is intentionally in the shared schema crate so the Rust E2E runner
 /// and firmware/host adapters compare the same counter names.
 pub fn decode_raw_wifi_snapshot(data: &[u8]) -> Result<(u64, RawWifiSnapshot), &'static str> {
-    let record = decode(data).ok_or("radio snapshot CBOR")?;
-    if record.component != Some(Name::Tag(RAW_WIFI_COMPONENT)) {
+    let record = decode_any(data).ok_or("radio snapshot CBOR")?;
+    if record.component.is_some() || record.cid != Some(RAW_WIFI_COMPONENT as u32) {
         return Err("radio snapshot component");
     }
-    let method = match record.method {
-        Some(Name::Tag(method)) => method,
-        _ => return Err("radio snapshot method"),
-    };
+    let method = u64::from(record.method.ok_or("radio snapshot method")?);
     if !matches!(
         method,
         RAW_WIFI_METHOD_CONTROL | RAW_WIFI_METHOD_SNAPSHOT | RAW_WIFI_METHOD_RESET_COUNTERS
@@ -2121,8 +2118,10 @@ pub fn decode_raw_wifi_tx_record(
     record: Record<'_>,
 ) -> Result<RawWifiTxRequest<'_>, &'static str> {
     if record.to.is_some()
-        || record.component != Some(Name::Tag(RAW_WIFI_COMPONENT))
-        || record.method != Some(Name::Tag(RAW_WIFI_METHOD_TX))
+        || record.component.is_some()
+        || record.cid != Some(RAW_WIFI_COMPONENT as u32)
+        || record.method != Some(RAW_WIFI_METHOD_TX as u32)
+        || record.event.is_some()
     {
         return Err("raw wifi handler");
     }
@@ -2351,15 +2350,19 @@ pub fn decode_raw_wifi_handler(packet: &[u8]) -> Result<RawWifiLabRequest, &'sta
 pub fn decode_raw_wifi_handler_record(
     record: Record<'_>,
 ) -> Result<RawWifiLabRequest, &'static str> {
-    if record.to.is_some() || record.component != Some(Name::Tag(RAW_WIFI_COMPONENT)) {
+    if record.to.is_some()
+        || record.component.is_some()
+        || record.cid != Some(RAW_WIFI_COMPONENT as u32)
+        || record.event.is_some()
+    {
         return Err("radio command component");
     }
-    match record.method {
-        Some(Name::Tag(RAW_WIFI_METHOD_CONTROL)) => {
+    match record.method.map(u64::from) {
+        Some(RAW_WIFI_METHOD_CONTROL) => {
             let fields = record.fields.ok_or("radio command payload")?;
             decode_raw_wifi_lab_inner(fields, Some(RAW_WIFI_OP_CONTROL))
         }
-        Some(Name::Tag(RAW_WIFI_METHOD_SNAPSHOT)) => {
+        Some(RAW_WIFI_METHOD_SNAPSHOT) => {
             // A snapshot carries no command fields.  The schema adapter may
             // omit the empty map entirely, whereas the compact legacy encoder
             // includes it.  Both are the same tagged stream request.
@@ -2368,11 +2371,11 @@ pub fn decode_raw_wifi_handler_record(
                 None => Ok(RawWifiLabRequest::Snapshot),
             }
         }
-        Some(Name::Tag(RAW_WIFI_METHOD_RESET_COUNTERS)) => match record.fields {
+        Some(RAW_WIFI_METHOD_RESET_COUNTERS) => match record.fields {
             Some(fields) => decode_raw_wifi_lab_inner(fields, Some(RAW_WIFI_OP_RESET_COUNTERS)),
             None => Ok(RawWifiLabRequest::ResetCounters),
         },
-        Some(Name::Tag(RAW_WIFI_METHOD_SCAN)) => {
+        Some(RAW_WIFI_METHOD_SCAN) => {
             // No fields means the defaults (a cached scan), as for the other fieldless methods.
             let fields = record.fields.unwrap_or(&[op::TAGGED, op::BREAK]);
             decode_raw_wifi_lab_inner(fields, Some(RAW_WIFI_OP_SCAN))
@@ -2397,7 +2400,7 @@ mod tests {
     #[test]
     fn espnow_admission_separates_sync_control_and_opaque_quic() {
         let sync = crate::build_now_sync_body([1; 6], [2; 6], 3, 512, 0, &[]).unwrap();
-        let tagged_control = [op::TAGGED, 1, 6, 2, 1, 3, 1, op::BREAK];
+        let tagged_control = [op::TAGGED, 2, 1, 3, 1, 13, 6, op::BREAK];
         // Both long- and short-header-like first bytes with the fixed bit set
         // must dispatch QUIC before attempting a CBOR decode. The contents are
         // intentionally not a valid CBOR control record.
@@ -2646,12 +2649,12 @@ mod tests {
         // call depends on the bearer-side request formatter.
         let snapshot = [
             op::TAGGED,
-            1,
-            RAW_WIFI_COMPONENT as u8,
             2,
             RAW_WIFI_METHOD_SNAPSHOT as u8,
             3,
             1,
+            13,
+            RAW_WIFI_COMPONENT as u8,
             op::BREAK,
         ];
         assert_eq!(
@@ -2660,12 +2663,12 @@ mod tests {
         );
         let reset = [
             op::TAGGED,
-            1,
-            RAW_WIFI_COMPONENT as u8,
             2,
             RAW_WIFI_METHOD_RESET_COUNTERS as u8,
             3,
             1,
+            13,
+            RAW_WIFI_COMPONENT as u8,
             op::BREAK,
         ];
         assert_eq!(
@@ -2732,8 +2735,6 @@ mod tests {
     fn scan_request_keeps_cache_policy_in_the_registered_handler() {
         let packet = [
             op::TAGGED,
-            0x01,
-            RAW_WIFI_COMPONENT as u8,
             0x02,
             RAW_WIFI_METHOD_SCAN as u8,
             0x05,
@@ -2743,6 +2744,8 @@ mod tests {
             31,
             op::TRUE,
             op::BREAK,
+            13,
+            RAW_WIFI_COMPONENT as u8,
             op::BREAK,
         ];
         assert_eq!(
@@ -2828,8 +2831,6 @@ mod tests {
         .unwrap();
         let mut decoder = Decoder::new(&out[..used]);
         decoder.begin_tagged_or_map().unwrap();
-        assert_eq!(decoder.uint().ok(), Some(1));
-        assert_eq!(decoder.uint().ok(), Some(RAW_WIFI_COMPONENT));
         assert_eq!(decoder.uint().ok(), Some(2));
         assert_eq!(decoder.uint().ok(), Some(RAW_WIFI_METHOD_SNAPSHOT));
         assert_eq!(decoder.uint().ok(), Some(6));
@@ -2853,6 +2854,8 @@ mod tests {
                 _ => decoder.skip().unwrap(),
             }
         }
+        assert_eq!(decoder.uint().ok(), Some(13));
+        assert_eq!(decoder.uint().ok(), Some(RAW_WIFI_COMPONENT));
         assert!(decoder.at_container_end());
         assert!(decoder.is_finished());
         assert!(has_promiscuous && has_tx_attempted);
@@ -3067,8 +3070,6 @@ mod tests {
                 let mut wire = [0u8; 32];
                 let mut e = Encoder::from_slice(&mut wire);
                 e.begin_tagged().unwrap();
-                e.uint(1).unwrap();
-                e.uint(RAW_WIFI_COMPONENT).unwrap();
                 e.uint(2).unwrap();
                 e.uint(method).unwrap();
                 e.uint(3).unwrap();
@@ -3078,6 +3079,8 @@ mod tests {
                     e.begin_tagged().unwrap();
                     e.end().unwrap();
                 }
+                e.uint(13).unwrap();
+                e.uint(RAW_WIFI_COMPONENT).unwrap();
                 e.end().unwrap();
                 let used = e.len();
                 assert_eq!(decode_raw_wifi_handler(&wire[..used]), Ok(expected));
@@ -3086,12 +3089,12 @@ mod tests {
         let mut wire = [0u8; 32];
         let mut e = Encoder::from_slice(&mut wire);
         e.begin_tagged().unwrap();
-        e.uint(1).unwrap();
-        e.uint(RAW_WIFI_COMPONENT).unwrap();
         e.uint(2).unwrap();
         e.uint(RAW_WIFI_METHOD_SCAN).unwrap();
         e.uint(3).unwrap();
         e.uint(7).unwrap();
+        e.uint(13).unwrap();
+        e.uint(RAW_WIFI_COMPONENT).unwrap();
         e.end().unwrap();
         let used = e.len();
         assert!(matches!(

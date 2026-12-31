@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package mesh.hw;
+
+import "buf/validate/validate.proto";
+import "mesh/api/annotations.proto";
+
+message HwBatteryConfig {
+  // ADC GPIO pin (defaults to saved `battery.pin`, else board default).
+  int32 pin = 1;
+  // ADC reference voltage (default 3300 mV).
+  uint32 ref_mv = 2 [(mesh.api.unit) = "mV"];
+  // Voltage divider ratio * 100 (e.g. 220 = 2.2x).
+  uint32 divider_x100 = 3;
+  // Empty battery threshold (default 3300 mV).
+  uint32 min_mv = 4 [(mesh.api.unit) = "mV"];
+  // Full battery threshold (default 4200 mV).
+  uint32 max_mv = 5 [(mesh.api.unit) = "mV"];
+  // Optional GPIO pin enabling the voltage divider (-1 = none).
+  int32 ctrl_pin = 6;
+  // Logic level enabling `ctrl_pin` (default 1).
+  uint32 ctrl_level = 7;
+  // 0 disables the measurement (no-op).
+  uint32 enabled = 8;
+}
+
+message HwBatteryReading {
+  // Measured ADC GPIO pin.
+  uint32 pin = 1;
+  // Raw 12-bit ADC counts.
+  uint32 raw = 2;
+  // Voltage measured at the ADC pin.
+  uint32 mv = 3 [(mesh.api.unit) = "mV"];
+  // Computed battery voltage after scaling by divider ratio.
+  uint32 battery_mv = 4 [(mesh.api.unit) = "mV"];
+  // Battery percentage (0..100; 255 = unknown).
+  uint32 level = 5 [(mesh.api.unit) = "%"];
+  // Reference voltage used.
+  uint32 ref_mv = 6 [(mesh.api.unit) = "mV"];
+  // ADC hardware unit index.
+  uint32 unit = 7;
+  // ADC hardware channel index.
+  uint32 channel = 8;
+}
+
+message HwProbeConfig {
+  // Number of sampling rounds (default 1; 0 = continuous until stopped or replaced).
+  uint32 samples = 1;
+  // Delay between rounds (1..60000 ms; default 1000 ms).
+  uint32 interval_ms = 2 [(mesh.api.unit) = "ms"];
+  // ADC reference voltage (default 3300 mV).
+  uint32 ref_mv = 3 [(mesh.api.unit) = "mV"];
+  // Up to 4 ADC GPIO pins (default 34, 35, 36, 39).
+  repeated uint32 pins = 4 [(buf.validate.field).repeated.max_items = 4];
+}
+
+message HwButtonConfig {
+  // Button GPIO pin with pull-up (defaults to saved `button.gpio`, else 0).
+  int32 pin = 1;
+  // 0 stops button event reporting; nonzero starts/replaces it.
+  uint32 enabled = 2;
+}
+
+message Empty {}
+
+// Board hardware policy: battery voltage divider measurement, periodic ADC pin
+// probing, and GPIO button press detection. Measurements and presses are also
+// emitted as asynchronous events (101 short, 102 long >= 2.5 s, 103 double
+// within 500 ms, 110 ADC probe sample, 111 battery reading).
+service Hw {
+  option (mesh.api.component_id) = 45;
+  option (mesh.api.version) = 1;
+
+  // Measure battery voltage and percentage behind a voltage divider.
+  // With a control pin configured, enables the divider and schedules the sample
+  // 10 ms later (empty reply; result arrives as event 111).
+  rpc Battery(HwBatteryConfig) returns (HwBatteryReading) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Sample up to 4 ADC pins immediately and periodically (emits event 110 per pin).
+  rpc Probe(HwProbeConfig) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Configure GPIO pull-up button press reporting (events 101/102/103: `[pin, held_ms, 0]`).
+  rpc Button(HwButtonConfig) returns (Empty) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

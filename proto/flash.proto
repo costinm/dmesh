@@ -1,0 +1,464 @@
+syntax = "proto3";
+
+package mesh.flash;
+
+import "buf/validate/validate.proto";
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
+// Metadata returned by `FileStat` and `FileWrite`.
+message FileMeta {
+  // Current monotonic file version.
+  uint32 version = 1;
+  // Content size in bytes.
+  uint32 size = 2 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 3;
+  // Disposable cache flag.
+  bool cache = 4;
+}
+
+// One entry returned by `FileList`.
+message FileEntry {
+  // Opaque record name (1..8 bytes for flash, 1..6 nonzero bytes for memory).
+  bytes name = 1 [(buf.validate.field).bytes.max_len = 8];
+  // Current version (0 for generated virtual files).
+  uint32 version = 2;
+  // Content size in bytes (0 for generated virtual files).
+  uint32 size = 3 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 4;
+  // Disposable cache flag.
+  bool cache = 5;
+}
+
+message FlashFileRef {
+  // Opaque file name (1..8 bytes).
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFileRead {
+  // Opaque file name.
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Optional expected current version guard.
+  uint32 expect = 5;
+  // Starting byte offset (default 0).
+  uint32 offset = 6 [(mesh.api.unit) = "B"];
+  // Bytes to read (0 reads remaining file size).
+  uint32 len = 7 [(mesh.api.unit) = "B"];
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+// Opening metadata frame of `FileRead`; followed on the stream by `body_size` raw bytes and FIN.
+message FlashFileHeader {
+  // Current monotonic file version.
+  uint32 version = 1;
+  // Total file size in bytes.
+  uint32 total_size = 2 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 3;
+  // Disposable cache flag.
+  bool cache = 4;
+  // Exact number of raw content bytes following this frame.
+  uint32 body_size = 5 [(mesh.api.unit) = "B"];
+  // Effective read offset.
+  uint32 offset = 6 [(mesh.api.unit) = "B"];
+}
+
+message FlashFileWrite {
+  // Opaque file name.
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Exact raw body byte length following this frame (at most 65504 for flash).
+  uint32 size = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "B"
+  ];
+  // Record kind: 1 data (default), 2 program, 3 key-value.
+  uint32 kind = 3;
+  // Allow dropping at collection (default false).
+  bool cache = 4;
+  // Optional version check; 0 requires absence when present.
+  uint32 expect = 5;
+  // Optional explicit positive version greater than current; omitted auto-increments.
+  uint32 version = 9;
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFileRemove {
+  // Opaque file name.
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Optional current-version check.
+  uint32 expect = 5;
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFileListQuery {
+  // Optional exclusive lower name bound.
+  bytes after = 1 [(buf.validate.field).bytes.max_len = 8];
+  // Maximum entries to return (default 16, capped at 32).
+  uint32 max = 2;
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFileList {
+  // Bytewise-sorted file entries.
+  repeated FileEntry entries = 1 [(buf.validate.field).repeated.max_items = 32];
+  // True when more entries follow.
+  bool more = 2;
+}
+
+message FlashNamespaceRef {
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFsInfoQuery {
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FlashFsInfo {
+  // Immediately usable blank pages in the back region.
+  uint32 free_pages = 1;
+  // Unallocated pages needing erasure.
+  uint32 dirty_pages = 2;
+  // Maximum named file size in bytes.
+  uint32 max_file = 3 [(mesh.api.unit) = "B"];
+  // Maximum direct-call payload size (reported to direct callers).
+  uint32 local_max = 4 [(mesh.api.unit) = "B"];
+  // Contiguous blank bytes available without collection.
+  uint32 largest_run = 5 [(mesh.api.unit) = "B"];
+}
+
+message FlashFsCollect {
+  // Required contiguous bytes in the back region (rounded up to 64 KiB pages; 0 = single-victim).
+  uint32 bytes = 2 [(mesh.api.unit) = "B"];
+  // Visit all original data extents and pack retained files; mutually exclusive with nonzero `bytes`.
+  bool full = 3;
+  // Physically erase retired pages (default true when omitted; false leaves pages dirty).
+  optional bool erase = 4;
+}
+
+message FlashFsCollectResult {
+  // Immediately usable blank pages.
+  uint32 free_pages = 1;
+  // Unallocated pages needing erasure.
+  uint32 dirty_pages = 2;
+  // Contiguous bytes available under the requested erase policy.
+  uint32 largest_run = 3 [(mesh.api.unit) = "B"];
+  // Source data/orphan pages processed.
+  uint32 processed_pages = 4;
+  // Physically erased pages, including superseded index pages.
+  uint32 erased_pages = 5;
+}
+
+message FlashLogAppend {
+  // Exact raw body byte length following this frame (at most 65506).
+  uint32 size = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "B"
+  ];
+  // First producer sequence number.
+  uint64 first_seq = 10 [(google.api.field_behavior) = REQUIRED];
+  // Number of opaque CBOR items (1..65535).
+  uint32 count = 11 [(google.api.field_behavior) = REQUIRED];
+}
+
+message FlashLogCursor {
+  // Newest committed sequence number.
+  uint64 newest = 1;
+}
+
+message FlashLogRead {
+  // Return batches ending after this sequence (default 0).
+  uint64 since_seq = 10;
+}
+
+// Header frame emitted before each raw telemetry batch on `LogRead` stream (empty frame terminates).
+message FlashLogReadBatch {
+  // First producer sequence number in this batch.
+  uint64 first_seq = 1;
+  // Number of CBOR items in this batch.
+  uint32 count = 2;
+  // Exact raw byte length immediately following this header.
+  uint32 body_size = 3 [(mesh.api.unit) = "B"];
+}
+
+message FlashLogErase {
+  // Only whole batches ending at or below this sequence.
+  uint64 through_seq = 10 [(google.api.field_behavior) = REQUIRED];
+}
+
+message FlashModuleWrite {
+  // Module name matching its embedded manifest identity.
+  bytes name = 1 [(google.api.field_behavior) = REQUIRED];
+  // Exact module image byte length following this frame.
+  uint32 size = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "B"
+  ];
+  // Stable retry identity.
+  uint64 operation_id = 8 [(google.api.field_behavior) = REQUIRED];
+  // Embedded manifest version (> 0).
+  uint32 version = 9 [(google.api.field_behavior) = REQUIRED];
+}
+
+message FlashRuntimeWrite {
+  // Exact firmware image byte length following this frame (excluding 4-byte boot marker).
+  uint32 size = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "B"
+  ];
+  // Stable retry identity.
+  uint64 operation_id = 8 [(google.api.field_behavior) = REQUIRED];
+  // Matching application-description version.
+  uint32 version = 9 [(google.api.field_behavior) = REQUIRED];
+  // True installs into the front slot (dropping disposable reserve contents).
+  bool front = 12;
+}
+
+message FlashImageInfo {
+  // Installed image version.
+  uint32 version = 1;
+  // Installed image byte size.
+  uint32 size = 2 [(mesh.api.unit) = "B"];
+  // Allocation offset relative to the XIP partition (used by `ImageRemove`).
+  uint32 offset = 6;
+}
+
+message FlashImageRef {
+  // 64 KiB-aligned image start offset relative to the XIP partition.
+  uint32 offset = 6 [(google.api.field_behavior) = REQUIRED];
+}
+
+message FlashWifiJoin {
+  // Network name (1..32 bytes, no NUL).
+  string ssid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 32,
+    (mesh.api.label) = "SSID"
+  ];
+  // Passphrase (8..63 bytes; empty/absent for open Wi-Fi). Held in RAM only.
+  string psk = 2 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string.max_bytes = 63,
+    (mesh.api.format) = "secret",
+    (mesh.api.label) = "PSK"
+  ];
+}
+
+message FlashWifiStatus {
+  // Station is associated and holds an IPv4 address.
+  bool ready = 1;
+  // Currently joined SSID, or empty when unavailable.
+  string ssid = 2 [(mesh.api.label) = "SSID"];
+  // Station IPv4 octets (4 bytes, all zero when unavailable).
+  bytes ip = 3 [
+    (buf.validate.field).bytes.len = 4,
+    (mesh.api.label) = "IP"
+  ];
+  // TCP file/image service port (5227).
+  uint32 port = 4 [(c.type) = "u16"];
+  // Station state: 0 off, 1 joining, 2 associated.
+  uint32 station = 5 [(c.type) = "u8"];
+  // Station MAC (6 bytes).
+  bytes mac = 6 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac",
+    (mesh.api.label) = "MAC"
+  ];
+  // Current Wi-Fi channel.
+  uint32 channel = 7 [(c.type) = "u8"];
+}
+
+message FlashImageListQuery {
+  // 64 KiB-aligned XIP-relative cursor (0 starts enumeration).
+  uint32 offset = 6;
+}
+
+// One installed runtime or module image entry returned by `ImageList`.
+message FlashImageEntry {
+  // `"runtime"` or `"module"`.
+  string kind = 1;
+  // Module name (empty for runtime images).
+  string name = 2;
+  // Image version.
+  uint32 version = 3;
+  // Payload size excluding tail records and boot markers.
+  uint32 size_bytes = 4 [(mesh.api.unit) = "B"];
+  // 64 KiB-rounded flash span.
+  uint32 allocated_bytes = 5 [(mesh.api.unit) = "B"];
+  // Offset relative to the XIP partition.
+  uint32 offset = 6;
+  // True if this exact image is currently executing/running.
+  bool running = 7;
+  // True if the module name is panic-quarantined (absent when unknown).
+  optional bool quarantined = 8;
+}
+
+message FlashImageList {
+  // Zero or one image entry per page.
+  repeated FlashImageEntry images = 1;
+  // Cursor for next `ImageList` call; 0 terminates enumeration.
+  uint32 next_offset = 2;
+  // Uncompressed SEC1 device public key (absent if identity unavailable).
+  bytes public_key = 3 [(mesh.api.format) = "hex"];
+  // Partition base address.
+  uint32 xip_base = 4;
+  // Total partition size in bytes.
+  uint32 xip_size = 5 [(mesh.api.unit) = "B"];
+  // Known distinct local STA/AP MAC addresses.
+  repeated bytes macs = 6 [(mesh.api.format) = "mac"];
+}
+
+message Empty {}
+
+// Stream filesystem, telemetry log, firmware/module image installer, and recovery Wi-Fi service.
+// Methods 2..15 and 23 are stream-only (over TCP 5227 or the runtime stream provider):
+// the opening envelope carries request metadata and raw body bytes follow; responses
+// begin with one metadata map followed by any raw body bytes and FIN. One stream
+// operation runs at a time. Methods 21..22 provide RAM-only recovery Wi-Fi control.
+service Flash {
+  option (mesh.api.component_id) = 44;
+  option (mesh.api.version) = 1;
+
+  // Receive a legacy signed WLU1 upload package on a stream.
+  // @deprecated: Replaced by `ModuleWrite` (13) and `RuntimeWrite` (14); available only with `legacy-upload`.
+  rpc Upload(Empty) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility) = {
+      restriction: "INTERNAL"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Inspect metadata of a named file.
+  rpc FileStat(FlashFileRef) returns (FileMeta) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Stream a committed file (metadata frame followed by `body_size` raw bytes and FIN).
+  rpc FileRead(FlashFileRead) returns (FlashFileHeader) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Stream an atomic file replacement (`size` raw bytes + FIN follow the request).
+  rpc FileWrite(FlashFileWrite) returns (FileMeta) {
+    option (mesh.api.id) = 4;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Remove all live versions of a named file (older copies cleared first).
+  rpc FileRemove(FlashFileRemove) returns (Empty) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Paginate bytewise-sorted file names in a namespace.
+  rpc FileList(FlashFileListQuery) returns (FlashFileList) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Barrier waiting for serialized committed writes to complete.
+  rpc FileSync(FlashNamespaceRef) returns (Empty) {
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read storage allocation summary and largest contiguous blank run.
+  rpc FsInfo(FlashFsInfoQuery) returns (FlashFsInfo) {
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Reclaim a contiguous blank run or compact all retained non-cache files.
+  // Never moves or retires installed runtime/module images.
+  rpc FsCollect(FlashFsCollect) returns (FlashFsCollectResult) {
+    option (mesh.api.id) = 9;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Stream an opaque telemetry CBOR batch (`size` raw bytes + FIN follow the request).
+  rpc LogAppend(FlashLogAppend) returns (FlashLogCursor) {
+    option (mesh.api.id) = 10;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Stream retained telemetry batches after `since_seq`.
+  // Each batch sends a `FlashLogReadBatch` frame followed by `body_size` raw bytes;
+  // an empty frame and FIN terminate the stream.
+  rpc LogRead(FlashLogRead) returns (stream FlashLogReadBatch) {
+    option (mesh.api.id) = 11;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Acknowledge and retire whole telemetry batches ending at or below `through_seq`.
+  rpc LogErase(FlashLogErase) returns (Empty) {
+    option (mesh.api.id) = 12;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Stream and validate a module image (`size` raw bytes + FIN follow the request).
+  // Reusing `operation_id` with identical parameters restarts idempotently in place.
+  rpc ModuleWrite(FlashModuleWrite) returns (FlashImageInfo) {
+    option (mesh.api.id) = 13;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Stream and validate a firmware runtime image (`size` raw bytes + FIN follow).
+  // At most two runtimes may be installed; never erases the executing runtime.
+  rpc RuntimeWrite(FlashRuntimeWrite) returns (FlashImageInfo) {
+    option (mesh.api.id) = 14;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Retire an inactive runtime or module image after relocating retained tail records.
+  rpc ImageRemove(FlashImageRef) returns (Empty) {
+    option (mesh.api.id) = 15;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Join a Wi-Fi network with temporary RAM-only recovery credentials.
+  // Waits up to 60 s for an IPv4 address (one active join at a time; retries with
+  // the same request ID continue waiting). Never persists credentials or exposes PSK.
+  rpc WifiJoin(FlashWifiJoin) returns (FlashWifiStatus) {
+    option (mesh.api.id) = 21;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Inspect the current recovery Wi-Fi connection immediately without modifying state.
+  rpc WifiInfo(Empty) returns (FlashWifiStatus) {
+    option (mesh.api.id) = 22;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Paginate installed runtime and module images (read-only; one image per page).
+  rpc ImageList(FlashImageListQuery) returns (FlashImageList) {
+    option (mesh.api.id) = 23;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+}

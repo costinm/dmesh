@@ -210,7 +210,7 @@ pub static CATALOG: &[CatalogItem] = &[
     CatalogItem {
         name: "wifi.rawnan.status",
         title: "",
-        desc: "Return raw-NAN status, the bounded one-hour cross-bearer discovered-device inventory, and NAN follow-ups. New/dropped devices append JSONL records to LMESH_DISCOVERY_LOG or LMESH_WIFI_DISCOVERY_LOG (default /run/mesh/lmesh-wifi/discovery.jsonl); routine refreshes do not log.",
+        desc: "Return raw-NAN status, the bounded one-hour cross-bearer discovered-device inventory, and NAN follow-ups. New/dropped devices append JSONL records to LMESH_DISCOVERY_LOG (default /run/mesh/lmesh-wifi/discovery.jsonl); routine refreshes do not log.",
     },
     CatalogItem {
         name: "wifi.rawnan.active_publish",

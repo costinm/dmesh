@@ -23,6 +23,11 @@ public class Bundle {
     public void putFloat(String key, float v) { values.put(key, v); }
     public void putDouble(String key, double v) { values.put(key, v); }
     public void putByteArray(String key, byte[] v) { values.put(key, v); }
+    public void putIntArray(String key, int[] v) { values.put(key, v); }
+    public int[] getIntArray(String key) { return (int[]) values.get(key); }
+    public void putLongArray(String key, long[] v) { values.put(key, v); }
+    public long[] getLongArray(String key) { return (long[]) values.get(key); }
     public void putBundle(String key, Bundle v) { values.put(key, v); }
     public void putStringArrayList(String key, ArrayList<String> v) { values.put(key, v); }
+    public void putParcelableArrayList(String key, ArrayList<?> v) { values.put(key, v); }
 }

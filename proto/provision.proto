@@ -1,3 +1,4 @@
+// Internal device-side companion credential provisioning.
 syntax = "proto3";
 
 package mesh.provision;
@@ -7,13 +8,21 @@ import "google/api/field_behavior.proto";
 import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
-message ProvisionInstallRequest {
-  // Name to persist in NVS.
+// Companion identity and credential bundle written during pairing.
+message ProvisionBundle {
+  // Human-readable device name to persist in device NVS.
+  // Default: empty.
   string name = 1;
-  // Compressed P-256 control-plane root, 33 bytes.
-  bytes root_public_key = 2 [(buf.validate.field).bytes.len = 33];
-  // Newly generated shared secret, 32 bytes.
+  // Compressed P-256 control-plane root public key (33 bytes).
+  // Default: empty (required).
+  bytes root_public_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 33
+  ];
+  // Newly generated 32-byte shared transport secret (never returned or logged).
+  // Default: empty (required).
   bytes secret = 3 [
+    (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = INPUT_ONLY,
     (buf.validate.field).bytes.len = 32,
     (mesh.api.format) = "secret"
@@ -22,33 +31,26 @@ message ProvisionInstallRequest {
 
 message Empty {}
 
-// This device-side internal API is used after the targeted NAN pairing wake.
-// It accepts direct UART/USB, which may replace an existing secret, and a
-// BLE CoC (plain, unencrypted), which is accepted only for a device with no secret and an
-// open pairing window. It rejects Wi-Fi, NAN, and relayed requests. The device commits name and root first,
-// then the secret last. The caller verifies the correlated result and durably
-// saves the signed identity, name, root and secret before reporting completion.
-// Credential bytes are never logged.
+// Internal device-side companion credential installation and reset.
+//
+// Accepted only over direct UART/USB or an unencrypted BLE L2CAP CoC while the
+// device has no secret and an open pairing window. Wi-Fi, NAN, and relayed calls
+// are rejected. Devices commit name and root key before committing the secret last.
 service Provision {
   option (mesh.api.component_id) = 210;
 
-  // Commit an unpaired device's companion credentials.
-  rpc Install(ProvisionInstallRequest) returns (Empty) {
+  // Commit companion name, control-plane root key, and shared secret on the device.
+  rpc Install(ProvisionBundle) returns (Empty) {
     option (mesh.api.id) = 1;
-    option (google.api.method_visibility).restriction = "INTERNAL,PRIVATE";
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
     option (mesh.api.access) = ACCESS_ADMIN;
   }
 
-  // Forget the companion credentials and BLE bonds.
-  //
-  // Wired UART/USB only; a radio bearer is refused whatever the request claims.
-  // The device erases the shared secret, the control-plane root and every BLE bond,
-  // so it behaves as unpaired again, and answers `true` only when all of that
-  // succeeded. No proof of the current secret is needed: physical access already
-  // permits reflashing the device. The request has no fields.
+  // Erase companion credentials, control-plane root, and BLE bonds over wired UART/USB.
+  // Radio bearers are always refused regardless of request fields.
   rpc Unpair(Empty) returns (Empty) {
     option (mesh.api.id) = 2;
-    option (google.api.method_visibility).restriction = "INTERNAL,PRIVATE";
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
     option (mesh.api.access) = ACCESS_ADMIN;
   }
 }

@@ -31,7 +31,7 @@ import com.github.costinm.dmesh.MeshService;
 import com.github.costinm.dmesh.MeshStream;
 
 import com.github.costinm.dmeshnative.AndroidTransportBridge;
-import com.github.costinm.dmesh.CborMessageCodec;
+import com.github.costinm.dmesh.Fval4Codec;
 import com.github.costinm.dmeshnative.MeshNode;
 import com.github.costinm.dmeshnative.Rust;
 
@@ -309,7 +309,7 @@ public class DMService extends MeshService {
             }
             snapshot.putParcelableArrayList("networks", rows);
             MeshNode.radioMessage("radio.local_networks.update", "",
-                    CborMessageCodec.encodeBundle(snapshot), -1);
+                    Fval4Codec.encodeBundle(snapshot), -1);
             // The common announce carries framework-observed UDP6 endpoints.
             // Java reports facts only; Rust owns the announce and sender.
             if (transport != null) {
@@ -597,10 +597,13 @@ public class DMService extends MeshService {
         // Wi-Fi Aware owner.
         if ("discovery.active".equals(method)) {
             if (transport != null) transport.requestActiveNanDiscovery();
-            byte[] accepted = "{\"status\":\"accepted\",\"bearer\":\"nan\",\"operation\":\"discovery.active\"}"
-                    .getBytes(StandardCharsets.UTF_8);
+            java.util.LinkedHashMap<Object, Object> resp = new java.util.LinkedHashMap<>();
+            resp.put("status", "accepted");
+            resp.put("bearer", "nan");
+            resp.put("operation", "discovery.active");
+            byte[] accepted = Fval4Codec.encodeValue(resp);
             if (!message.isOneWay() && reply != null) {
-                DirectBinder.writeReply(reply, accepted, stream.encoding, null);
+                DirectBinder.writeReply(reply, accepted, MeshStream.ENCODING_FVAL4, null);
             }
             return true;
         }
@@ -611,11 +614,14 @@ public class DMService extends MeshService {
             if (target != null && !target.isEmpty() && transport != null) {
                 try {
                     transport.requestNanActivation(hexBytes(target));
-                    byte[] accepted = ("{\"status\":\"accepted\",\"bearer\":\"nan\","
-                            + "\"operation\":\"nan.wakeup\",\"to\":\"" + target + "\"}")
-                            .getBytes(StandardCharsets.UTF_8);
+                    java.util.LinkedHashMap<Object, Object> resp = new java.util.LinkedHashMap<>();
+                    resp.put("status", "accepted");
+                    resp.put("bearer", "nan");
+                    resp.put("operation", "nan.wakeup");
+                    resp.put("to", target);
+                    byte[] accepted = Fval4Codec.encodeValue(resp);
                     if (!message.isOneWay() && reply != null) {
-                        DirectBinder.writeReply(reply, accepted, stream.encoding, null);
+                        DirectBinder.writeReply(reply, accepted, MeshStream.ENCODING_FVAL4, null);
                     }
                     return true;
                 } catch (IllegalArgumentException error) {

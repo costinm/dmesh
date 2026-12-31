@@ -292,8 +292,6 @@ pub(crate) fn android_battery_response(request: &[u8]) -> Option<Vec<u8>> {
     let used = crate::android_api::encode_battery_status(state, &mut result)?;
     let mut response = [0u8; 160];
     let size = frpc::envelope::encode_numeric_response(
-        crate::android_api::TELEMETRY_COMPONENT,
-        method,
         id,
         &result[..used],
         &mut response,
@@ -304,12 +302,11 @@ pub(crate) fn android_battery_response(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn android_telemetry_response(request: &[u8]) -> Option<Vec<u8>> {
     use crate::android_api::{
-        NAN_STATUS_METHOD, NanStatus, TELEMETRY_COMPONENT, decode_telemetry_request_record,
-        encode_nan_status,
+        NAN_STATUS_METHOD, NanStatus, decode_radio_telemetry_request_record, encode_nan_status,
     };
 
     let record = frpc::envelope::decode(request)?;
-    let (method, id) = decode_telemetry_request_record(record)?;
+    let (method, id) = decode_radio_telemetry_request_record(record)?;
     let mut result = [0u8; 128];
     let used = match method {
         NAN_STATUS_METHOD => {
@@ -329,8 +326,6 @@ pub(crate) fn android_telemetry_response(request: &[u8]) -> Option<Vec<u8>> {
     };
     let mut response = [0u8; 160];
     let size = frpc::envelope::encode_numeric_response(
-        TELEMETRY_COMPONENT,
-        method,
         id,
         &result[..used],
         &mut response,
@@ -370,8 +365,6 @@ fn android_quic_metrics_handler(
         let used = telemetry.encode_cbor(&mut result)?;
         let mut response = [0u8; 640];
         let size = frpc::envelope::encode_numeric_response(
-            crate::android_api::TELEMETRY_COMPONENT,
-            method,
             id,
             &result[..used],
             &mut response,
@@ -403,8 +396,8 @@ fn android_uptime_secs() -> u64 {
 #[cfg(any(target_os = "android", test))]
 fn android_json_response(
     request: &[u8],
-    component: u64,
-    method: u64,
+    _component: u64,
+    _method: u64,
     result: &Value,
 ) -> Option<Vec<u8>> {
     let record = frpc::envelope::decode(request)?;
@@ -413,8 +406,6 @@ fn android_json_response(
     let used = crate::android_api::encode_json_value(result, &mut encoded)?;
     let mut response = [0u8; 1500];
     let size = frpc::envelope::encode_numeric_response(
-        component,
-        method,
         id,
         &encoded[..used],
         &mut response,
@@ -427,80 +418,16 @@ fn android_json_response(
 #[cfg(target_os = "android")]
 fn android_numeric_error(request: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     let record = frpc::envelope::decode(request)?;
-    let component = match record.component? {
-        frpc::envelope::Name::Tag(value) => value,
-        _ => return None,
-    };
-    let method = match record.method? {
-        frpc::envelope::Name::Tag(value) => value,
-        _ => return None,
-    };
+    let _component = record.cid?;
+    let _method = record.method?;
     let id = record.id?;
     let mut response = [0u8; 160];
     let size =
-        frpc::envelope::encode_numeric_error(component, method, id, message, &mut response)?;
+        frpc::envelope::encode_numeric_error(id, message, &mut response)?;
     Some(response[..size].to_vec())
 }
 
-/// Shared component-9 `status`: connection diagnostics with the
-/// firmware result shape. Android reports its framework-observed link facts
-/// conservatively: fields without a retained observation stay unavailable.
-#[cfg(any(target_os = "android", test))]
-pub(crate) fn android_diag_status_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = frpc::envelope::decode(request)?;
-    let frpc::envelope::Name::Tag(component) = record.component? else {
-        return None;
-    };
-    let frpc::envelope::Name::Tag(method) = record.method? else {
-        return None;
-    };
-    if component != crate::android_api::DIAGNOSTIC_COMPONENT
-        || method != crate::android_api::DIAGNOSTIC_STATUS_METHOD
-    {
-        return None;
-    }
-    crate::android_api::encode_device_status_response(
-        record.id?,
-        crate::android_api::DeviceStatus {
-            uptime_secs: android_uptime_secs(),
-            sta_enabled: false,
-            sta_associated: false,
-            sta_bssid: b"unavailable",
-            sta_ipv4: b"unavailable",
-        },
-    )
-}
-
-/// Shared component-9 `services`: the built-in tagged service catalog.
-#[cfg(any(target_os = "android", test))]
-pub(crate) fn android_services_response(request: &[u8]) -> Option<Vec<u8>> {
-    let record = frpc::envelope::decode(request)?;
-    let frpc::envelope::Name::Tag(component) = record.component? else {
-        return None;
-    };
-    let frpc::envelope::Name::Tag(method) = record.method? else {
-        return None;
-    };
-    if component != crate::android_api::DIAGNOSTIC_COMPONENT
-        || method != crate::android_api::DIAGNOSTIC_SERVICES_METHOD
-    {
-        return None;
-    }
-    let id = record.id?;
-    let catalog = crate::android_api::global_router().encode_service_catalog();
-    let mut response = vec![0u8; catalog.len() + 64];
-    let size = frpc::envelope::encode_numeric_response(
-        crate::android_api::DIAGNOSTIC_COMPONENT,
-        method,
-        id,
-        &catalog,
-        &mut response,
-    )?;
-    response.truncate(size);
-    Some(response)
-}
-
-/// `telemetry.device`: the running service's name, version and RAM capacity.
+/// `telemetry.device` (`2002/1`): running service version, architecture, RAM capacity, and uptime.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_identity_response(request: &[u8]) -> Option<Vec<u8>> {
     android_json_response(
@@ -512,6 +439,7 @@ pub(crate) fn android_identity_response(request: &[u8]) -> Option<Vec<u8>> {
             "cpu_type": std::env::consts::ARCH,
             "role": "android",
             "total_ram_bytes": dmesh_discovery::host_total_ram_bytes(),
+            "uptime_secs": android_uptime_secs(),
         }),
     )
 }
@@ -521,15 +449,13 @@ pub(crate) fn android_identity_response(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg(target_os = "android")]
 pub(crate) fn android_ble_component_response(request: &[u8]) -> Option<Vec<u8>> {
     let record = frpc::envelope::decode(request)?;
-    let frpc::envelope::Name::Tag(component) = record.component? else {
-        return None;
-    };
-    let frpc::envelope::Name::Tag(method) = record.method? else {
-        return None;
-    };
-    if component != crate::android_api::BLE_COMPONENT {
+    if record.component.is_some()
+        || record.cid != Some(crate::android_api::BLE_COMPONENT as u32)
+        || record.event.is_some()
+    {
         return None;
     }
+    let method = u64::from(record.method?);
     let fields = record.fields;
     let field_uint = |tag: u64| -> Option<u64> {
         let fields = fields?;
@@ -695,14 +621,10 @@ impl crate::android_api::StreamMethodHandler for AndroidDiscoveryNodes {
 pub(crate) fn android_discovery_active_response(request: &[u8]) -> Option<Vec<u8>> {
     let record = frpc::envelope::decode(request)?;
     if record.to.is_some()
-        || record.component
-            != Some(frpc::envelope::Name::Tag(
-                dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-            ))
-        || record.method
-            != Some(frpc::envelope::Name::Tag(
-                dmesh_discovery::announce::ANNOUNCE_DISCOVERY_ACTIVE,
-            ))
+        || record.component.is_some()
+        || record.cid != Some(dmesh_discovery::announce::ANNOUNCE_COMPONENT as u32)
+        || record.method != Some(dmesh_discovery::announce::ANNOUNCE_DISCOVERY_ACTIVE as u32)
+        || record.event.is_some()
         || record.id.is_none()
         || record.params.is_some()
     {
@@ -717,8 +639,6 @@ pub(crate) fn android_discovery_active_response(request: &[u8]) -> Option<Vec<u8
     }
     let mut response = [0u8; 32];
     let used = frpc::envelope::encode_numeric_response(
-        dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-        dmesh_discovery::announce::ANNOUNCE_DISCOVERY_ACTIVE,
         record.id?,
         &[
             fval::wire::op::TAGGED,
@@ -769,8 +689,6 @@ pub(crate) fn android_nan_wakeup_response(request: &[u8]) -> Option<Vec<u8>> {
     }
     let mut response = [0u8; 32];
     let used = frpc::envelope::encode_numeric_response(
-        dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-        dmesh_discovery::announce::ANNOUNCE_NAN_WAKEUP,
         id,
         &[
             fval::wire::op::TAGGED,
@@ -788,27 +706,7 @@ struct AndroidBleBackend;
 
 #[cfg(target_os = "android")]
 fn android_ble_command(method: &str, params: &Value) -> Option<Value> {
-    let (jvm, callback) = android_message_callback().lock().ok()?.clone()?;
-    let mut env = jvm.attach_current_thread().ok()?;
-    let method = env.new_string(method).ok()?;
-    let params = env.new_string(params.to_string()).ok()?;
-    let result = env
-        .call_method(
-            &callback,
-            "onBleCommand",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[
-                jni::objects::JValue::Object((&*method).into()),
-                jni::objects::JValue::Object((&*params).into()),
-            ],
-        )
-        .ok()?;
-    let object = match result {
-        jni::objects::JValueGen::Object(object) => object,
-        _ => return None,
-    };
-    let text: String = env.get_string(&JString::from(object)).ok()?.into();
-    Some(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    android_platform_record(method, params)
 }
 
 #[cfg(target_os = "android")]
@@ -941,8 +839,6 @@ pub(crate) fn register_android_methods() {
                 })
             }),
         )
-        & router.register(methods::STATUS, SyncBytesFn(android_diag_status_response))
-        & router.register(methods::SERVICES, SyncBytesFn(android_services_response))
         & router.register(
             methods::TELEMETRY_MEMORY,
             AsyncUnaryFn::new(|request, _timeout_ms| {
@@ -1172,27 +1068,7 @@ struct AndroidUsbBackend;
 
 #[cfg(target_os = "android")]
 fn android_usb_command(method: &str, params: &Value) -> Option<Value> {
-    let (jvm, callback) = android_message_callback().lock().ok()?.clone()?;
-    let mut env = jvm.attach_current_thread().ok()?;
-    let method = env.new_string(method).ok()?;
-    let params = env.new_string(params.to_string()).ok()?;
-    let result = env
-        .call_method(
-            &callback,
-            "onUsbCommand",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[
-                jni::objects::JValue::Object((&*method).into()),
-                jni::objects::JValue::Object((&*params).into()),
-            ],
-        )
-        .ok()?;
-    let object = match result {
-        jni::objects::JValueGen::Object(object) => object,
-        _ => return None,
-    };
-    let text: String = env.get_string(&JString::from(object)).ok()?.into();
-    Some(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    android_platform_record(method, params)
 }
 
 #[cfg(target_os = "android")]
@@ -1254,29 +1130,55 @@ pub(crate) fn register_usb_service(services: &ssh_mesh::mesh_rest::MeshServiceRe
     )
 }
 
+/// Invoke the Android platform adapter with a single FVal4 Part 2 (`fval::flat`)
+/// tagged envelope (`MeshCallback.onPlatformRecord([B)[B`). No JSON strings cross JNI.
 #[cfg(target_os = "android")]
-fn android_java_command(java_method: &str, method: &str, params: &Value) -> Option<Value> {
+fn android_platform_record(method: &str, params: &Value) -> Option<Value> {
+    let (component, method_name) = method.split_once('.').unwrap_or(("", method));
+    let mut record = mesh::tagged::TaggedRecord {
+        component: mesh::tagged::NameOrTag::Name(component.to_owned()),
+        method: mesh::tagged::NameOrTag::Name(method_name.to_owned()),
+        id: Some(json!(1)),
+        ..Default::default()
+    };
+    if let Some(map) = params.as_object() {
+        for (k, v) in map {
+            record
+                .env
+                .insert(mesh::tagged::NameOrTag::Name(k.clone()), v.clone());
+        }
+    }
+    let wire = mesh::cbor::encode_flat_record(&record).ok()?;
     let (jvm, callback) = android_message_callback().lock().ok()?.clone()?;
     let mut env = jvm.attach_current_thread().ok()?;
-    let method = env.new_string(method).ok()?;
-    let params = env.new_string(params.to_string()).ok()?;
+    let input = env.byte_array_from_slice(&wire).ok()?;
     let result = env
         .call_method(
             &callback,
-            java_method,
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[
-                jni::objects::JValue::Object((&*method).into()),
-                jni::objects::JValue::Object((&*params).into()),
-            ],
+            "onPlatformRecord",
+            "([B)[B",
+            &[jni::objects::JValue::Object((&*input).into())],
         )
         .ok()?;
     let object = match result {
-        jni::objects::JValueGen::Object(object) => object,
+        jni::objects::JValueGen::Object(object) if !object.is_null() => object,
         _ => return None,
     };
-    let text: String = env.get_string(&JString::from(object)).ok()?.into();
-    Some(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    let output = env.convert_byte_array(&JByteArray::from(object)).ok()?;
+    if output.is_empty() {
+        return None;
+    }
+    let reply = mesh::cbor::decode_flat_record(&output).ok()?;
+    if let Some(val) = reply.result {
+        Some(val)
+    } else {
+        reply.error
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_java_command(_java_method: &str, method: &str, params: &Value) -> Option<Value> {
+    android_platform_record(method, params)
 }
 
 /// Invoke a Rust-selected Android platform stream handler with one opaque CBOR
@@ -1926,7 +1828,7 @@ pub(crate) fn register_probe_service(services: &ssh_mesh::mesh_rest::MeshService
 pub(crate) fn register_telemetry_services(
     services: &ssh_mesh::mesh_rest::MeshServiceRegistry,
 ) -> bool {
-    for component in ["telemetry", "discovery", "nan"] {
+    for component in ["telemetry", "radio_telemetry", "discovery", "nan"] {
         register_gateway_route(services, component);
     }
     true
@@ -2171,11 +2073,9 @@ fn configure_android_mesh_paths(base_dir: &str) {
     let base = std::path::Path::new(base_dir);
     let _ = ANDROID_DEVICE_RECORDS_PATH.set(base.join("paired"));
     let run_base = base.join("run").join("mesh");
-    let home_base = base.join("home");
-    let opt_base = base.join("opt");
     let schema_base = base.join("schemas");
 
-    for dir in [&run_base, &home_base, &opt_base, &schema_base] {
+    for dir in [&run_base, &schema_base] {
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!(
                 "Failed to create Android mesh path {}: {}",
@@ -2190,15 +2090,7 @@ fn configure_android_mesh_paths(base_dir: &str) {
     unsafe {
         std::env::set_var("MESH_HOME", base);
         std::env::set_var("MESH_RUN_BASE", &run_base);
-        std::env::set_var("MESH_HOME_BASE", &home_base);
-        std::env::set_var("MESH_OPT_BASE", &opt_base);
         std::env::set_var("MESH_SCHEMA_DIR", &schema_base);
-        std::env::set_var("SSH_MESH_HOME_ROOT", &home_base);
-        std::env::set_var("LMESH_UDS", run_base.join("lmesh").join("mesh.sock"));
-        std::env::set_var(
-            "MESH_INIT_UDS",
-            run_base.join("mesh-init").join("mesh.sock"),
-        );
     }
 }
 
@@ -2715,14 +2607,10 @@ fn radio_message(method: &str, args: &str, payload: &[u8], _fd: i32) -> anyhow::
         }
         "radio.nan.is_discovery_request" => {
             let matched = frpc::envelope::decode(payload).is_some_and(|record| {
-                record.component
-                    == Some(frpc::envelope::Name::Tag(
-                        dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-                    ))
-                    && record.method
-                        == Some(frpc::envelope::Name::Tag(
-                            dmesh_discovery::announce::ANNOUNCE_DISCOVERY,
-                        ))
+                record.component.is_none()
+                    && record.cid == Some(dmesh_discovery::announce::ANNOUNCE_COMPONENT as u32)
+                    && record.method == Some(dmesh_discovery::announce::ANNOUNCE_DISCOVERY as u32)
+                    && record.event.is_none()
                     && record.result.is_none()
                     && record.error.is_none()
             });
@@ -4430,14 +4318,14 @@ mod tests {
     #[test]
     fn shared_nan_telemetry_reaches_android_observation() {
         let mut request = [0u8; 32];
-        let used = crate::android_api::encode_telemetry_request(
+        let used = crate::android_api::encode_radio_telemetry_request(
             crate::android_api::NAN_STATUS_METHOD,
             17,
             &mut request,
         )
         .unwrap();
         let response = android_telemetry_response(&request[..used]).unwrap();
-        let record = frpc::envelope::decode(&response).unwrap();
+        let record = frpc::envelope::decode_any(&response).unwrap();
         assert_eq!(record.id, Some(17));
         let mut result = fval::wire::Decoder::new(record.result.unwrap());
         result.begin_tagged_or_map().unwrap();
@@ -4838,8 +4726,8 @@ mod tests {
 
         let mut request = [0u8; 32];
         let used = frpc::envelope::encode_numeric_empty_request(
-            dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-            dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED,
+            dmesh_discovery::announce::ANNOUNCE_COMPONENT as u32,
+            dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED as u32,
             9,
             &mut request,
         )
@@ -4910,8 +4798,8 @@ mod tests {
 
         let mut req = [0u8; 32];
         let len = frpc::envelope::encode_numeric_empty_request(
-            crate::android_api::TELEMETRY_COMPONENT,
-            crate::android_api::BATTERY_METHOD,
+            crate::android_api::TELEMETRY_COMPONENT as u32,
+            crate::android_api::BATTERY_METHOD as u32,
             11,
             &mut req,
         )
@@ -4919,26 +4807,8 @@ mod tests {
         let battery_bytes = android_battery_response(&req[..len]).expect("battery response");
 
         let len = frpc::envelope::encode_numeric_empty_request(
-            crate::android_api::DIAGNOSTIC_COMPONENT,
-            crate::android_api::DIAGNOSTIC_STATUS_METHOD,
-            12,
-            &mut req,
-        )
-        .unwrap();
-        let diag_bytes = android_diag_status_response(&req[..len]).expect("diag status");
-
-        let len = frpc::envelope::encode_numeric_empty_request(
-            crate::android_api::DIAGNOSTIC_COMPONENT,
-            crate::android_api::DIAGNOSTIC_SERVICES_METHOD,
-            13,
-            &mut req,
-        )
-        .unwrap();
-        let services_bytes = android_services_response(&req[..len]).expect("services catalog");
-
-        let len = frpc::envelope::encode_numeric_empty_request(
-            crate::android_api::TELEMETRY_COMPONENT,
-            crate::android_api::DEVICE_METHOD,
+            crate::android_api::TELEMETRY_COMPONENT as u32,
+            crate::android_api::DEVICE_METHOD as u32,
             14,
             &mut req,
         )
@@ -4953,27 +4823,19 @@ mod tests {
         .expect("radio history");
 
         let len = frpc::envelope::encode_numeric_empty_request(
-            dmesh_discovery::announce::ANNOUNCE_COMPONENT,
-            dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED,
+            dmesh_discovery::announce::ANNOUNCE_COMPONENT as u32,
+            dmesh_discovery::announce::ANNOUNCE_DEVICES_OBSERVED as u32,
             15,
             &mut req,
         )
         .unwrap();
         let observed_req = req[..len].to_vec();
 
-        let battery_env = frpc::envelope::decode(&battery_bytes).unwrap();
+        let battery_env = frpc::envelope::decode_any(&battery_bytes).unwrap();
         assert_eq!(battery_env.id, Some(11));
         assert!(battery_env.error.is_none());
 
-        let diag_env = frpc::envelope::decode(&diag_bytes).unwrap();
-        assert_eq!(diag_env.id, Some(12));
-        assert!(diag_env.error.is_none());
-
-        let services_env = frpc::envelope::decode(&services_bytes).unwrap();
-        assert_eq!(services_env.id, Some(13));
-        assert!(services_env.error.is_none());
-
-        let identity_env = frpc::envelope::decode(&identity_bytes).unwrap();
+        let identity_env = frpc::envelope::decode_any(&identity_bytes).unwrap();
         assert_eq!(identity_env.id, Some(14));
         assert!(identity_env.error.is_none());
         let mut id_dec = fval::wire::Decoder::new(identity_env.result.unwrap());

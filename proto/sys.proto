@@ -1,0 +1,233 @@
+syntax = "proto3";
+
+package mesh.sys;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/visibility.proto";
+import "google/protobuf/struct.proto";
+import "mesh/api/annotations.proto";
+
+// Stack-safe heap usage snapshot.
+message HeapInfo {
+  // Free heap bytes.
+  uint32 free = 1 [(mesh.api.unit) = "B"];
+  // Largest contiguous free block.
+  uint32 largest = 2 [(mesh.api.unit) = "B"];
+  // Minimum free heap since boot.
+  uint32 min_free = 3 [(mesh.api.unit) = "B"];
+  // Total heap bytes.
+  uint32 total = 4 [(mesh.api.unit) = "B"];
+  // Free internal heap bytes.
+  uint32 internal_free = 5 [(mesh.api.unit) = "B"];
+  // Largest contiguous internal free block.
+  uint32 internal_largest = 6 [(mesh.api.unit) = "B"];
+}
+
+// Heap inspection or allocation trace command.
+message HeapDump {
+  // 0 regions, 1 block snapshot, 3 trace start, 4 trace dump, 5 trace stop,
+  // 6 CBOR block records over serial diagnostics.
+  int32 kind = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Non-active installed image sharing a module slot name.
+message Shadowed {
+  option (mesh.api.tuple) = true;
+  // 64 KiB page of the shadowed image.
+  uint32 page = 1;
+  // Embedded manifest version.
+  uint32 version = 2;
+  // True when same version as the active image (lowest page is active).
+  bool duplicate = 3;
+}
+
+// Installed XIP module slot status.
+message Slot {
+  option (mesh.api.tuple) = true;
+  // Module slot name.
+  string name = 1;
+  // Primary component ID of the module.
+  uint32 tag = 2;
+  // A module image is installed.
+  bool installed = 3;
+  // The module instance is running.
+  bool running = 4;
+  // Active image manifest version (0 if unset; higher is newer).
+  uint32 version = 5;
+  // Return code of the last handler call.
+  int32 last = 6;
+  // Total handler invocations.
+  uint32 runs = 7;
+  // Duration of the last handler call.
+  uint32 ms = 8 [(mesh.api.unit) = "ms"];
+  // Worker stack high-water mark in bytes.
+  uint32 stack_free = 9 [(mesh.api.unit) = "B"];
+  // Result of the last start attempt's image check.
+  int32 check = 10;
+  // True if the module stopped with unreleased memory (requires reboot before replacement).
+  bool reboot = 11;
+  // 64 KiB page of the module partition holding the active image.
+  uint32 page = 12;
+  // Other installed images of this module name (older recovery versions and duplicates).
+  repeated Shadowed shadowed = 13;
+  // True if a panic quarantined this module until power cycle or explicit clear.
+  bool quarantined = 14;
+}
+
+message SysStatus {
+  // Host device information matching `Host.DeviceInfo`.
+  google.protobuf.Value device = 1;
+  // Host Wi-Fi snapshot.
+  google.protobuf.Value wifi = 2;
+  // Heap information.
+  google.protobuf.Value heap = 3;
+  // Installed module slots.
+  repeated Slot modules = 4;
+  // Cached component status map.
+  google.protobuf.Value components = 5;
+  // Global delivery queue depth, high-water mark, drops, and pool usage.
+  google.protobuf.Value packets = 6;
+}
+
+message ModuleStart {
+  // Installed module name.
+  string name = 1 [(google.api.field_behavior) = REQUIRED];
+  // Optional opaque module start parameters (default empty).
+  bytes request = 2;
+}
+
+message ModuleStop {
+  // Module name. Success indicates the stop was queued, not completed.
+  string name = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+message NvEntry {
+  // Setting key name (e.g. `flash.auth`, `wifi.rx_static`, `uart.baud`).
+  string key = 1 [(google.api.field_behavior) = REQUIRED];
+  // Optional value bytes: absent reads, non-empty writes, empty restores default.
+  bytes value = 2;
+}
+
+message NvValue {
+  // Stored bytes on read; empty on write.
+  bytes value = 1;
+}
+
+message LinkPacket {
+  // Target link address as reported by the runtime.
+  uint32 link = 1 [(google.api.field_behavior) = REQUIRED];
+  // Raw packet payload (1..1500 bytes).
+  bytes data = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 1500
+  ];
+  // Destination peer token on the link (0 for broadcast or sole peer).
+  uint32 token = 3;
+}
+
+message QuarantineTarget {
+  // Module name to clear from panic quarantine (1..15 bytes, no NUL).
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 15
+  ];
+}
+
+message Empty {}
+
+// System diagnostics and legacy device control.
+// Methods 1..3 provide memory, allocation tracing, and task/stack diagnostics;
+// dump output is emitted to the device log. Methods 5..8 and 10..11 remain
+// available during the split to `files`/`flash` and are marked deprecated.
+// Retired method IDs: 4 (`dispatch`), 9 (`heap` alias).
+service Sys {
+  option (mesh.api.component_id) = 49;
+  option (mesh.api.version) = 1;
+
+  // Read a heap memory usage snapshot.
+  // Operates without managed heap allocation so it remains callable under memory pressure.
+  rpc Heap(Empty) returns (HeapInfo) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Dump heap regions/blocks or control allocation tracing.
+  // Unsupported kinds fail; trace availability depends on firmware configuration.
+  // Block snapshots may return a size error after printing a truncated capture.
+  rpc HeapDump(HeapDump) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Dump RTOS task names, priorities, and remaining stack bytes to the device log.
+  rpc DumpTasks(Empty) returns (Empty) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read device, Wi-Fi, heap, module slot, and packet pool snapshot.
+  // @deprecated: Prefer `Host.DeviceInfo` or `Files` namespace 4 (`proc/status`).
+  rpc Status(Empty) returns (SysStatus) {
+    option deprecated = true;
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Explicitly start an installed module with optional custom start parameters.
+  // Ordinary component calls activate installed providers automatically; success
+  // acknowledges queued startup.
+  // @deprecated: Transitional lifecycle control during module split.
+  rpc Start(ModuleStart) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Queue shutdown of a running module.
+  // @deprecated: Transitional lifecycle control during module split.
+  rpc Stop(ModuleStop) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Request a device reset.
+  // Success confirms acceptance; verify fresh health after reboot.
+  // @deprecated: Transitional device control during module split.
+  rpc Reset(Empty) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read, write, or reset a persistent key/value setting.
+  // Absent `value` reads, non-empty writes, and empty deletes an override.
+  // Settings apply at the next relevant subsystem/module initialization.
+  // @deprecated: Settings are migrating to the `Files` service.
+  rpc Nv(NvEntry) returns (NvValue) {
+    option deprecated = true;
+    option (mesh.api.id) = 10;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Send one raw packet on a link (debug only).
+  // Enqueues `data` through the target link's send path without waiting for
+  // over-the-air completion.
+  // @deprecated: Debug helper scheduled for removal in production builds.
+  rpc LinkSend(LinkPacket) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 11;
+    option (google.api.method_visibility) = {
+      restriction: "DEBUG"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Remove one module name from retained panic quarantine.
+  // Does not start the module or delete retained panic diagnostics; idempotent.
+  rpc QuarantineClear(QuarantineTarget) returns (Empty) {
+    option (mesh.api.id) = 12;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

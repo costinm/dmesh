@@ -1,0 +1,260 @@
+syntax = "proto3";
+
+package mesh.wifi;
+
+import "buf/validate/validate.proto";
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "mesh/api/annotations.proto";
+
+// Desired Wi-Fi radio configuration (intended-state model).
+message Intent {
+  // Radio enabled.
+  bool radio = 1;
+  // Join `sta_ssid` or `bssid` while the radio is on.
+  bool sta = 2;
+  // Run the soft AP while the radio is on (independent of STA and ESP-NOW).
+  bool ap = 3;
+  // 0 for any channel, else 1..14. Applies to the AP and speeds up STA join.
+  uint32 channel = 4 [(c.type) = "u8"];
+  // Join this specific access point (6 bytes). Combined with `channel`, avoids scanning.
+  bytes bssid = 5 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac",
+    (mesh.api.label) = "BSSID"
+  ];
+  // Station network name (1..32 bytes).
+  string sta_ssid = 6 [
+    (buf.validate.field).string.max_bytes = 32,
+    (mesh.api.label) = "STA SSID"
+  ];
+  // Station passphrase (8..63 bytes; empty/absent for open networks).
+  string sta_psk = 7 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string.max_bytes = 64,
+    (mesh.api.format) = "secret",
+    (mesh.api.label) = "STA PSK"
+  ];
+  // Soft AP network name (1..32 bytes; empty/absent uses the device default).
+  string ap_ssid = 8 [
+    (buf.validate.field).string.max_bytes = 32,
+    (mesh.api.label) = "AP SSID"
+  ];
+  // Soft AP passphrase (8..63 bytes; empty/absent for an open AP).
+  string ap_psk = 9 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string.max_bytes = 64,
+    (mesh.api.format) = "secret",
+    (mesh.api.label) = "AP PSK"
+  ];
+  // Enable ESP-NOW while the radio is on. When false on a joined STA, modem
+  // power save runs instead of keeping the modem awake.
+  bool now = 10;
+}
+
+// Promiscuous (raw 802.11) receive configuration.
+message Monitor {
+  // Enable (true) or disable (false) promiscuous receive.
+  bool enable = 1;
+  // 0 leaves the current channel; 1..13 pins an unassociated radio (HT20) first.
+  uint32 channel = 2 [(c.type) = "u8"];
+}
+
+// Advanced Wi-Fi driver settings. Switches default to device baseline (0);
+// numeric fields use 0 for default.
+message Tuning {
+  // A-MPDU aggregation in both directions (default: on).
+  Switch ampdu = 1 [(c.type) = "u8"];
+  // 802.11b rates, applied before radio start (default: off).
+  Switch rates_11b = 2 [(c.type) = "u8"];
+  // Opt-in native STA Ethernet ingress for link-local IPv6 UDP on the QUIC port.
+  Switch raw_rx = 3 [(c.type) = "u8"];
+  // Station egress via driver data path (on) vs. raw 802.11 injection (off).
+  Switch driver_tx = 4 [(c.type) = "u8"];
+  // Standard STA BSSID receive filtering (default: off so unassociated ESP-NOW frames pass).
+  Switch bssid_check = 5 [(c.type) = "u8"];
+  // Raw transmit rate code (0 uses driver default).
+  uint32 raw_tx_rate = 6 [(c.type) = "u8"];
+  // Static receive buffers (2..64; 0 uses default).
+  uint32 rx_static = 7 [(c.type) = "u16"];
+  // Dynamic receive buffers (2..128; 0 uses default).
+  uint32 rx_dynamic = 8 [(c.type) = "u16"];
+  // Dynamic transmit buffers (4..128; 0 uses default).
+  uint32 tx_dynamic = 9 [(c.type) = "u16"];
+  // Receive block-ack window (2..64; clamped to receive buffers).
+  uint32 rx_ba = 10 [(c.type) = "u16"];
+  // Enable Espressif long-range protocol alongside 11b/g/n (default: off; restarts radio).
+  Switch lr = 11 [(c.type) = "u8"];
+  // Modem power-save override: 0 derive from state (`none` with ESP-NOW or no STA,
+  // `min` for plain STA), 1 force `none`, 2 request `min` for plain STA.
+  // ESP-NOW always forces `none`. Applies at next association.
+  uint32 power = 12 [(c.type) = "u8"];
+}
+
+// One access point observed during a Wi-Fi scan.
+message Network {
+  option (mesh.api.tuple) = true;
+  // Network SSID bytes (not always valid UTF-8).
+  bytes ssid = 1 [(mesh.api.label) = "SSID"];
+  // Access point BSSID (6 bytes).
+  bytes bssid = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac",
+    (mesh.api.label) = "BSSID"
+  ];
+  // Received signal strength.
+  int32 rssi = 3 [
+    (c.type) = "i8",
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // Primary 2.4 GHz channel.
+  uint32 channel = 4 [(c.type) = "u8"];
+  // Advertised security mode.
+  Auth auth = 5;
+}
+
+enum StaState {
+  // Station not running.
+  STA_OFF = 0 [(mesh.api.value_label) = "off"];
+  // Joining or rejoining an access point.
+  STA_JOINING = 1 [(mesh.api.value_label) = "joining"];
+  // Associated with an IP address.
+  STA_UP = 2 [(mesh.api.value_label) = "up"];
+}
+
+enum Auth {
+  AUTH_OPEN = 0 [(mesh.api.value_label) = "open"];
+  AUTH_WEP = 1 [(mesh.api.value_label) = "wep"];
+  AUTH_WPA = 2 [(mesh.api.value_label) = "wpa"];
+  AUTH_WPA2 = 3 [(mesh.api.value_label) = "wpa2"];
+  AUTH_WPA_WPA2 = 4 [(mesh.api.value_label) = "wpa_wpa2"];
+  AUTH_ENTERPRISE = 5 [(mesh.api.value_label) = "enterprise"];
+  AUTH_WPA3 = 6 [(mesh.api.value_label) = "wpa3"];
+}
+
+enum Switch {
+  SWITCH_DEFAULT = 0 [(mesh.api.value_label) = "default"];
+  SWITCH_ON = 1 [(mesh.api.value_label) = "on"];
+  SWITCH_OFF = 2 [(mesh.api.value_label) = "off"];
+}
+
+message WifiGeneration {
+  // Monotonic counter incremented when intended state or tuning changes.
+  uint32 generation = 1;
+}
+
+message WifiState {
+  // Current station association state.
+  StaState sta = 1;
+  // Joined SSID; present when `sta` is `STA_UP`.
+  string ssid = 2 [(mesh.api.label) = "SSID"];
+  // Station IPv4 address as text; present when `sta` is `STA_UP`.
+  string ip = 3 [
+    (buf.validate.field).string.ipv4 = true,
+    (mesh.api.label) = "IP"
+  ];
+  // Joined signal strength; present when `sta` is `STA_UP`.
+  int32 rssi = 4 [
+    (c.type) = "i8",
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // Soft AP is running.
+  bool ap_up = 5;
+  // Channel in use; present when the radio is on.
+  uint32 channel = 6 [(c.type) = "u8"];
+  // Actual local station MAC (6 bytes).
+  bytes sta_mac = 8 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Actual local soft AP MAC (6 bytes).
+  bytes ap_mac = 9 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Driver is running independently of association.
+  bool radio = 10;
+  // Promiscuous receive is currently active.
+  bool monitoring = 11;
+  // ESP-NOW is enabled for the current radio epoch.
+  bool now = 12;
+}
+
+message WifiScanList {
+  // Observed networks ordered strongest RSSI first.
+  repeated Network networks = 1;
+}
+
+message Empty {}
+
+// Intended-state Wi-Fi radio control and diagnostics.
+// Callers declare the desired radio state (`sta`, `ap`, `now`, `channel`) and
+// the device reconciles reality (joining, retrying, following channel changes).
+// Every state with ESP-NOW keeps the modem awake; plain STA (`now = false`)
+// permits modem power save on the BSS beacon/DTIM schedule. NOW-only operation
+// (`sta = false, ap = false, now = true`) receives without a soft AP via a
+// connectionless receive-window vote.
+service Wifi {
+  option (mesh.api.component_id) = 10;
+  option (mesh.api.version) = 2;
+
+  // Read the current intended Wi-Fi state.
+  rpc Get(Empty) returns (Intent) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Replace the intended Wi-Fi state.
+  // Omitted fields reset to zero defaults; callers modifying a single field
+  // should read via `Get`, edit, and call `Set`. Returns once accepted (poll
+  // `State` for convergence). An identical state is a no-op. Fails with
+  // invalid_argument on invalid SSID/PSK lengths, channel > 14, or `sta` with
+  // neither `sta_ssid` nor `bssid`.
+  rpc Set(Intent) returns (WifiGeneration) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read the actual live Wi-Fi radio snapshot.
+  // Role and radio flags remain present while off; local MACs are included when
+  // known; joined SSID, IP, and RSSI are omitted until associated.
+  rpc State(Empty) returns (WifiState) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Scan nearby Wi-Fi networks (non-blocking).
+  // The first call starts the scan and returns unavailable/busy; poll about once
+  // per second until the completed scan returns the network list once. Temporarily
+  // leaves the active channel for ~2 s (powering the radio on briefly if off) and
+  // fails with unavailable while the driver is actively joining.
+  rpc Scan(Empty) returns (WifiScanList) {
+    option (mesh.api.id) = 4;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read advanced Wi-Fi driver tuning settings.
+  rpc Tuning(Empty) returns (Tuning) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Replace volatile advanced Wi-Fi driver tuning settings.
+  // Omitted fields revert to device defaults. Changes to `ampdu` or buffer counts
+  // restart the radio; other fields apply on the next association. Fails with
+  // invalid_argument on out-of-range values or unavailable for unsupported features.
+  rpc SetTuning(Tuning) returns (Empty) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Toggle promiscuous (raw 802.11) receive for NAN discovery windows.
+  // Requires the radio to be on (otherwise unavailable); cleared on radio restart.
+  // Fails with invalid_argument for channel > 13.
+  rpc Monitor(Monitor) returns (Empty) {
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

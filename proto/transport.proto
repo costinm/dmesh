@@ -1,3 +1,5 @@
+// Shared independent per-bearer transport policy and legacy settings
+// across ESP32, Android, and Linux hosts.
 syntax = "proto3";
 
 package mesh.transport;
@@ -7,83 +9,162 @@ import "google/api/field_behavior.proto";
 import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
-message TransportSetRequest {
-  // Selected physical transport: Off=0, STA=1, UART=5, NAN=6.
-  uint32 mode = 1 [(c.type) = "u8"];
-  // STA target.
+// Request to read one key-value setting.
+message SettingKey {
+  // Setting key name (for example `name`).
+  // Default: empty (required).
+  string key = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Value returned for one setting key.
+message SettingEntry {
+  // Setting key name.
+  // Default: empty.
+  string key = 1;
+  // Setting value string.
+  // Default: empty.
+  string value = 2;
+}
+
+// Request to write one key-value setting.
+message SettingWrite {
+  // Setting key name.
+  // Default: empty (required).
+  string key = 1 [(google.api.field_behavior) = REQUIRED];
+  // New setting value string.
+  // Default: empty.
+  string value = 2;
+}
+
+// List of available setting keys.
+message SettingKeys {
+  // Setting key names present on this node.
+  // Default: empty.
+  repeated string keys = 1;
+}
+
+// Independent per-bearer volatile physical transport policy patch.
+// Omitted fields retain their current values. Settings are applied independently
+// (non-transactional); sub-GHz parameter changes require an explicit enabled `radio_mode`.
+message TransportPolicy {
+  // Station mode: 0 off, 1 on (requires a configured station profile or `ssid`).
+  // Default: 0.
+  uint32 sta = 1 [(c.type) = "u8", (mesh.api.label) = "STA"];
+  // Optional infrastructure STA target SSID override (Linux/Android).
+  // Default: empty (uses saved profile).
   string ssid = 2;
-  // Optional directed STA BSSID.
+  // Optional directed STA BSSID override (`aa:bb:cc:dd:ee:ff`, Linux/Android).
+  // Default: empty.
   string bssid = 3 [(mesh.api.format) = "mac"];
-  // Selected channel.
+  // Operating Wi-Fi channel (1..14; 0 uses default/current channel).
+  // Default: 0.
   uint32 channel = 4 [(c.type) = "u8"];
-  // Raw injection diagnostic rate.
-  uint32 raw_tx_rate = 5 [(c.type) = "u8"];
-  // Legacy setting; UDP6 always sends through the ESP-IDF/lwIP socket path.
-  bool sta_driver_tx = 6;
-  // Disable BSSID filtering in raw RX.
-  bool sta_bssid_check_disabled = 7;
-  // Enable STA A-MPDU.
-  bool sta_ampdu_enabled = 8;
-  // Disable legacy 802.11b rates.
-  bool sta_11b_rates_disabled = 9;
-  // Enable the UDP6 socket receive adapter.
-  bool sta_raw_rx_enabled = 10;
-  // Legacy diagnostic capture setting.
-  bool espnow_capture = 13;
-  // NAN discovery-window interval.
-  uint32 nan_dw_interval = 14 [(c.type) = "u8"];
-  // ESP-NOW policy.
-  uint32 now = 15 [(c.type) = "u8"];
-  // AP policy.
-  uint32 ap = 16 [(c.type) = "u8"];
-  // Volatile WPA2 override.
-  string passphrase = 17 [(google.api.field_behavior) = INPUT_ONLY, (mesh.api.format) = "secret"];
-  // Physical UART selector: 0/default or 1=115200, 2=9600, 3=19200, 4=38400, 5=57600, 6=230400, 7=460800, 8=off, 9=921600. ESP applies the volatile rate after the response finishes; native USB-JTAG ignores it. The UART bearer starts at 115200 and uses this field to upgrade to 921600 after its handshake; `uart.baud` is only a legacy boot override.
-  uint32 uart = 18 [(c.type) = "u8"];
-  // NAN Data Path policy.
-  uint32 ndp = 19 [(c.type) = "u8"];
-  // Open-mode policy.
+  // NAN wake cadence in 512-TU discovery windows: 0 default (8), 1, 8, or 16.
+  // Default: 0.
+  uint32 nan_dw_interval = 14 [(c.type) = "u8", (mesh.api.unit) = "DW"];
+  // ESP-NOW control plane policy: 0 default, 1 on, 2 off (disabling unsupported on ESP).
+  // Default: 0.
+  uint32 now = 15 [(c.type) = "u8", (mesh.api.label) = "ESP-NOW"];
+  // Soft AP / P2P GO mode: 0 off, 1 on.
+  // Default: 0.
+  uint32 ap = 16 [(c.type) = "u8", (mesh.api.label) = "AP"];
+  // Volatile STA WPA2/WPA3 passphrase override (Linux/Android; never returned in status).
+  // Default: empty.
+  string passphrase = 17 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (mesh.api.format) = "secret"
+  ];
+  // UART preset (ESP32): 0/1=115200, 6=230400, 7=460800, 8=off, 9=921600.
+  // Enabling serial restores a detached USB PHY; USB ignores baud rate.
+  // Default: 0.
+  uint32 uart = 18 [(c.type) = "u8", (mesh.api.label) = "UART"];
+  // Use OpenAP instead of WPA2/P2P GO when `ap = 1` (Linux).
+  // Default: false.
   bool open = 24;
-  // MAC address allowed to apply NAN wake.
-  string wake_target = 25 [(mesh.api.format) = "mac"];
-  // BLE policy.
-  uint32 ble = 26 [(c.type) = "u8"];
-  // Linux-owned interface; omitted on devices.
+  // BLE companion policy: 0 default, 1 start, 2 stop (ESP uses rendezvous while sleeping).
+  // Default: 0.
+  uint32 ble = 26 [(c.type) = "u8", (mesh.api.label) = "BLE"];
+  // Linux-owned WLAN interface name (omitted on ESP32).
+  // Default: primary owned WLAN interface.
   string iface = 27;
-  // UART ownership: 0 off, 1 line, 2 packet. Overrides the legacy selector's enable state.
+  // Serial framing (ESP32): 0 default, 2 PPP (other modes unsupported).
+  // Default: 0.
   uint32 uart_mode = 28 [(c.type) = "u8"];
-  // UART baud rate, independently of the legacy selector.
-  uint32 uart_baud = 29;
-  // UART peripheral index; 3 selects USB Serial/JTAG.
-  uint32 uart_port = 30 [(c.type) = "u8"];
-  // Module radio: 0 off, 1 LoRa, 2 FSK.
+  // Explicit physical UART baud (ESP32; 115200..921600 or 1000000..4000000), overriding `uart` preset.
+  // Default: 0.
+  uint32 uart_baud = 29 [(mesh.api.unit) = "baud"];
+  // Sub-GHz radio mode (ESP32): 0 off, 1 LoRa, 2 FSK (fixed 100 kbit/s profile).
+  // Default: 0.
   uint32 radio_mode = 31 [(c.type) = "u8"];
-  // Radio center frequency in Hz; 0 selects module settings.
-  uint32 radio_frequency = 32;
-  // Radio bandwidth in Hz; 0 selects module settings.
-  uint32 radio_bandwidth = 33;
-  // FSK bitrate; 0 selects module settings.
-  uint32 radio_bitrate = 34;
-  // Requested radio TX power in dBm.
-  int32 radio_tx_power = 35;
-  // LoRa spreading factor; 0 selects module settings.
+  // Sub-GHz radio center frequency in Hz (0 uses module default).
+  // Default: 0.
+  uint32 radio_frequency = 32 [(mesh.api.unit) = "Hz"];
+  // Sub-GHz radio bandwidth in Hz (0 uses module default).
+  // Default: 0.
+  uint32 radio_bandwidth = 33 [(mesh.api.unit) = "Hz"];
+  // Sub-GHz radio transmit power in dBm (negative values unsupported on ESP32).
+  // Default: 0.
+  int32 radio_tx_power = 35 [(mesh.api.unit) = "dBm"];
+  // LoRa spreading factor (5..12; 0 uses module default).
+  // Default: 0.
   uint32 radio_spreading_factor = 36 [(c.type) = "u8"];
-  // LoRa coding-rate denominator; 0 selects module settings.
+  // LoRa coding-rate denominator (5..8; 0 uses module default).
+  // Default: 0.
   uint32 radio_coding_rate = 37 [(c.type) = "u8"];
-  // AP network name; independent of the STA target.
+  // Optional Soft AP SSID override, independent of STA target (Linux/Android).
+  // Default: empty.
   string ap_ssid = 38;
-  // AP passphrase; never returned in public status.
-  string ap_passphrase = 39 [(google.api.field_behavior) = INPUT_ONLY, (mesh.api.format) = "secret"];
+  // Optional Soft AP passphrase override (Linux/Android; never returned in status).
+  // Default: empty.
+  string ap_passphrase = 39 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (mesh.api.format) = "secret"
+  ];
 }
 
 message Empty {}
 
+// Legacy host key-value settings store.
+service Settings {
+  option (mesh.api.component_id) = 1;
+
+  // Read one setting by key.
+  rpc Get(SettingKey) returns (SettingEntry) {
+    option deprecated = true;
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Write one setting by key.
+  rpc Set(SettingWrite) returns (Empty) {
+    option deprecated = true;
+    option (mesh.api.id) = 2;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // List available setting keys.
+  rpc List(Empty) returns (SettingKeys) {
+    option deprecated = true;
+    option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+}
+
+// Coordinated independent per-bearer transport policy.
+// Peer wake activation is handled separately by `Nan.Wake` or `Nan.Wakeup`.
 service Transport {
   option (mesh.api.component_id) = 1;
-  // Apply a partial volatile physical transport request
-  rpc Set(TransportSetRequest) returns (Empty) {
+  option (mesh.api.version) = 1;
+
+  // Apply one or more independent transport policy changes.
+  // Returns on admission without waiting for association, radio initialization, or delivery.
+  rpc Set(TransportPolicy) returns (Empty) {
     option (mesh.api.id) = 4;
     option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
 }

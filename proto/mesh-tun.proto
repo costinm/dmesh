@@ -1,0 +1,163 @@
+// Configuration for the `mesh-tun` userspace TUN / UDS / bwrap / vhost-user-net proxy.
+// Authorable as TOML (selected via `MESH_TUN_CONFIG`; auto-discovered at `$HOME/etc/mesh-tun.toml` if present).
+// Precedence: activated FD > env > config file > proto default.
+syntax = "proto3";
+
+package mesh.tun;
+
+import "c.proto";
+import "mesh/api/annotations.proto";
+
+// Flat runtime configuration for `mesh-tun`.
+message MeshTunConfig {
+  // Capture transport mode: `uds` (Unix socket capture + control + bwrap) or `tun` (kernel TUN device).
+  // Default: "uds".
+  // Env: MESH_TUN_MODE.
+  // Example: "uds".
+  string mode = 1;
+
+  // Runtime directory for relative Unix socket paths.
+  // Default: auto-derived from `AppPaths::for_app("mesh-tun")` (`/run/mesh/mesh-tun` as root, `$HOME/.local/run/mesh-tun` non-root).
+  // Env: MESH_TUN_RUN.
+  // Example: "/run/mesh/mesh-tun".
+  // Stability: internal.
+  string run_dir = 2;
+
+  // Kernel TUN interface name when `mode = "tun"` (ignored when an Android/parent TUN FD is supplied).
+  // Default: empty (OS auto-assigned).
+  // Env: MESH_TUN_NAME.
+  // Example: "mesh0".
+  string name = 3;
+
+  // Local IP address assigned to the TUN interface or capture endpoint.
+  // Default: "10.5.0.1".
+  // Env: MESH_TUN_ADDRESS.
+  // Example: "10.5.0.1".
+  string address = 4;
+
+  // Network prefix length for `address` (0..32 for IPv4, 0..128 for IPv6).
+  // Default: 16.
+  // Env: MESH_TUN_PREFIX_LEN.
+  // Example: 16.
+  uint32 prefix_len = 5 [(c.type) = "u8"];
+
+  // Packet MTU in bytes for TUN, capture sockets, and vhost-user-net.
+  // Default: 1500.
+  // Env: MESH_TUN_MTU.
+  // Example: 1500.
+  uint32 mtu = 6 [(mesh.api.unit) = "B"];
+
+  // Bounded packet queue capacity for ingress, egress, and capture fanout channels.
+  // Default: 4096.
+  // Env: MESH_TUN_PACKET_QUEUE.
+  // Stability: internal.
+  uint32 packet_queue_capacity = 7;
+
+  // Workload or VM identity label attached to flows originating from this capture instance.
+  // Default: "default".
+  // Env: MESH_TUN_VM_ID.
+  // Example: "vm-01".
+  string vm_id = 8;
+
+  // Capture Unix socket path (absolute, abstract `_...`, or relative to `run_dir`).
+  // Default: "qemu.sock" (resolved under `run_dir`).
+  // Env: MESH_TUN_SOCKET (socket activation: MESH_TUN_CAPTURE_FD / LISTEN_FD).
+  // Example: "qemu.sock".
+  string socket = 9;
+
+  // Framing style on the capture Unix socket (`qemu`, `seqpacket`, `length-prefixed`).
+  // Default: "qemu".
+  // Env: MESH_TUN_UDS_STYLE.
+  // Example: "qemu".
+  string uds_style = 10;
+
+  // Control Unix socket path for dynamic flow/route inspection and injection.
+  // Default: "control.sock" (resolved under `run_dir`).
+  // Env: MESH_TUN_CONTROL_SOCKET (socket activation: MESH_TUN_CONTROL_FD).
+  // Stability: internal.
+  string control_socket = 11;
+
+  // Bubblewrap (`bwrap`) info/block-fd Unix socket path.
+  // Default: "bwrap.sock" (resolved under `run_dir` for both daemon and `mesh-tun bwrap` client).
+  // Env: MESH_TUN_BWRAP_SOCKET (socket activation: MESH_TUN_BWRAP_FD).
+  // Example: "bwrap.sock".
+  string bwrap_socket = 12;
+
+  // Optional `vhost-user-net` Unix socket path for QEMU/microVM zero-copy networking.
+  // Default: empty (disabled unless `enable_vhost = true`, which uses `<run_dir>/vhost.sock`).
+  // Env: MESH_TUN_VHOST_SOCKET.
+  // Example: "/run/mesh/mesh-tun/vhost.sock".
+  string vhost_socket = 13;
+
+  // Enable `vhost-user-net` on `<run_dir>/vhost.sock` when `vhost_socket` is not explicitly set.
+  // Default: false.
+  // Env: MESH_TUN_ENABLE_VHOST.
+  // Example: false.
+  bool enable_vhost = 14;
+
+  // IPv4 CIDR pool allocated to sandboxed `bwrap` namespaces.
+  // Default: "10.5.0.0/24".
+  // Env: MESH_TUN_BWRAP_POOL.
+  // Example: "10.5.0.0/24".
+  string bwrap_pool = 15;
+
+  // TAP interface name created inside each `bwrap` network namespace.
+  // Default: "tap0".
+  // Env: MESH_TUN_BWRAP_IF.
+  // Stability: internal.
+  string bwrap_if = 16;
+
+  // First host offset assigned inside `bwrap_pool`.
+  // Default: 2.
+  // Env: MESH_TUN_BWRAP_FIRST_HOST.
+  // Stability: internal.
+  uint32 bwrap_first_host = 17;
+
+  // Default IPv4 gateway address advertised inside `bwrap` namespaces.
+  // Default: auto-derived as the first host address (`.1`) of `bwrap_pool` (for example "10.5.0.1").
+  // Env: MESH_TUN_BWRAP_GW.
+  // Example: "10.5.0.1".
+  string bwrap_gw = 18;
+
+  // Workload identity prefix attached to `bwrap` namespace flows.
+  // Default: "bwrap".
+  // Env: MESH_TUN_BWRAP_VM_ID.
+  // Stability: internal.
+  string bwrap_vm_id = 19;
+
+  // Optional local transparent TCP egress redirect listen port (0 disables redirect).
+  // Default: 0.
+  // Env: MESH_TUN_EGRESS_REDIRECT_PORT.
+  // Example: 15001.
+  uint32 egress_redirect_port = 20 [(c.type) = "u16"];
+
+  // Optional UID excluded from egress redirect loops when `egress_redirect_port > 0` (-1 means unset).
+  // Default: -1 (unset).
+  // Env: MESH_TUN_EGRESS_PROXY_UID.
+  // Example: 1006.
+  int32 egress_proxy_uid = 21;
+
+  // Maximum concurrent proxied TCP flows in `TcpProxyManager`.
+  // Default: 4096.
+  // Env: MESH_TUN_TCP_MAX_FLOWS.
+  // Stability: internal.
+  uint32 tcp_max_flows = 22;
+
+  // Per-flow packet queue capacity in `TcpProxyManager`.
+  // Default: 256.
+  // Env: MESH_TUN_TCP_PER_FLOW_QUEUE.
+  // Stability: internal.
+  uint32 tcp_per_flow_queue = 23;
+
+  // TCP handshake completion timeout in milliseconds.
+  // Default: 10000.
+  // Env: MESH_TUN_TCP_HANDSHAKE_TIMEOUT_MS.
+  // Stability: internal.
+  uint64 tcp_handshake_timeout_ms = 24 [(mesh.api.unit) = "ms"];
+
+  // Upstream TCP connect timeout in milliseconds.
+  // Default: 10000.
+  // Env: MESH_TUN_TCP_CONNECT_TIMEOUT_MS.
+  // Stability: internal.
+  uint64 tcp_connect_timeout_ms = 25 [(mesh.api.unit) = "ms"];
+}

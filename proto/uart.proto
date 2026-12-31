@@ -1,96 +1,234 @@
+// Shared host serial UART and Android USB-serial management.
 syntax = "proto3";
 
 package mesh.uart;
 
+import "c.proto";
 import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
-message UartStatusRequest {
-  // Serial device path (optional when a managed/default port is active).
+// One available serial or USB-serial device reported by `uart.list`.
+message UartDeviceInfo {
+  // Serial path on Linux (for example `/dev/ttyUSB0`) or USB device name on Android.
+  // Default: empty.
+  string port = 1;
+  // USB vendor ID, when backed by USB.
+  // Default: 0.
+  uint32 vendor_id = 2 [(c.type) = "u16"];
+  // USB product ID, when backed by USB.
+  // Default: 0.
+  uint32 product_id = 3 [(c.type) = "u16"];
+  // Optional manufacturer or product description.
+  // Default: empty.
+  string description = 4;
+  // Optional hardware serial number.
+  // Default: empty.
+  string serial_number = 5;
+  // Whether this port is currently open and claimed by the service.
+  // Default: false.
+  bool open = 6;
+}
+
+// List of available serial / USB-serial ports.
+message UartDeviceList {
+  // Enumerated serial and USB-serial ports.
+  // Default: empty.
+  repeated UartDeviceInfo devices = 1;
+}
+
+// Request to inspect one UART or USB-serial session.
+message UartPortQuery {
+  // Serial device path (optional when a default or single managed port is active).
+  // Default: empty.
   string port = 1;
   // Optional baud hint when probing an unopened port.
-  uint32 baud = 2;
+  // Default: 0.
+  uint32 baud = 2 [(mesh.api.unit) = "baud"];
 }
 
-message UartOpenRequest {
-  // Serial device path to open exclusively.
+// Current UART or USB-serial session status.
+message UartStatus {
+  // Port or USB device name.
+  // Default: empty.
   string port = 1;
-  // Optional physical baud rate (defaults to 115200).
-  uint32 baud = 2;
+  // Session state (`open`, `closed`, `permission_pending`, `error`).
+  // Default: empty.
+  string state = 2;
+  // Active physical baud rate, when applicable.
+  // Default: 0.
+  uint32 baud = 3 [(mesh.api.unit) = "baud"];
+  // Whether the session is currently open.
+  // Default: false.
+  bool open = 4;
+  // Optional bearer status summary (Android).
+  // Default: empty.
+  string bearer = 5;
+  // Optional last error detail.
+  // Default: empty.
+  string error = 6;
 }
 
-message UartCloseRequest {
-  // Managed serial device path to close.
+// Request to claim and open an exclusive UART or USB-serial session.
+message UartOpen {
+  // Serial device path to open exclusively (Linux).
+  // Default: empty.
+  string port = 1;
+  // Optional physical baud rate (Linux).
+  // Default: 115200 when 0 or omitted.
+  uint32 baud = 2 [(mesh.api.unit) = "baud"];
+  // USB vendor ID to select an Android USB-serial device (must be paired with `product_id`).
+  // Default: 0.
+  uint32 vendor_id = 3 [(c.type) = "u16"];
+  // USB product ID to select an Android USB-serial device (must be paired with `vendor_id`).
+  // Default: 0.
+  uint32 product_id = 4 [(c.type) = "u16"];
+  // Automatically select a compatible attached USB-serial device when true (Android).
+  // Default: false.
+  bool auto = 5;
+}
+
+// Request to release a managed UART or USB-serial session.
+message UartClose {
+  // Managed serial device path to close (optional on single-device Android USB).
+  // Default: empty.
   string port = 1;
 }
 
-message UartWakeRequest {
+// Request to wake a sleeping peer over UART (`PORT_WAKE`, `0xf8`).
+message UartWake {
   // Serial device path to wake (optional when a default port is set).
+  // Default: empty.
   string port = 1;
   // Optional baud rate to restore or negotiate before waking.
-  uint32 baud = 2;
+  // Default: 0.
+  uint32 baud = 2 [(mesh.api.unit) = "baud"];
 }
 
-message UartBaudRequest {
+// Request to probe and switch volatile physical UART baud (`0xf9`).
+message UartBaud {
   // Serial device path.
+  // Default: empty.
   string port = 1;
   // Target supported UART baud rate.
-  uint32 baud = 2;
+  // Default: 0 (required).
+  uint32 baud = 2 [(mesh.api.unit) = "baud"];
   // Optional known current baud rate instead of scanning defaults.
-  uint32 from = 3;
+  // Default: 0.
+  uint32 from = 3 [(mesh.api.unit) = "baud"];
 }
 
-message UartResetRequest {
+// Request to pulse the physical reset line (RTS) on a serial device.
+message UartReset {
   // Serial device path to reset.
+  // Default: empty.
   string port = 1;
 }
 
-message UartLogsRequest {
+// Request to read captured sideband UART diagnostic log lines.
+message UartLogsQuery {
   // Serial device path to inspect.
+  // Default: empty.
   string port = 1;
   // Clear retained log lines after returning them.
+  // Default: false.
   bool clear = 2;
+}
+
+// Captured sideband UART diagnostic text lines.
+message UartLogs {
+  // Retained diagnostic lines in chronological order.
+  // Default: empty.
+  repeated string lines = 1;
+}
+
+// Generic outcome for UART/USB control commands.
+message UartResult {
+  // Operation outcome (`ok`, `accepted`, `pending`, `rejected`).
+  // Default: empty.
+  string status = 1;
+  // Operation name (for example `uart.open`, `usb.open`).
+  // Default: empty.
+  string operation = 2;
+  // Optional error detail.
+  // Default: empty.
+  string error = 3;
+}
+
+// Runtime configuration for the standalone `mesh-uart` daemon and `uart-codec` host driver.
+// Authorable as TOML (selected via `MESH_UART_CONFIG`; auto-discovered at `$HOME/etc/mesh-uart.toml` if present).
+// Precedence: activated FD > CLI flag > env > config file > proto default.
+message MeshUartConfig {
+  // Unix socket path served by `mesh-uart` (`.fval` selects `SOCK_SEQPACKET`, else `SOCK_STREAM`).
+  // Default: auto-derived from `AppPaths::for_app("mesh-uart")` (`/run/mesh/mesh-uart/mesh.sock.fval` as root, `$HOME/.local/run/mesh-uart/mesh.sock.fval` non-root).
+  // Env: MESH_UART_SOCKET.
+  // Example: "/run/mesh/mesh-uart/mesh.sock.fval".
+  string socket = 1;
+  // Optional default serial device path used when non-`uart` component records arrive.
+  // Default: empty (no default serial port claimed at startup).
+  // Env: MESH_UART_PORT.
+  // Example: "/dev/ttyUSB0".
+  string port = 2;
+  // Optional default physical baud rate for `port`.
+  // Default: 115200 when 0 or omitted.
+  // Env: MESH_UART_BAUD.
+  // Example: 921600.
+  uint32 baud = 3 [(mesh.api.unit) = "baud"];
+  // Enable volatile baud-rate upgrade negotiation after initial UART handshake.
+  // Default: false.
+  // Env: UART_CODEC_NEGOTIATE_BAUD.
+  // Example: false.
+  bool negotiate_baud = 4;
 }
 
 message Empty {}
 
+// Host serial UART and Android USB-serial session management.
+// Shared between Linux `mesh-uart` and Android USB-serial host adapters.
 service Uart {
   option (mesh.api.component_id) = 211;
-  // Enumerate available USB/serial ports without opening or claiming them
-  rpc List(Empty) returns (Empty) {
+
+  // Enumerate available USB/serial ports without opening or claiming them.
+  rpc List(Empty) returns (UartDeviceList) {
     option (mesh.api.id) = 1;
   }
-  // Inspect UART port session state and modem control lines
-  rpc Status(UartStatusRequest) returns (Empty) {
+
+  // Inspect UART or USB-serial session state and modem control lines.
+  rpc Status(UartPortQuery) returns (UartStatus) {
     option (mesh.api.id) = 2;
   }
-  // Claim and configure an exclusive UART session
-  rpc Open(UartOpenRequest) returns (Empty) {
+
+  // Claim and configure an exclusive UART or Android USB-serial session.
+  rpc Open(UartOpen) returns (UartResult) {
     option (mesh.api.id) = 3;
     option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Release a managed exclusive UART session
-  rpc Close(UartCloseRequest) returns (Empty) {
+
+  // Release a managed exclusive UART or Android USB-serial session.
+  rpc Close(UartClose) returns (UartResult) {
     option (mesh.api.id) = 4;
     option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Send `PORT_WAKE` (`0xf8`) and wait for firmware awake acknowledgement
-  rpc Wake(UartWakeRequest) returns (Empty) {
+
+  // Send `PORT_WAKE` (`0xf8`) and wait for firmware awake acknowledgement.
+  rpc Wake(UartWake) returns (UartResult) {
     option (mesh.api.id) = 5;
   }
-  // Probe active UART rate and switch volatile physical baud (`0xf9`)
-  rpc Baud(UartBaudRequest) returns (Empty) {
+
+  // Probe active UART rate and switch volatile physical baud (`0xf9`).
+  rpc Baud(UartBaud) returns (UartResult) {
     option (mesh.api.id) = 6;
     option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Pulse the physical reset line (RTS) on a serial device
-  rpc Reset(UartResetRequest) returns (Empty) {
+
+  // Pulse the physical reset line (RTS) on a serial device.
+  rpc Reset(UartReset) returns (UartResult) {
     option (mesh.api.id) = 7;
     option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Return captured sideband UART diagnostic text
-  rpc Logs(UartLogsRequest) returns (Empty) {
+
+  // Return captured sideband UART diagnostic text.
+  rpc Logs(UartLogsQuery) returns (UartLogs) {
     option (mesh.api.id) = 8;
-    option (google.api.method_visibility).restriction = "DEBUG,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL,DEBUG";
   }
 }

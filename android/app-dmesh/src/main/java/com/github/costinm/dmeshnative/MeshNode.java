@@ -425,6 +425,9 @@ public class MeshNode implements AutoCloseable {
         /** Rust accepted a targeted common NAN wake action. */
         void onNanWakeup(String target);
 
+        /** Single FVal4 Part 2 ({@code fval::flat}) Envelope callback for Android platform commands. */
+        default byte[] onPlatformRecord(byte[] envelope) { return new byte[0]; }
+
         default String onBleCommand(String method, String params) { return ""; }
 
         default String onUsbCommand(String method, String params) { return ""; }

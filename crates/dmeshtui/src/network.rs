@@ -36,9 +36,9 @@ impl View {
     pub fn load(client: &Client) -> Self {
         let mut view = Self::default();
         for (method, args) in [
-            ("telemetry.nan_status", json!({})),
-            ("telemetry.now", json!({})),
-            ("wifi.scan", json!({"fresh":false,"last_results":true})),
+            ("radio_telemetry.nan_status", json!({})),
+            ("radio_telemetry.now", json!({})),
+            ("net.wifi_scan", json!({"fresh":false,"last_results":true})),
             ("discovery.nodes", json!({"active":false,"duration_ms":0})),
         ] {
             match client.wifi_call(method, args) {
@@ -51,7 +51,7 @@ impl View {
 
     fn append(&mut self, method: &str, v: &Value) {
         match method {
-            "telemetry.nan_status" => {
+            "radio_telemetry.nan_status" => {
                 let id = |key: &str| address(&v[key]).unwrap_or_else(|| field(v, key));
                 self.lines.push(if v["active"] == false {
                     "NAN off".into()
@@ -65,14 +65,14 @@ impl View {
                     )
                 });
             }
-            "telemetry.now" => self.lines.push(format!(
+            "radio_telemetry.now" => self.lines.push(format!(
                 "ESP-NOW · RX {} · TX {} · failed {} · self echoes {}",
                 field(v, "rx_accepted"),
                 field(v, "tx_accepted"),
                 field(v, "tx_failed"),
                 field(v, "rx_self_echo")
             )),
-            "wifi.scan" => {
+            "net.wifi_scan" => {
                 let aps: Vec<_> = v["entries"]
                     .as_array()
                     .into_iter()
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn cached_links_and_esp_probe_support_are_distinct() {
         let mut view = View::default();
-        view.append("wifi.scan",&json!({"age_ms":4500,"entries":[{"ssid":"other"},{"ssid":"DIRECT-dmesh","bssid":"base64:UISSFR6V","channel":6,"signal_dbm":-46}]}));
+        view.append("net.wifi_scan",&json!({"age_ms":4500,"entries":[{"ssid":"other"},{"ssid":"DIRECT-dmesh","bssid":"base64:UISSFR6V","channel":6,"signal_dbm":-46}]}));
         view.append("discovery.nodes",&json!({"devices":[{"announce":{"device_class":5,"device_name":"node\n1","probe_capabilities":18},"observations":{"udp_multicast":{},"espnow":{"last_rssi_dbm":-68}}}]}));
         let s = view.lines.join("\n");
         for text in [

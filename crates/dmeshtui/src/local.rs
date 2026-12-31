@@ -326,18 +326,17 @@ pub fn watchable(method: &str, stream: bool) -> bool {
     matches!(
         method,
         "net.status"
-            | "telemetry.nan_status"
-            | "telemetry.nan"
-            | "telemetry.now"
-            | "telemetry.wifi_link"
-            | "telemetry.udp6"
+            | "radio_telemetry.nan_status"
+            | "radio_telemetry.nan"
+            | "radio_telemetry.now"
+            | "radio_telemetry.wifi_link"
+            | "radio_telemetry.udp6"
             | "telemetry.battery"
             | "telemetry.quic"
             | "telemetry.quic_associations"
             | "telemetry.bearers"
             | "telemetry.memory"
             | "telemetry.power"
-            | "telemetry.runtime"
             | "telemetry.device"
     )
 }

@@ -228,8 +228,6 @@ mod tests {
                     ));
                 }
                 tagged::encode_numeric_response(
-                    provision::COMPONENT,
-                    provision::INSTALL,
                     id,
                     if self.accept {
                         &[fval::wire::op::TRUE]
@@ -241,8 +239,6 @@ mod tests {
             } else if provision::is_unpair(record) {
                 self.installed.lock().unwrap().clear();
                 tagged::encode_numeric_response(
-                    provision::COMPONENT,
-                    provision::UNPAIR,
                     id,
                     &[fval::wire::op::TRUE],
                     &mut out,

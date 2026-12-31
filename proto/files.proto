@@ -1,0 +1,266 @@
+syntax = "proto3";
+
+package mesh.files;
+
+import "buf/validate/validate.proto";
+import "c.proto";
+import "google/api/field_behavior.proto";
+import "mesh/api/annotations.proto";
+
+// Metadata of a named file record.
+message FileMeta {
+  // Current monotonic file version.
+  uint32 version = 1;
+  // Content size in bytes.
+  uint32 size = 2 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 3;
+  // True if disposable during flash collection (always true for memory namespaces).
+  bool cache = 4;
+}
+
+// One entry returned by `FileList`.
+message FileEntry {
+  // Opaque record name (1..8 bytes for flash, 1..6 nonzero bytes for memory).
+  bytes name = 1 [(buf.validate.field).bytes.max_len = 8];
+  // Current version (0 for generated virtual files).
+  uint32 version = 2;
+  // Content size in bytes (0 for generated virtual files).
+  uint32 size = 3 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 4;
+  // Disposable cache flag.
+  bool cache = 5;
+}
+
+// One telemetry batch returned by `LogGet`.
+message LogBatch {
+  // First producer sequence number in the batch.
+  uint64 first_seq = 1;
+  // Number of opaque CBOR items in the batch (1..65535).
+  uint32 count = 2;
+  // Encoded batch payload bytes.
+  bytes data = 13;
+}
+
+message FileRef {
+  // Opaque file name (1..8 bytes; 1..6 nonzero bytes for memory namespaces).
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FileRemove {
+  // Opaque file name.
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Optional expected current version guard.
+  uint32 expect = 5;
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FileListQuery {
+  // Optional exclusive lower name bound for pagination.
+  bytes after = 1 [(buf.validate.field).bytes.max_len = 8];
+  // Maximum entries to return (default 16, capped at 32).
+  uint32 max = 2;
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FileList {
+  // Bytewise-sorted file entries.
+  repeated FileEntry entries = 1 [(buf.validate.field).repeated.max_items = 32];
+  // True when additional entries exist after the last returned name.
+  bool more = 2;
+}
+
+message NamespaceRef {
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FsInfoQuery {
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FsInfo {
+  // Immediately usable blank pages in the back region.
+  uint32 free_pages = 1;
+  // Unallocated pages requiring erasure.
+  uint32 dirty_pages = 2;
+  // Maximum named file size in bytes.
+  uint32 max_file = 3 [(mesh.api.unit) = "B"];
+  // Maximum single direct-call payload size in bytes (1024).
+  uint32 local_max = 4 [(mesh.api.unit) = "B"];
+}
+
+message LogErase {
+  // Acknowledge and erase whole batches ending at or below this sequence.
+  uint64 through_seq = 10 [(google.api.field_behavior) = REQUIRED];
+}
+
+message FileReadRange {
+  // Opaque file name (1..8 bytes).
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Optional expected current version guard.
+  uint32 expect = 5;
+  // Starting byte offset (default 0).
+  uint32 offset = 6 [(mesh.api.unit) = "B"];
+  // Maximum bytes to read (default and cap 1024).
+  uint32 len = 7 [(mesh.api.unit) = "B"];
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message FileChunk {
+  // Current monotonic file version.
+  uint32 version = 1;
+  // Total file size in bytes.
+  uint32 total_size = 2 [(mesh.api.unit) = "B"];
+  // Record kind: 1 data, 2 program, 3 key-value.
+  uint32 kind = 3;
+  // Disposable cache flag.
+  bool cache = 4;
+  // Effective read offset (clamped to EOF).
+  uint32 offset = 6 [(mesh.api.unit) = "B"];
+  // Committed content bytes (empty when offset is at or past EOF).
+  bytes data = 13 [(buf.validate.field).bytes.max_len = 1024];
+}
+
+message FileWrite {
+  // Opaque file name (1..8 bytes).
+  bytes name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 8
+  ];
+  // Record kind: 1 data (default), 2 program, 3 key-value.
+  uint32 kind = 3;
+  // Allow dropping during flash collection (default false).
+  bool cache = 4;
+  // Optional expected current version; 0 requires absence when present.
+  uint32 expect = 5;
+  // Optional explicit positive version greater than current; omitted auto-increments.
+  uint32 version = 9;
+  // Complete replacement content (at most 1024 bytes).
+  bytes data = 13 [(buf.validate.field).bytes.max_len = 1024];
+  // Namespace: 0 flash (default), 1 RAM, 2 PSRAM, 3 RTC, 4 proc, 5 sys.
+  uint32 namespace = 16 [(c.type) = "u8"];
+}
+
+message LogBatchWrite {
+  // First producer sequence number.
+  uint64 first_seq = 10 [(google.api.field_behavior) = REQUIRED];
+  // Number of encoded CBOR items (1..65535).
+  uint32 count = 11 [(google.api.field_behavior) = REQUIRED];
+  // Encoded telemetry batch bytes (at most 1024 bytes).
+  bytes data = 13 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 1024
+  ];
+}
+
+message LogCursor {
+  // Newest committed sequence number after append.
+  uint64 newest = 1;
+}
+
+message LogQuery {
+  // Last acknowledged sequence number (default 0).
+  uint64 since_seq = 10;
+  // Content byte budget (default and cap 1024).
+  uint32 max = 13 [(mesh.api.unit) = "B"];
+}
+
+message LogBatches {
+  // Newest retained sequence number (0 if empty).
+  uint64 newest = 1;
+  // Oldest retained sequence number (0 if empty).
+  uint64 oldest = 2;
+  // Whole batches containing items after `since_seq`, oldest first.
+  repeated LogBatch batches = 14;
+}
+
+message Empty {}
+
+// Direct packet-based filesystem and telemetry log service.
+// Transfers up to 1024 bytes per call without requiring a stream transport;
+// larger files can be read in version-pinned ranges using `expect`. Metadata
+// operations share field tags with the `Flash` stream service. Supports flash
+// (namespace 0), volatile RAM/PSRAM (1/2), best-effort RTC (3), read-only proc
+// snapshots (`status`, `panic`; namespace 4), and sys controls (`quar`, `panic`;
+// namespace 5). Logs are flash-only.
+service Files {
+  option (mesh.api.component_id) = 15;
+  option (mesh.api.version) = 1;
+
+  // Inspect metadata of a named file.
+  rpc FileStat(FileRef) returns (FileMeta) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Remove all live versions of a named file (older copies cleared before newest).
+  rpc FileRemove(FileRemove) returns (Empty) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Paginate bytewise-sorted file names in a namespace.
+  rpc FileList(FileListQuery) returns (FileList) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Barrier waiting for serialized committed writes to complete.
+  rpc FileSync(NamespaceRef) returns (Empty) {
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read storage allocation summary for a namespace.
+  rpc FsInfo(FsInfoQuery) returns (FsInfo) {
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Acknowledge and retire telemetry log batches ending at or below `through_seq`.
+  rpc LogErase(LogErase) returns (Empty) {
+    option (mesh.api.id) = 12;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read a committed byte range (up to 1024 bytes) of a named file.
+  rpc FileGet(FileReadRange) returns (FileChunk) {
+    option (mesh.api.id) = 17;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Atomically replace a small file (up to 1024 bytes); replies after durable commit.
+  rpc FilePut(FileWrite) returns (FileMeta) {
+    option (mesh.api.id) = 18;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Append a small opaque telemetry batch (up to 1024 bytes); replies after commit.
+  rpc LogPut(LogBatchWrite) returns (LogCursor) {
+    option (mesh.api.id) = 19;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read whole telemetry batches after `since_seq` within the byte budget without truncating.
+  rpc LogGet(LogQuery) returns (LogBatches) {
+    option (mesh.api.id) = 20;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+}

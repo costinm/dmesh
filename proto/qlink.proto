@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package mesh.qlink;
+
+import "mesh/api/annotations.proto";
+
+message QlinkStatus {
+  // Whether a stream session is currently open.
+  bool active_stream = 1;
+  // Packets admitted from UDP and PPP serial bearers.
+  uint32 received_packets = 2;
+  // Packets submitted to UDP and PPP serial bearers.
+  uint32 sent_packets = 3;
+  // Unacknowledged TX packets currently retained in the SACK ledger.
+  uint32 retained_tx = 4;
+  // Local framing or stream errors observed.
+  uint32 errors = 5;
+  // Most recent error code (0 if none).
+  int32 last_error = 6;
+}
+
+message Empty {}
+
+// Single-stream `quic-link` endpoint providing one reliable ordered stream
+// (SACK, congestion control, `MAX_DATA` flow control) plus RFC 9221 unreliable
+// datagrams bonded across UDP (port 242) and PPP serial (port 242 / 0xf2).
+service Qlink {
+  option (mesh.api.component_id) = 54;
+  option (mesh.api.version) = 1;
+
+  // Read endpoint stream, packet, SACK ledger, and error counters.
+  rpc Status(Empty) returns (QlinkStatus) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Close any active stream session and reset the endpoint and SACK ledger.
+  rpc Reset(Empty) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

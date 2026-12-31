@@ -221,7 +221,7 @@ impl View {
                     }
                 } else {
                     let r = client.wifi_call(
-                        "wifi.scan",
+                        "net.wifi_scan",
                         json!({"fresh":action=='s',"last_results":action=='c'}),
                     )?;
                     self.rows = r["entries"].as_array().cloned().unwrap_or_default();

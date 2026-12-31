@@ -25,23 +25,26 @@ const DEFAULT_STA_RETRY_INTERVAL_SECS: u64 = 180;
 const DEFAULT_IPV4_AUTO_BASE: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 0);
 const DEFAULT_IPV4_PREFIX: u8 = 22;
 
-fn default_dns_servers() -> Vec<IpAddr> {
-    if let Ok(raw) = env::var("LMESH_DNS_SERVERS")
-        && !raw.trim().is_empty()
-    {
-        let parsed: Vec<IpAddr> = raw
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<IpAddr>().ok())
-            .collect();
-        if !parsed.is_empty() {
-            return parsed;
-        }
+fn env_dns_servers() -> Option<Vec<IpAddr>> {
+    let raw = env::var("LMESH_DNS_SERVERS").ok()?;
+    if raw.trim().is_empty() {
+        return None;
     }
-    vec![
-        IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-        IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
-    ]
+    let parsed: Vec<IpAddr> = raw
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<IpAddr>().ok())
+        .collect();
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+fn default_dns_servers() -> Vec<IpAddr> {
+    env_dns_servers().unwrap_or_else(|| {
+        vec![
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+        ]
+    })
 }
 
 #[derive(Deserialize)]
@@ -85,6 +88,10 @@ struct CredentialsToml {
     dns: Option<Vec<String>>,
     #[serde(default)]
     dhcp: Option<bool>,
+    #[serde(default)]
+    resolv_conf: Option<String>,
+    #[serde(default)]
+    wpa_conf: Option<String>,
 }
 
 impl CredentialsToml {
@@ -103,6 +110,8 @@ impl CredentialsToml {
             || self.default_gateway.is_some()
             || self.dns.is_some()
             || self.dhcp.is_some()
+            || self.resolv_conf.is_some()
+            || self.wpa_conf.is_some()
     }
 }
 
@@ -162,6 +171,8 @@ pub struct NetworkPolicy {
     pub default_gateway: Option<IpAddr>,
     pub dns: Vec<IpAddr>,
     pub dhcp: bool,
+    pub resolv_conf: Option<String>,
+    pub wpa_conf: Option<String>,
 }
 
 impl Default for NetworkPolicy {
@@ -181,6 +192,8 @@ impl Default for NetworkPolicy {
             default_gateway: None,
             dns: default_dns_servers(),
             dhcp: false,
+            resolv_conf: None,
+            wpa_conf: None,
         }
     }
 }
@@ -514,12 +527,15 @@ fn parse_toml_credentials(
         .map(str::parse)
         .transpose()
         .context("parse default_gateway")?;
-    let dns = match credentials.dns {
-        Some(list) => list
-            .into_iter()
-            .map(|s| s.parse::<IpAddr>().context("parse dns address"))
-            .collect::<Result<Vec<_>>>()?,
-        None => default_dns_servers(),
+    let dns = match env_dns_servers() {
+        Some(list) => list,
+        None => match credentials.dns {
+            Some(list) => list
+                .into_iter()
+                .map(|s| s.parse::<IpAddr>().context("parse dns address"))
+                .collect::<Result<Vec<_>>>()?,
+            None => default_dns_servers(),
+        },
     };
 
     let policy = NetworkPolicy {
@@ -547,6 +563,8 @@ fn parse_toml_credentials(
         default_gateway,
         dns,
         dhcp: credentials.dhcp.unwrap_or(false),
+        resolv_conf: credentials.resolv_conf.filter(|s| !s.trim().is_empty()),
+        wpa_conf: credentials.wpa_conf.filter(|s| !s.trim().is_empty()),
     };
 
     let has_legacy =
@@ -920,10 +938,8 @@ pub fn parse_wpa_supplicant_conf(contents: &str) -> Vec<InfrastructureProfile> {
 /// falls back to `/z/c/initos/etc/...` so rootfs stays independent of host net config).
 pub fn candidate_credentials_paths(iface: Option<&str>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut toml_candidates = Vec::new();
-    for env_key in ["LMESH_NET_CONFIG", "LMESH_INFRA_STA_FILE"] {
-        if let Some(val) = env::var_os(env_key).filter(|v| !v.is_empty()) {
-            toml_candidates.push(PathBuf::from(val));
-        }
+    if let Some(val) = env::var_os("LMESH_NET_CONFIG").filter(|v| !v.is_empty()) {
+        toml_candidates.push(PathBuf::from(val));
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
         let home = PathBuf::from(home);
@@ -963,7 +979,7 @@ pub fn candidate_credentials_paths(iface: Option<&str>) -> (Vec<PathBuf>, Vec<Pa
 /// Resolve the TOML and `wpa_supplicant.conf` paths for `lmesh`.
 ///
 /// Order:
-/// - TOML: `LMESH_NET_CONFIG` / `LMESH_INFRA_STA_FILE` -> `$HOME/net.toml` ->
+/// - TOML: `LMESH_NET_CONFIG` -> `$HOME/net.toml` ->
 ///   `$HOME/infra-sta.toml` -> `$HOME/etc/infra-sta.toml` -> `/home/net/net.toml` ->
 ///   `/home/admin/etc/lmesh/infra-sta.toml` -> `/z/c/initos/etc/lmesh/{net,infra-sta}.toml`.
 /// - WPA conf: `LMESH_WPA_CONF` -> `$HOME/wpa_supplicant-<iface>.conf` -> `$HOME/wpa_supplicant.conf` ->
@@ -993,6 +1009,18 @@ pub fn load_network_config(iface: Option<&str>) -> Result<Option<InfrastructureC
     let mut creds = match toml_path {
         Some(path) => Some(parse_toml_credentials(&path, true)?),
         None => None,
+    };
+    let wpa_path = if env::var_os("LMESH_WPA_CONF").is_some_and(|v| !v.is_empty()) {
+        wpa_path
+    } else if let Some(configured) = creds
+        .as_ref()
+        .and_then(|c| c.policy().wpa_conf.as_deref())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        Some(configured)
+    } else {
+        wpa_path
     };
     if let Some(wpa_path) = wpa_path
         && let Ok(contents) = fs::read_to_string(&wpa_path)

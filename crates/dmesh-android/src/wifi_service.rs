@@ -7,7 +7,7 @@ use mesh::wire::{TaggedRecordHandler, response_error, response_ok};
 use serde_json::{Value, json};
 
 pub const SERVICE_NAME: &str = "wifi";
-pub const COMPONENT_ID: u32 = 205;
+pub const COMPONENT_ID: u32 = 225;
 
 #[async_trait]
 pub trait WifiBackend: Send + Sync {
@@ -50,18 +50,20 @@ impl WifiService {
     async fn execute(&self, record: &TaggedRecord) -> anyhow::Result<Value> {
         let is_wifi = matches!(
             &record.component,
-            NameOrTag::Name(name) if name == SERVICE_NAME
+            NameOrTag::Name(name) if name == SERVICE_NAME || name == "net"
         ) || record.component == NameOrTag::Tag(COMPONENT_ID);
         if !is_wifi {
             bail!("unsupported wifi service component {:?}", record.component);
         }
         match &record.method {
-            NameOrTag::Name(m) if m == "status" || m == "wifi.status" => {
+            NameOrTag::Name(m) if m == "status" || m == "wifi.status" || m == "net.status" => {
                 self.backend.status().await
             }
             NameOrTag::Tag(1) => self.backend.status().await,
-            NameOrTag::Name(m) if m == "scan" || m == "wifi.scan" => self.backend.scan().await,
-            NameOrTag::Tag(2) => self.backend.scan().await,
+            NameOrTag::Name(m) if m == "scan" || m == "wifi.scan" || m == "wifi_scan" || m == "net.wifi_scan" => {
+                self.backend.scan().await
+            }
+            NameOrTag::Tag(7) => self.backend.scan().await,
             other => bail!("unsupported wifi service method {other:?}"),
         }
     }
@@ -101,7 +103,7 @@ mod tests {
 
         let response = service
             .handle_record(TaggedRecord {
-                component: NameOrTag::Tag(205),
+                component: NameOrTag::Tag(225),
                 method: NameOrTag::Tag(1),
                 id: Some(json!(8)),
                 ..Default::default()

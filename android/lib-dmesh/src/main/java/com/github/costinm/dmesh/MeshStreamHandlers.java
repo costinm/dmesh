@@ -30,13 +30,13 @@ public final class MeshStreamHandlers {
         return response;
     }
 
-    /** Raw CBOR boundary used by JNI; no Java objects cross the native boundary. */
+    /** Raw FVal4 Part 2 boundary used by JNI; no Java objects cross the native boundary. */
     public byte[] handleRecord(String name, byte[] record) throws Exception {
         if (record == null || record.length > DirectBinder.MAX_PAYLOAD_BYTES) {
             throw new IllegalArgumentException("stream handler request exceeds limit");
         }
-        MeshStream response = handle(name, CborMessageCodec.decode(record));
-        byte[] encoded = CborMessageCodec.encode(response);
+        MeshStream response = handle(name, Fval4Codec.decode(record));
+        byte[] encoded = Fval4Codec.encode(response);
         if (encoded.length > DirectBinder.MAX_PAYLOAD_BYTES) {
             throw new IllegalArgumentException("stream handler response exceeds limit");
         }

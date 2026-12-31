@@ -30,6 +30,9 @@ fn parse_ble_coc_psm(value: &str) -> Result<u16> {
 }
 
 async fn run() -> Result<()> {
+    if let Some(cfg) = lmesh_wifi::config::LmeshConfig::load()? {
+        cfg.apply_defaults_to_env();
+    }
     let defaults = lmesh_wifi::mesh_runtime::LMESH_DEFAULTS;
     let mut mux_acceptors = Vec::new();
     let mut driver_tasks = Vec::new();
@@ -128,7 +131,6 @@ async fn run() -> Result<()> {
         Some(now_mux),
         Some(now_peer),
         mux_acceptors,
-        lmesh_wifi::mesh_runtime::RadioOwner::External,
         Box::new(move |registry, own_key, discovery| {
             companion::register(registry, own_key);
             radio::register(registry, radio, &observer, discovery, wlan_configured);

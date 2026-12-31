@@ -1,72 +1,141 @@
+// Shared local peer discovery and NAN wake definitions across Linux, Android, and ESP32.
 syntax = "proto3";
 
 package mesh.discovery;
 
 import "c.proto";
+import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
-message DiscoveryNodesRequest {
-  // Live collection interval, default 5000, maximum 300000; zero returns a retained snapshot only.
+// Parameters for reading retained and live signed peer announcements.
+message DiscoveryQuery {
+  // Live collection interval in milliseconds (0 returns a retained snapshot only; maximum 300000 ms).
+  // Default: 5000 ms.
   uint32 duration_ms = 1 [(mesh.api.unit) = "ms"];
-  // Include already-known records first, default true. ESP has no retained inventory and returns none.
+  // Include already-known retained records before live observations (ESP32 has no retained inventory).
+  // Default: true.
   bool retained = 2;
-  // Solicit discovery after the live response source is registered, default true; ignored for a zero-duration snapshot.
+  // Trigger active discovery after registering the live stream (ignored when `duration_ms == 0`).
+  // Default: true.
   bool active = 3;
 }
 
-message DiscoveryNodesResponse {
-  // 1: response body is the announcement sequence below.
+// One streamed observation item emitted after `DiscoveryStreamHeader` on a
+// `discovery.nodes` stream. Each wire map also carries framing discriminator
+// tag `0` (`1` = observation, `{0: 0}` = terminal end-of-stream marker).
+message DiscoveryObservation {
+  // Six-byte source radio MAC address.
+  // Default: empty.
+  bytes peer = 1 [(mesh.api.format) = "mac"];
+  // Signed received signal strength in dBm.
+  // Default: 0.
+  int32 rssi_dbm = 2 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Operating Wi-Fi channel on which the record was observed.
+  // Default: 0.
+  uint32 channel = 3 [(c.type) = "u8"];
+  // Receiver monotonic timestamp in microseconds.
+  // Default: 0.
+  uint64 received_us = 4 [(mesh.api.unit) = "us"];
+  // Original producer-signed announcement bytes. Callers must verify this signature;
+  // receiver metadata is not covered by the producer's signature.
+  // Default: empty.
+  bytes record = 6;
+  // Host UTC epoch timestamp in milliseconds when last observed.
+  // Default: 0.
+  uint64 last_seen_ms = 7 [(mesh.api.unit) = "ms"];
+  // Observation origin: 0 direct local observation, 1 crawled from another observer.
+  // Default: 0.
+  uint32 origin = 8 [(c.type) = "u8"];
+  // Bearer name (`nan`, `now`, `udp_multicast`, `ble`, `uart`).
+  // Default: empty.
+  string bearer = 9;
+  // True when emitted from retained cache rather than received live during this call.
+  // Default: false.
+  bool retained = 10;
+  // Optional 8-byte observer identity hint when crawled.
+  // Default: empty.
+  bytes via = 11 [(mesh.api.format) = "hex"];
+  // Age of the observation in milliseconds at emission time.
+  // Default: 0.
+  uint64 age_ms = 12 [(mesh.api.unit) = "ms"];
+}
+
+// Response header emitted prior to the streamed discovery observation items.
+message DiscoveryStreamHeader {
+  // Stream body format version: 1 indicates the FVal observation map sequence (`{0:0}` terminal item).
+  // Default: 1.
   uint32 format = 1 [(c.type) = "u8"];
 }
 
-message DiscoveryActiveRequest {
-  // Preferred radio medium, if known.
+// Parameters for triggering one active discovery solicitation pass across local bearers.
+message DiscoveryTrigger {
+  // Preferred radio medium (`nan`, `now`, `udp_multicast`, `ble`, `uart`), or empty for all active bearers.
+  // Default: empty (all local bearers).
   string medium = 40;
-  // Optional target device identity.
+  // Optional target peer endpoint (`udp://...` or radio MAC on Linux).
+  // Default: empty (broadcast/multicast solicitation).
   string to = 41;
+}
+
+// Parameters for directing a targeted NAN wake request to an observed peer.
+message NanWakeup {
+  // Target peer radio MAC address (`aa:bb:cc:dd:ee:ff`).
+  // Default: empty (required).
+  string to = 1 [(mesh.api.format) = "mac"];
+}
+
+// Parameters for inviting an unpaired peer into a time-limited pairing window.
+message NanPairWakeup {
+  // Target unpaired peer radio MAC address from discovery.
+  // Default: empty (required).
+  string to = 1 [(mesh.api.format) = "mac"];
 }
 
 message Empty {}
 
+// Local peer discovery across UDP multicast, NAN, NOW, BLE, and UART bearers.
 service Discovery {
   option (mesh.api.component_id) = 6;
 
-  // Read original announcements and live discovery observations.
+  // Stream retained and live signed peer announcements.
   //
-  // A correlated numeric response header is followed by a sequence of maps and
-  // FIN. Each item carries tag 0 (`kind`: 1=observation, `{0:0}`=terminal item),
-  // 1=`peer` (6-byte radio MAC), 2=`rssi_dbm` (signed int), 3=`channel` (uint),
-  // 4=`received_us` (receiver monotonic us), 6=`record` (original signed
-  // announcement bytes), 7=`last_seen_ms` (host UTC epoch ms), 8=`origin`
-  // (0=direct, 1=crawled), 9=`bearer` (nan/now/udp_multicast/ble),
-  // 10=`retained` (bool), 11=`via` (8-byte observer hint), 12=`age_ms` (uint).
-  // Verify the original announcement signature before trusting identity;
-  // receiver metadata is not covered by the producer's signature.
-  //
-  // One device may have several bearer observations. A host may collapse repeated
-  // observations during a stream to the latest per device/bearer. Missing metadata
-  // means unavailable. The terminal item makes an empty result distinguishable from
-  // a truncated response.
-  //
-  // The advertised `vip6` is always a 16-byte RFC 4193 ULA (`fc00::/7`, L=1 ->
-  // `fd00::/8`, 40-bit owner root CA Global ID, 16-bit subnet ID, 64-bit device
-  // identity hint). An all-zero 40-bit owner ID marks an unconfigured device.
-  rpc Nodes(DiscoveryNodesRequest) returns (stream DiscoveryNodesResponse) {
+  // Emits a `DiscoveryStreamHeader` header followed by FVal observation maps
+  // carrying wire tag `0` (`kind`: `1` observation, `{0: 0}` terminal marker)
+  // and the fields of `DiscoveryObservation` (tags 1..12), terminated by FIN.
+  // Advertised `vip6` addresses are 16-byte RFC 4193 ULAs (`fd00::/8`, 40-bit
+  // owner root CA Global ID, 16-bit subnet ID, 64-bit device identity hint;
+  // an all-zero 40-bit owner ID marks an unpaired device).
+  rpc Nodes(DiscoveryQuery) returns (stream DiscoveryStreamHeader) {
     option (mesh.api.id) = 9;
     option (mesh.api.tag) = "dmesh-device";
   }
 
-  // Run one discovery pass on every available local bearer.
-  //
-  // Fans out locally to all currently owned discovery adapters (UDP multicast,
-  // NAN, BLE, or UART). Each adapter reports only observations it actually
-  // received; callers subsequently read the merged `discovery.nodes` inventory.
-  //
-  // Discovery uses the same signed `announce.discovery` request/reply on every
-  // medium (UDP datagram, NAN SDF service info, or NOW action frame). `to`
-  // selects one peer (`udp://` endpoint, or a MAC address on Linux).
-  rpc Active(DiscoveryActiveRequest) returns (Empty) {
+  // Trigger one active signed discovery pass across available local bearers.
+  // Callers read resulting observations via `discovery.nodes`.
+  rpc Active(DiscoveryTrigger) returns (Empty) {
     option (mesh.api.id) = 10;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+}
+
+// Internal NAN wake and pairing-window invitation operations.
+service Nan {
+  option (mesh.api.component_id) = 6;
+
+  // Direct a targeted NAN wake request to one observed peer.
+  // A success response means the wake was queued, not that the peer woke.
+  rpc Wakeup(NanWakeup) returns (Empty) {
+    option (mesh.api.id) = 11;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Invite an unpaired device into a time-limited pairing window over NAN.
+  // Paired devices ignore this invitation. A success response means the wake
+  // was queued, not that the device entered pairing mode.
+  rpc PairWakeup(NanPairWakeup) returns (Empty) {
+    option (mesh.api.id) = 12;
+    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
     option (mesh.api.tag) = "dmesh-device";
   }
 }

@@ -13,6 +13,8 @@ import java.util.Map;
  * the selected transport.
  */
 public class MeshStream {
+    /** Canonical FVal4 Part 2 ({@code fval::flat}) payload encoding label. */
+    public static final String ENCODING_FVAL4 = "fval4";
     public String id;
     public String replyTo;
     public String session;
@@ -22,10 +24,10 @@ public class MeshStream {
     public String to;
     public String method;
     public String uri;
-    /** Opaque bounded body, normally CBOR. */
+    /** Opaque bounded body, encoded as FVal4 Part 2 ({@code fval::flat}). */
     public byte[] payload = new byte[0];
     /** Payload representation; Binder itself remains encoding-neutral. */
-    public String encoding = "cbor";
+    public String encoding = ENCODING_FVAL4;
     /** Typed Android projection of the schema-owned body map. */
     public Bundle data = new Bundle();
     /** Legacy string-only compatibility view; do not add new uses. */
@@ -57,7 +59,7 @@ public class MeshStream {
             }
         }
         stream.payload = payload == null ? new byte[0] : payload;
-        stream.encoding = encoding == null || encoding.isEmpty() ? "cbor" : encoding;
+        stream.encoding = encoding == null || encoding.isEmpty() ? ENCODING_FVAL4 : encoding;
         return stream;
     }
 

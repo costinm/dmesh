@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const SERVICE_NAME: &str = "ble";
-pub const COMPONENT_ID: u32 = 201;
+pub const COMPONENT_ID: u32 = 104;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct BleScanResultsRequest {
@@ -23,13 +23,15 @@ impl TaggedFields for BleScanResultsRequest {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct BleConnectRequest {
     #[serde(default)]
-    address: Option<String>,
+    addr: Option<String>,
     #[serde(default)]
     psm: Option<u16>,
+    #[serde(default)]
+    address: Option<String>,
 }
 
 impl TaggedFields for BleConnectRequest {
-    const FIELDS: &'static [(&'static str, u32)] = &[("address", 1), ("psm", 2)];
+    const FIELDS: &'static [(&'static str, u32)] = &[("addr", 2), ("psm", 4), ("address", 5)];
 }
 
 #[async_trait]
@@ -84,34 +86,34 @@ impl BleService {
             bail!("unsupported ble service component {:?}", record.component);
         }
         match &record.method {
-            NameOrTag::Name(m) if m == "status" || m == "ble.status" => self.backend.status().await,
-            NameOrTag::Tag(1) => self.backend.status().await,
             NameOrTag::Name(m) if m == "scan" || m == "ble.scan" => self.backend.scan().await,
-            NameOrTag::Tag(2) => self.backend.scan().await,
+            NameOrTag::Tag(82) => self.backend.scan().await,
+            NameOrTag::Name(m) if m == "status" || m == "ble.status" => self.backend.status().await,
+            NameOrTag::Tag(83) => self.backend.status().await,
             NameOrTag::Name(m) if m == "scan_stop" || m == "ble.scan_stop" => {
                 self.backend.scan_stop().await
             }
-            NameOrTag::Tag(3) => self.backend.scan_stop().await,
+            NameOrTag::Tag(84) => self.backend.scan_stop().await,
+            NameOrTag::Name(m) if m == "connect" || m == "ble.connect" => {
+                self.connect_with(record).await
+            }
+            NameOrTag::Tag(85) => self.connect_with(record).await,
             NameOrTag::Name(m) if m == "scan_results" || m == "ble.scan_results" => {
                 let req: BleScanResultsRequest = request_fields(record)?;
                 self.backend.scan_results(req.limit.map(|v| v.min(64))).await
             }
-            NameOrTag::Tag(4) => {
+            NameOrTag::Tag(90) => {
                 let req: BleScanResultsRequest = request_fields(record)?;
                 self.backend.scan_results(req.limit.map(|v| v.min(64))).await
             }
-            NameOrTag::Name(m) if m == "scan_clear" || m == "ble.scan_clear" => {
-                self.backend.scan_clear().await
-            }
-            NameOrTag::Tag(5) => self.backend.scan_clear().await,
-            NameOrTag::Name(m) if m == "connect" || m == "ble.connect" => {
-                self.connect_with(record).await
-            }
-            NameOrTag::Tag(6) => self.connect_with(record).await,
             NameOrTag::Name(m) if m == "disconnect" || m == "ble.disconnect" => {
                 self.backend.disconnect().await
             }
-            NameOrTag::Tag(7) => self.backend.disconnect().await,
+            NameOrTag::Tag(93) => self.backend.disconnect().await,
+            NameOrTag::Name(m) if m == "scan_clear" || m == "ble.scan_clear" => {
+                self.backend.scan_clear().await
+            }
+            NameOrTag::Tag(94) => self.backend.scan_clear().await,
             other => bail!("unsupported ble service method {other:?}"),
         }
     }
@@ -121,6 +123,7 @@ impl BleService {
         let address = req
             .address
             .filter(|value| !value.is_empty())
+            .or_else(|| req.addr.filter(|value| !value.is_empty()))
             .context("ble.connect requires address")?;
         let psm = req.psm.unwrap_or(128);
         self.backend.connect(address, psm).await
@@ -176,8 +179,8 @@ mod tests {
 
         let response = service
             .handle_record(TaggedRecord {
-                component: NameOrTag::Tag(201),
-                method: NameOrTag::Tag(4),
+                component: NameOrTag::Tag(104),
+                method: NameOrTag::Tag(90),
                 id: Some(json!(8)),
                 env: [(NameOrTag::Tag(1), json!(5))].into_iter().collect(),
                 ..Default::default()

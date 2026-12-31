@@ -1832,7 +1832,8 @@ impl BearerRuntime {
         }
         let (component, method, id) = parse_request_args(args);
         let mut wire = [0_u8; 64];
-        let Some(used) = tagged::encode_numeric_empty_request(component, method, id, &mut wire)
+        let Some(used) =
+            tagged::encode_numeric_empty_request(component as u32, method as u32, id, &mut wire)
         else {
             self.set_error(bearer, "unable to encode bearer request".to_owned());
             return false;

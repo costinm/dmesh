@@ -323,7 +323,7 @@ mod tests {
         let mut d = Decoder::new(&response);
         d.skip().unwrap();
         assert!(wire::is_header(
-            frpc::envelope::decode(&response[..d.position()]).unwrap()
+            frpc::envelope::decode_any(&response[..d.position()]).unwrap()
         ));
         let rows = items(&response[d.position()..]);
         assert_eq!(rows.len(), 2);

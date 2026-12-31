@@ -1,0 +1,158 @@
+syntax = "proto3";
+
+package mesh.lora;
+
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
+// LoRa/FSK radio configuration overrides (tags 1..30, 32) and packet payload (tag 31).
+// Supplied settings replace the module's session values; omitted fields retain current values.
+message Radio {
+  // Radio chip family: 1 SX127x (default), 2 SX126x.
+  uint32 chip = 1;
+  // Center frequency (default 913125000 Hz).
+  uint32 freq = 2 [(mesh.api.unit) = "Hz"];
+  // Channel bandwidth (default 250000 Hz).
+  uint32 bw = 3 [(mesh.api.unit) = "Hz"];
+  // LoRa spreading factor (default 10).
+  uint32 sf = 4 [(mesh.api.label) = "SF"];
+  // SPI controller number: 2 or 3 (default 3).
+  uint32 spi = 5 [(mesh.api.label) = "SPI"];
+  // LoRa sync word (default 0x2b).
+  uint32 sync = 6;
+  // Transmit power (default 17 dBm).
+  uint32 power = 7 [(mesh.api.unit) = "dBm"];
+  // Reset GPIO pin.
+  int32 rst = 8;
+  // SPI chip-select GPIO pin.
+  int32 cs = 9;
+  // Radio interrupt GPIO pin (DIO0 / DIO1).
+  int32 irq = 10;
+  // SX126x BUSY GPIO pin (SPI ready).
+  int32 busy = 11;
+  // SPI clock GPIO pin.
+  int32 sck = 12;
+  // SPI MISO GPIO pin.
+  int32 miso = 13;
+  // SPI MOSI GPIO pin.
+  int32 mosi = 14;
+  // Board power rail GPIO pin (-1 for none).
+  int32 pwr = 15;
+  // Active logic level for the power rail.
+  uint32 pwrlvl = 16;
+  // SX126x: use DIO2 as RF switch (0/1).
+  uint32 dio2 = 17;
+  // SX126x: TCXO supply voltage on DIO3.
+  uint32 tcxo = 18 [(mesh.api.unit) = "mV"];
+  // SX126x PA duty cycle setting.
+  uint32 pa_duty = 19;
+  // SX126x PA high-power setting.
+  uint32 pa_hp = 20;
+  // SX126x PA device selector.
+  uint32 pa_dev = 21;
+  // SX126x PA lookup table setting.
+  uint32 pa_lut = 22;
+  // SX126x 16-bit sync word (default 0x24b4).
+  uint32 sx_sync = 23;
+  // SX126x receive timeout.
+  uint32 rx_timeout = 24;
+  // LoRa coding rate denominator (5..8 for 4/5..4/8).
+  uint32 cr = 25 [(mesh.api.label) = "CR"];
+  // Preamble length in symbols (default 16).
+  uint32 preamble = 26;
+  // Hardware CRC enable (0/1).
+  uint32 crc = 27 [(mesh.api.label) = "CRC"];
+  // 1 listens with CAD windows instead of continuous RX.
+  uint32 cad = 28 [(mesh.api.label) = "CAD"];
+  // Maximum wait between CAD windows.
+  uint32 cad_interval = 29 [(mesh.api.unit) = "ms"];
+  // Receive window duration opened after CAD preamble detection.
+  uint32 cad_rx_ms = 30 [(mesh.api.unit) = "ms"];
+  // Packet payload for `Tx` or `Fsk` transmit.
+  bytes data = 31;
+  // Pause between CAD windows (default 25 ms; keep shorter than preamble time).
+  uint32 cad_period = 32 [(mesh.api.unit) = "ms"];
+}
+
+// Asynchronous request acceptance acknowledgement.
+message Result {
+  // 0 accepted (negative values indicate bad request or busy).
+  int32 result = 1;
+}
+
+message Empty {}
+
+// Event-driven SX127x/SX126x LoRa and 100 kbit/s GFSK radio service.
+// Methods accept settings/data and return acceptance immediately; asynchronous
+// radio results are emitted as events (1/2 RX start/stop, 3 TX sent, 4 reconfigured,
+// 5 stats, 6 error, 7..9 CAD status, 10 LoRa packet `[rssi, snr, bytes]`,
+// 20/22/23 FSK TX/RX/error, 31 chip probe result).
+service Lora {
+  option (mesh.api.component_id) = 43;
+  option (mesh.api.version) = 1;
+
+  // Power up the board and probe the radio chip version (emits event 31 or 6).
+  rpc Probe(Radio) returns (Result) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read an SX127x version register.
+  rpc Probe127(Radio) returns (Result) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read an SX126x status register.
+  rpc Probe126(Radio) returns (Result) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Configure the radio and receive continuously (or via CAD) until `Stop`.
+  // Emits event 1 on start and event 10 (`[rssi, snr, bytes]`) per received packet.
+  rpc Rx(Radio) returns (Result) {
+    option (mesh.api.id) = 4;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Transmit one packet (`data`), resuming prior receive mode afterward.
+  // Emits event 3 on completion or event 6 on failure.
+  rpc Tx(Radio) returns (Result) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Cancel active radio operations, power down the rail, and release SPI (event 2).
+  rpc Stop(Radio) returns (Result) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Apply updated radio parameters to the currently running mode (event 4).
+  rpc Reconfigure(Radio) returns (Result) {
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Transmit one 100 kbit/s GFSK packet (when `data` is non-empty) or receive FSK until `Stop`.
+  rpc Fsk(Radio) returns (Result) {
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Emit receive and transmit packet counters (event 5: two little-endian u32s).
+  rpc Stats(Radio) returns (Result) {
+    option (mesh.api.id) = 9;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Synchronously cancel radio work and release SPI, IRQ, and power before sleep (local only).
+  rpc Suspend(Empty) returns (Empty) {
+    option (mesh.api.id) = 10;
+    option (google.api.method_visibility) = {
+      restriction: "LOCAL"
+    };
+    option (mesh.api.access) = ACCESS_SYSTEM;
+  }
+}

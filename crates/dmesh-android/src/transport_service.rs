@@ -11,34 +11,23 @@ pub const COMPONENT_ID: u32 = 1;
 pub const METHOD_SET: u32 = 4;
 
 const TRANSPORT_SET_FIELDS: &[(&str, u32)] = &[
-    ("mode", 1),
+    ("sta", 1),
     ("ssid", 2),
     ("bssid", 3),
     ("channel", 4),
-    ("raw_tx_rate", 5),
-    ("sta_driver_tx", 6),
-    ("sta_bssid_check_disabled", 7),
-    ("sta_ampdu_enabled", 8),
-    ("sta_11b_rates_disabled", 9),
-    ("sta_raw_rx_enabled", 10),
-    ("espnow_capture", 13),
     ("nan_dw_interval", 14),
     ("now", 15),
     ("ap", 16),
     ("passphrase", 17),
     ("uart", 18),
-    ("ndp", 19),
     ("open", 24),
-    ("wake_target", 25),
     ("ble", 26),
     ("iface", 27),
     ("uart_mode", 28),
     ("uart_baud", 29),
-    ("uart_port", 30),
     ("radio_mode", 31),
     ("radio_frequency", 32),
     ("radio_bandwidth", 33),
-    ("radio_bitrate", 34),
     ("radio_tx_power", 35),
     ("radio_spreading_factor", 36),
     ("radio_coding_rate", 37),
@@ -144,8 +133,8 @@ impl TransportService {
                 }
             }
         }
-        if !params.contains_key("mode") {
-            bail!("transport.set requires mode");
+        if params.is_empty() {
+            bail!("transport.set requires at least one setting");
         }
         self.backend.set(Value::Object(params)).await
     }
@@ -172,7 +161,7 @@ mod tests {
                 component: NameOrTag::Name("transport".to_owned()),
                 method: NameOrTag::Name("set".to_owned()),
                 id: Some(json!(8)),
-                env: [(NameOrTag::Name("mode".to_owned()), json!(6))]
+                env: [(NameOrTag::Name("sta".to_owned()), json!(1))]
                     .into_iter()
                     .collect(),
                 ..Default::default()
@@ -182,7 +171,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             response.result,
-            Some(json!({"operation": "set", "params": {"mode": 6}}))
+            Some(json!({"operation": "set", "params": {"sta": 1}}))
         );
 
         let response = service
@@ -191,7 +180,7 @@ mod tests {
                 method: NameOrTag::Tag(METHOD_SET),
                 id: Some(json!(9)),
                 env: [
-                    (NameOrTag::Tag(1), json!(6)),
+                    (NameOrTag::Tag(1), json!(1)),
                     (NameOrTag::Tag(16), json!(1)),
                 ]
                 .into_iter()
@@ -203,7 +192,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             response.result,
-            Some(json!({"operation": "set", "params": {"mode": 6, "ap": 1}}))
+            Some(json!({"operation": "set", "params": {"sta": 1, "ap": 1}}))
         );
     }
 }

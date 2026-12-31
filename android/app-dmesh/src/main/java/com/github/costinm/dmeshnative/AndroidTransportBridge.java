@@ -8,6 +8,7 @@ import android.os.Build;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 
+import com.github.costinm.dmesh.Envelope;
 import com.github.costinm.dmesh.usb.UsbDmesh;
 import com.github.costinm.dmesh.wifi.Ble;
 import com.github.costinm.dmesh.wifi.Announce;
@@ -175,6 +176,208 @@ public final class AndroidTransportBridge implements Ble.BearerBridge {
         if ("usb".equals(bearer)) return usb.writeFrame(frame, length);
         return false;
     }
+    /**
+     * Handle one internal Android platform command encoded as an FVal4 Part 2
+     * ({@code fval::flat}) {@link Envelope}. No JSON strings cross the JNI boundary.
+     */
+    public byte[] handlePlatformRecord(byte[] envelopeBytes) {
+        if (envelopeBytes == null || envelopeBytes.length == 0) {
+            return new byte[0];
+        }
+        Envelope request;
+        try {
+            request = Envelope.decode(envelopeBytes);
+        } catch (Exception e) {
+            return Envelope.err(1L, "invalid_envelope:" + e.getClass().getSimpleName()).encode();
+        }
+        Object reqId = request.id != null ? request.id : 1L;
+        String comp = request.componentName == null ? "" : request.componentName;
+        String meth = request.methodName == null ? "" : request.methodName;
+        String full = comp.isEmpty() ? meth : (meth.contains(".") ? meth : comp + "." + meth);
+        try {
+            java.util.Map<Object, Object> out = dispatchPlatformCommand(full, request);
+            return Envelope.ok(reqId, out).encode();
+        } catch (Exception e) {
+            return Envelope.err(reqId, e.getClass().getSimpleName()).encode();
+        }
+    }
+
+    private java.util.Map<Object, Object> dispatchPlatformCommand(String method, Envelope req) {
+        java.util.LinkedHashMap<Object, Object> out = new java.util.LinkedHashMap<>();
+        if ("usb.status".equals(method) || "uart.status".equals(method)) {
+            out.putAll(usb.statusMap());
+            out.put("bearer", meshNode == null ? "" : meshNode.bearerStatus("usb"));
+            return out;
+        }
+        if ("usb.devices".equals(method) || "uart.list".equals(method)) {
+            return usb.devicesMap();
+        }
+        if ("usb.open".equals(method) || "uart.open".equals(method)) {
+            int vid = req.getIntField("vendor_id", -1);
+            int pid = req.getIntField("product_id", -1);
+            boolean accepted = (vid >= 0 && pid >= 0) ? usb.open(vid, pid) : usb.openAuto();
+            if (accepted) {
+                out.put("status", "accepted");
+                out.put("operation", "usb.open");
+                return out;
+            }
+            java.util.Map<Object, Object> st = usb.statusMap();
+            boolean pending = "permission_pending".equals(st.get("state"));
+            out.put("status", pending ? "pending" : "rejected");
+            out.put("operation", "usb.open");
+            if (!pending) {
+                Object err = st.get("error");
+                if (err == null || "".equals(err)) err = st.get("state");
+                out.put("error", err == null || "".equals(err) ? "usb_open_failed" : err);
+            }
+            return out;
+        }
+        if ("usb.close".equals(method) || "uart.close".equals(method)) {
+            usb.close();
+            out.put("status", "accepted");
+            out.put("operation", "usb.close");
+            return out;
+        }
+        if ("ble.status".equals(method)) {
+            out.put("snapshot", ble.snapshot());
+            out.put("bearer", meshNode == null ? "" : meshNode.bearerStatus("ble"));
+            return out;
+        }
+        if ("ble.scan".equals(method)) {
+            ble.scan();
+            out.put("status", "accepted");
+            out.put("operation", "ble.scan");
+            return out;
+        }
+        if ("ble.scan_stop".equals(method)) {
+            ble.scanStop();
+            out.put("status", "accepted");
+            out.put("operation", "ble.scan_stop");
+            return out;
+        }
+        if ("ble.connect".equals(method)) {
+            boolean started = ble.connect(req.getStringField("address", ""), req.getIntField("psm", 128));
+            out.put("status", started ? "accepted" : "rejected");
+            out.put("operation", "ble.connect");
+            return out;
+        }
+        if ("ble.disconnect".equals(method)) {
+            ble.disconnect();
+            out.put("status", "accepted");
+            out.put("operation", "ble.disconnect");
+            return out;
+        }
+        if ("companion.pair".equals(method)) {
+            if (!"ble".equals(req.getStringField("kind", ""))) {
+                out.put("status", "unsupported");
+                out.put("operation", "companion.pair");
+                return out;
+            }
+            boolean started = ble.pair(req.getStringField("id", ""), req.getIntField("psm", 128));
+            out.put("status", started ? "accepted" : "rejected");
+            out.put("kind", "ble");
+            return out;
+        }
+        if ("companion.unpair".equals(method)) {
+            String id = req.getStringField("id", "");
+            if (!"ble".equals(req.getStringField("kind", "")) || id.isEmpty()
+                    || !id.equalsIgnoreCase(ble.pairedAddress())) {
+                out.put("status", "rejected");
+                out.put("operation", "companion.unpair");
+                return out;
+            }
+            ble.disconnect();
+            out.put("status", "accepted");
+            out.put("kind", "ble");
+            return out;
+        }
+        if ("wifi.status".equals(method) || "net.status".equals(method)) {
+            out.put("enabled", wifiManager != null && wifiManager.isWifiEnabled());
+            out.put("ssid", currentStaSsid());
+            out.put("ap_active", apActive());
+            out.put("snapshot", wifi.snapshot());
+            return out;
+        }
+        if ("wifi.scan".equals(method) || "net.wifi_scan".equals(method)) {
+            if (wifiManager == null || !wifiManager.isWifiEnabled()) {
+                out.put("status", "rejected");
+                out.put("operation", "wifi.scan");
+                out.put("reason", "wifi_unavailable");
+                return out;
+            }
+            try {
+                wifiManager.startScan();
+                out.put("status", "accepted");
+                out.put("operation", "wifi.scan");
+            } catch (Exception e) {
+                out.put("status", "rejected");
+                out.put("operation", "wifi.scan");
+                out.put("reason", e.getClass().getSimpleName());
+            }
+            return out;
+        }
+        if ("transport.apply_projection".equals(method)) {
+            String detail = applyRustProjection(req.getStringField("projection", ""));
+            out.put("status", "ok");
+            out.put("operation", "transport.apply_projection");
+            out.put("detail", detail);
+            return out;
+        }
+        if ("transport.wake".equals(method)) {
+            return requestNanActivationMap(req);
+        }
+        out.put("status", "unsupported");
+        out.put("operation", method);
+        return out;
+    }
+
+    private java.util.Map<Object, Object> requestNanActivationMap(Envelope req) {
+        java.util.LinkedHashMap<Object, Object> out = new java.util.LinkedHashMap<>();
+        byte[] source = nanDeviceId;
+        String targetMac = req.getStringField("target_mac", "");
+        byte[] target;
+        try {
+            target = macBytes(targetMac);
+        } catch (Exception e) {
+            MeshNode.recordNanEvent("aware.nan_activation_rejected", "", new byte[0]);
+            out.put("status", "rejected");
+            out.put("operation", "transport.set");
+            out.put("reason", "invalid_target_mac");
+            return out;
+        }
+        if (source == null || source.length < 6 || target.length != 6
+                || baselineNanDiscoverRecord == null) {
+            MeshNode.recordNanEvent("aware.nan_activation_rejected", "", new byte[0]);
+            out.put("status", "rejected");
+            out.put("operation", "transport.set");
+            out.put("reason", "nan_unready");
+            return out;
+        }
+        byte[] activation = MeshNode.buildNanActivation(
+                Arrays.copyOf(source, 6),
+                target,
+                nanDiscoveryRequestId,
+                req.getIntField("kind", 6),
+                req.getIntField("ap", 1),
+                req.getIntField("now", 1),
+                req.getIntField("ble", 0),
+                req.getIntField("nan_dw_interval", 1));
+        if (activation.length == 0) {
+            MeshNode.recordNanEvent("aware.nan_activation_rejected", "", new byte[0]);
+            out.put("status", "rejected");
+            out.put("operation", "transport.set");
+            out.put("reason", "build_failed");
+            return out;
+        }
+        nanDiscoveryRequestId = (nanDiscoveryRequestId + 1) & 0xffff_ffffL;
+        requestTemporaryActiveSubscribe(nanDiscoverRecord(), activation,
+                "aware.nan_activation_requested");
+        out.put("status", "accepted");
+        out.put("operation", "transport.set");
+        out.put("target_mac", targetMac);
+        return out;
+    }
+
     public String usbCommand(String method, String params) {
         try {
             JSONObject request = new JSONObject(params == null || params.isEmpty() ? "{}" : params);

@@ -11,12 +11,12 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 
-import com.github.costinm.dmesh.CborMessageCodec;
+import com.github.costinm.dmesh.Fval4Codec;
 import com.github.costinm.dmesh.MeshClient;
 import com.github.costinm.dmesh.MeshStream;
 
 /**
- * Android battery/Doze observer. It sends bounded CBOR facts as a MeshStream;
+ * Android battery/Doze observer. It sends bounded FVal4 facts as a MeshStream;
  * Rust owns the shared battery state and scheduling decisions.
  */
 final class BatteryMonitor extends BroadcastReceiver {
@@ -110,7 +110,7 @@ final class BatteryMonitor extends BroadcastReceiver {
         state.putLong("total_idle_ms", totalIdleTime + idleMs);
         state.putLong("charging_ms", chargingMs);
         MeshStream request = new MeshStream("battery.state.update");
-        request.payload = CborMessageCodec.encodeBundle(state);
+        request.payload = Fval4Codec.encodeBundle(state);
         try {
             if (!meshClient.sendStream(request)) {
                 Log.d(TAG, "Rust battery stream unavailable");

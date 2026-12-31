@@ -4,7 +4,7 @@
 //! enters this module. All application operations not classified here
 //! are normal QUIC stream handlers.
 
-use frpc::envelope::{Name, decode};
+use frpc::envelope::decode;
 
 /// The application records currently permitted without a QUIC association.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,18 +30,21 @@ pub fn allowed(payload: &[u8]) -> bool {
 /// Classify one tagged-CBOR payload against the connectionless allowlist.
 pub fn classify(payload: &[u8]) -> Option<ConnectionlessKind> {
     let record = decode(payload)?;
-    match (record.component?, record.method?) {
+    if record.component.is_some() || record.event.is_some() {
+        return None;
+    }
+    match (u64::from(record.cid?), u64::from(record.method?)) {
         (
-            Name::Tag(crate::control::CONTROL_COMPONENT),
-            Name::Tag(crate::control::TRANSPORT_SET),
+            crate::control::CONTROL_COMPONENT,
+            crate::control::TRANSPORT_SET,
         ) => matches!(
             crate::control::decode_request(payload),
             Some(crate::control::Request::TransportSet { .. })
         )
         .then_some(ConnectionlessKind::TransportSet),
         (
-            Name::Tag(crate::announce::ANNOUNCE_COMPONENT),
-            Name::Tag(crate::announce::ANNOUNCE_NAN_PAIR_WAKEUP),
+            crate::announce::ANNOUNCE_COMPONENT,
+            crate::announce::ANNOUNCE_NAN_PAIR_WAKEUP,
         ) => crate::announce::decode_nan_pair_wakeup_request(record)
             .map(|_| ConnectionlessKind::PairWakeup),
         _ => None,

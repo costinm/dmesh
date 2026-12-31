@@ -26,8 +26,7 @@ use dmesh_rawnan::linux::{
     ready_link_local_address, send_ipv6_router_solicitation,
 };
 use dmesh_rawnan::raw_wifi::{
-    RAW_WIFI_COMPONENT, RAW_WIFI_METHOD_SCAN, RAW_WIFI_SCAN_MAX_RECORDS, RawWifiLabRequest,
-    RawWifiScanEntry, RawWifiScanRequest, RawWifiScanResponse, decode_raw_wifi_handler_record,
+    RAW_WIFI_SCAN_MAX_RECORDS, RawWifiScanEntry, RawWifiScanRequest, RawWifiScanResponse,
     encode_raw_wifi_scan_response,
 };
 use lmesh_wifi::mesh_core::LocalDiscovery;
@@ -901,16 +900,13 @@ impl Observer for EngineObserver {
 }
 
 /// The interface lmesh runs the radio on: `LMESH_INTERFACES`, else the `iface` field
-/// in `net.toml` / `infra-sta.toml`, then `LMESH_WIFI_IFACE` or the first wlanN.
+/// in `net.toml` / `infra-sta.toml`, else the first `wlanN`.
 /// Explicit `LMESH_INTERFACES=none` or `off` disables radio startup.
 pub fn interface() -> (String, bool) {
     if let Some(raw) = std::env::var_os("LMESH_INTERFACES") {
         let trimmed = raw.to_string_lossy().trim().to_owned();
         if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("off") {
-            return (
-                std::env::var("LMESH_WIFI_IFACE").unwrap_or_else(|_| "wlan1".to_owned()),
-                false,
-            );
+            return ("wlan0".to_owned(), false);
         }
         if !trimmed.is_empty()
             && let Some(first) = lmesh_wifi::InterfaceSet::from_environment().names().first()
@@ -923,11 +919,6 @@ pub fn interface() -> (String, bool) {
         && let Some(iface) = creds.policy().iface.as_deref().filter(|s| !s.is_empty())
     {
         return (iface.to_owned(), true);
-    }
-    if let Ok(iface) = std::env::var("LMESH_WIFI_IFACE")
-        && !iface.is_empty()
-    {
-        return (iface, true);
     }
     // An explicitly empty allow-list requests detection. A bare invocation
     // without any Wi-Fi configuration must not claim a host's adapter.
@@ -2706,7 +2697,13 @@ fn apply_transport_set(
     discovery: &Arc<LocalDiscovery>,
     request: TransportSetRequest,
 ) -> Result<TransportSetResponse, String> {
-    let mode = request.mode.unwrap_or(MODE_NAN);
+    // Tag 1 is canonical ESP `sta` (0=off, 1=STA), while legacy callers may pass 6=NAN.
+    // Independent per-bearer flags `ap=1` or `now=1` with `sta=0`/omitted select NAN/AP mode.
+    let mode = match request.mode {
+        Some(MODE_OFF) if request.ap == Some(1) || request.now == Some(1) => MODE_NAN,
+        Some(other) => other,
+        None => MODE_NAN,
+    };
     let iface = runtime.owned_iface(request.iface.as_deref())?;
     let policy = runtime.policy(
         load_network_config(Some(&iface))
@@ -2943,14 +2940,7 @@ impl Handler for WifiScanHandler {
     fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
         Box::pin(async move {
             let id = call.record.id?;
-            let parsed = decode_raw_wifi_handler_record(call.record);
-            let req = match parsed {
-                Ok(RawWifiLabRequest::Scan(scan)) => scan,
-                _ => RawWifiScanRequest {
-                    fresh: false,
-                    last_results: false,
-                },
-            };
+            let req = decode_wifi_scan_fields(call.record.fields);
             let iface = self.iface.clone();
             let runtime = self.runtime.clone();
             let outcome =
@@ -2961,15 +2951,11 @@ impl Handler for WifiScanHandler {
             let mut out = [0u8; 2048];
             let used = match outcome {
                 Ok(payload) => frpc::envelope::encode_numeric_response(
-                    RAW_WIFI_COMPONENT,
-                    RAW_WIFI_METHOD_SCAN,
                     id,
                     &payload,
                     &mut out,
                 )?,
                 Err(message) => frpc::envelope::encode_numeric_error(
-                    RAW_WIFI_COMPONENT,
-                    RAW_WIFI_METHOD_SCAN,
                     id,
                     message.as_bytes(),
                     &mut out,
@@ -2978,6 +2964,47 @@ impl Handler for WifiScanHandler {
             Some(out[..used].to_vec())
         })
     }
+}
+
+fn decode_wifi_scan_fields(fields: Option<&[u8]>) -> RawWifiScanRequest {
+    let mut req = RawWifiScanRequest {
+        fresh: false,
+        last_results: false,
+    };
+    let Some(bytes) = fields else {
+        return req;
+    };
+    let mut dec = fval::wire::Decoder::new(bytes);
+    if dec.begin_tagged_or_map().is_err() {
+        return req;
+    }
+    while !dec.at_container_end() {
+        let Ok(tag) = dec.uint() else {
+            break;
+        };
+        match tag {
+            30 => {
+                if let Ok(v) = dec.bool() {
+                    req.fresh = v;
+                } else {
+                    break;
+                }
+            }
+            31 => {
+                if let Ok(v) = dec.bool() {
+                    req.last_results = v;
+                } else {
+                    break;
+                }
+            }
+            _ => {
+                if dec.skip().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    req
 }
 
 fn is_direct_dmesh_ssid(ssid: &[u8]) -> bool {
@@ -3122,12 +3149,6 @@ impl Handler for WakeupHandler {
     fn call<'a>(&'a self, call: Call<'a>) -> Reply<'a> {
         Box::pin(async move {
             let id = call.record.id?;
-            let component = dmesh_discovery::announce::ANNOUNCE_COMPONENT;
-            let method = if self.pair {
-                dmesh_discovery::announce::ANNOUNCE_NAN_PAIR_WAKEUP
-            } else {
-                dmesh_discovery::announce::ANNOUNCE_NAN_WAKEUP
-            };
             // A wake is a NAN service-discovery request addressed to one device: sent
             // on NOW and NAN, now and in the next discovery windows. Linux and the
             // firmware sync on NOW when no Android device runs NAN.
@@ -3137,15 +3158,11 @@ impl Handler for WakeupHandler {
             let mut out = [0u8; 160];
             let used = match outcome {
                 Ok(()) => frpc::envelope::encode_numeric_response(
-                    component,
-                    method,
                     id,
                     &[fval::wire::op::TRUE],
                     &mut out,
                 )?,
                 Err(message) => frpc::envelope::encode_numeric_error(
-                    component,
-                    method,
                     id,
                     message.as_bytes(),
                     &mut out,

@@ -1,242 +1,586 @@
+// Shared host Wi-Fi networking, roaming, addressing, and scan definitions across Linux and Android.
 syntax = "proto3";
 
 package mesh.net;
 
 import "c.proto";
+import "google/api/field_behavior.proto";
 import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
+// One upstream Wi-Fi STA profile declared under `[[networks]]` in `net.toml` / `infra-sta.toml`.
+// Credentials are write-only and must never be returned in status RPCs or logs.
+message WifiNetworkProfile {
+  // 802.11 network SSID (1..32 bytes).
+  // Default: empty (required).
+  // Example: "home-wifi".
+  string ssid = 1 [(google.api.field_behavior) = REQUIRED];
+  // WPA2/WPA3 passphrase (8..63 bytes; mutually exclusive with `psk`; omitted for open networks).
+  // Default: empty.
+  string password = 2 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (mesh.api.format) = "secret"
+  ];
+  // Pre-shared key (64-hex raw PSK or passphrase; mutually exclusive with `password`).
+  // Default: empty.
+  string psk = 3 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (mesh.api.format) = "secret"
+  ];
+  // Security mode (`wpa2-psk`, `wpa3-sae`, `open`).
+  // Default: "wpa2-psk".
+  // Example: "wpa2-psk".
+  string security = 4;
+  // Optional wpa_supplicant network selection priority (higher wins).
+  // Default: 0.
+  int32 priority = 5;
+  // Optional pinned AP BSSID (`aa:bb:cc:dd:ee:ff`).
+  // Default: empty.
+  string bssid = 6 [(mesh.api.format) = "mac"];
+  // Optional wpa_supplicant `bgscan` policy string.
+  // Default: empty.
+  // Example: "simple:30:-70:300".
+  string bgscan = 7;
+  // Optional per-network IPv4 or IPv6 default gateway address.
+  // Default: inherits `InfraStaConfig.default_gateway`.
+  string default_gateway = 8;
+  // Optional static IPv4 address for this network.
+  // Default: empty.
+  string ipv4_address = 9;
+  // Optional static IPv4 netmask (mutually exclusive with `ipv4_prefix`; TOML alias `netmask`).
+  // Default: empty.
+  string ipv4_netmask = 10;
+  // Optional static IPv4 prefix length (0..32; mutually exclusive with `ipv4_netmask`).
+  // Default: inherits `InfraStaConfig.ipv4_prefix`.
+  uint32 ipv4_prefix = 11 [(c.type) = "u8"];
+  // Optional override to derive static IPv4 from `host<N>` hostname on this network.
+  // Default: inherits `InfraStaConfig.ipv4_auto`.
+  optional bool ipv4_auto = 12;
+  // Optional static IPv6 address for this network.
+  // Default: empty.
+  string ipv6_address = 13;
+  // Optional static IPv6 prefix length (0..128).
+  // Default: 64.
+  uint32 ipv6_prefix = 14 [(c.type) = "u8"];
+  // Optional static IPv6 default gateway.
+  // Default: inherits `default_gateway`.
+  string ipv6_gateway = 15;
+  // Optional per-network DNS server addresses.
+  // Default: inherits `InfraStaConfig.dns`.
+  repeated string dns = 16;
+  // Optional override to run non-blocking DHCP (`udhcpc`) on this network.
+  // Default: inherits `InfraStaConfig.dhcp`.
+  optional bool dhcp = 17;
+}
+
+// Host infrastructure Wi-Fi credentials and network policy (`net.toml` / `infra-sta.toml`).
+// Selected via `LMESH_NET_CONFIG` (or search paths under `$HOME` and `/home/net`).
+message InfraStaConfig {
+  // Ordered list of upstream Wi-Fi STA profiles.
+  // Default: empty (policy-only / fallback AP mode).
+  repeated WifiNetworkProfile networks = 1;
+  // Optional primary owned WLAN interface name.
+  // Default: empty (inherits `LMESH_INTERFACES` or first `wlanN`).
+  string iface = 2;
+  // Desired 802.11 Wi-Fi power-save state.
+  // Default: false.
+  bool power_save = 3;
+  // Periodic BSSID signal check interval in seconds (0 disables automatic roaming).
+  // Default: 60.
+  uint64 roam_interval_secs = 4 [(mesh.api.unit) = "s"];
+  // RSSI threshold in dBm below which BSSID roaming evaluates stronger APs.
+  // Default: -72.
+  int32 roam_rssi_threshold_dbm = 5 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Minimum RSSI improvement in dBm required before switching BSSIDs.
+  // Default: 8.
+  uint32 roam_hysteresis_dbm = 6 [(c.type) = "u8", (mesh.api.unit) = "dBm"];
+  // Interval in seconds to retry STA association while running in fallback AP mode.
+  // Default: 180.
+  uint64 sta_retry_interval_secs = 7 [(mesh.api.unit) = "s"];
+  // AP backend used when falling back from STA (`wpa2-ap`, `open`, `p2p`).
+  // Default: empty (inherits `LMESH_AP_BACKEND`, default `"wpa2-ap"`).
+  string fallback_ap_backend = 8;
+  // Stable IPv6 link-local address (`fe80::...`) or scheme (`eui64`, `device_id`, `host_index`).
+  // Default: empty (kernel/interface default).
+  string ipv6_link_local = 9;
+  // Derive deterministic static IPv4 from `host<N>` hostname and `ipv4_auto_base`.
+  // Default: false.
+  bool ipv4_auto = 10;
+  // Base IPv4 network address used when `ipv4_auto = true`.
+  // Default: "192.168.0.0".
+  string ipv4_auto_base = 11;
+  // Default IPv4 CIDR prefix length (0..32).
+  // Default: 22.
+  uint32 ipv4_prefix = 12 [(c.type) = "u8"];
+  // Default IPv4 or IPv6 gateway address.
+  // Default: empty.
+  string default_gateway = 13;
+  // DNS nameserver IP addresses written to `resolv_conf`.
+  // Default: ["1.1.1.1", "8.8.8.8"].
+  // Env: LMESH_DNS_SERVERS (comma- or whitespace-separated).
+  repeated string dns = 14;
+  // Launch non-blocking DHCP (`udhcpc`) after STA association.
+  // Default: false.
+  bool dhcp = 15;
+  // Path to the generated DNS resolver file.
+  // Default: "/run/mesh/lmesh/resolv.conf".
+  // Env: LMESH_RESOLV_CONF.
+  string resolv_conf = 16;
+  // Optional fallback `wpa_supplicant.conf` path imported when no TOML profiles are present.
+  // Default: searches `$HOME/wpa_supplicant[-<iface>].conf` and `/z/c/initos/etc/wpa_supplicant/`.
+  // Env: LMESH_WPA_CONF.
+  string wpa_conf = 17;
+}
+
+// One access-point candidate observed for an SSID during BSSID evaluation.
 message BssidCandidate {
   // Candidate AP BSSID (`aa:bb:cc:dd:ee:ff`).
-  string bssid = 1;
+  // Default: empty.
+  string bssid = 1 [(mesh.api.format) = "mac"];
   // Candidate SSID.
+  // Default: empty.
   string ssid = 2;
-  // Candidate frequency in MHz.
-  uint32 freq_mhz = 3;
+  // Candidate center frequency in MHz.
+  // Default: 0.
+  uint32 freq_mhz = 3 [(mesh.api.unit) = "MHz"];
   // Candidate Wi-Fi channel.
+  // Default: 0.
   uint32 channel = 4 [(c.type) = "u8"];
   // Candidate signal level in dBm.
-  int32 rssi_dbm = 5 [(c.type) = "i8"];
-  // Age of scan result in milliseconds.
-  uint32 seen_ms_ago = 6;
+  // Default: 0.
+  int32 rssi_dbm = 5 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+  // Age of the scan result in milliseconds.
+  // Default: 0.
+  uint32 seen_ms_ago = 6 [(mesh.api.unit) = "ms"];
   // True if this is the currently associated BSSID.
+  // Default: false.
   bool current = 7;
 }
 
-message NetStatusRequest {
-  // Optional owned interface name; defaults to the primary owned WLAN.
+// Request to read current Wi-Fi and host networking state without triggering a scan.
+message NetQuery {
+  // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
 }
 
-message NetStatusResponse {
+// Current Wi-Fi link, addressing, and roaming snapshot (Linux and Android).
+message NetStatus {
   // Owned interface name.
+  // Default: empty.
   string iface = 1;
   // Current link/transport mode (`sta`, `fallback_ap`, `nan_open_ap`, `nan_wpa2_ap`, `off`, `waiting`).
+  // Default: empty.
   string state = 2;
   // Associated or fallback AP SSID.
+  // Default: empty.
   string ssid = 3;
   // Associated AP BSSID (`aa:bb:cc:dd:ee:ff`).
-  string bssid = 4;
+  // Default: empty.
+  string bssid = 4 [(mesh.api.format) = "mac"];
   // Current operating frequency in MHz.
-  uint32 freq_mhz = 5;
+  // Default: 0.
+  uint32 freq_mhz = 5 [(mesh.api.unit) = "MHz"];
   // Current operating Wi-Fi channel.
+  // Default: 0.
   uint32 channel = 6 [(c.type) = "u8"];
-  // Current STA signal strength in dBm from `SIGNAL_POLL`.
-  int32 rssi_dbm = 7;
-  // Current 802.11 power-save state (`false` means off).
+  // Current STA signal strength in dBm.
+  // Default: 0.
+  int32 rssi_dbm = 7 [(mesh.api.unit) = "dBm"];
+  // Current 802.11 power-save state (false means power save disabled).
+  // Default: false.
   bool power_save = 8;
   // Active stable IPv6 link-local address.
+  // Default: empty.
   string link_local_v6 = 9;
   // Configured static or active IPv4 CIDR (`a.b.c.d/prefix`).
+  // Default: empty.
   string ipv4 = 10;
   // Configured IPv4 default gateway.
+  // Default: empty.
   string gateway_v4 = 11;
   // System hostname used for auto-matched static IPv4.
+  // Default: empty.
   string hostname = 12;
   // Numeric suffix parsed from `host<N>`, when present.
+  // Default: 0.
   uint32 host_index = 13 [(c.type) = "u16"];
   // True when STA fallback to DMesh quasi-open AP and ESP-NOW is active.
+  // Default: false.
   bool fallback_active = 14;
   // True when periodic BSSID signal monitoring and roaming is enabled.
+  // Default: false.
   bool roam_enabled = 15;
   // Reason recorded by the last BSSID roam check or switch.
+  // Default: empty.
   string last_roam_reason = 16;
   // Concurrent P2P GO or OpenAP interface name, when active.
+  // Default: empty.
   string ap_iface = 17;
+  // Whether Wi-Fi hardware is enabled (Android).
+  // Default: false.
+  bool enabled = 18;
+  // Whether a local AP or P2P GO group is active (Android).
+  // Default: false.
+  bool ap_active = 19;
+  // Compact platform Wi-Fi controller summary string (Android).
+  // Default: empty.
+  string snapshot = 20;
 }
 
-message NetBssidCheckRequest {
+// Request to evaluate AP BSSID candidates for an SSID.
+message BssidCheck {
   // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
-  // Target SSID to filter scan candidates; defaults to the active STA SSID.
+  // Target SSID to filter scan candidates.
+  // Default: active STA SSID.
   string ssid = 2;
-  // Trigger a fresh scan before evaluating BSSIDs (default true).
+  // Trigger a fresh scan before evaluating BSSIDs.
+  // Default: true.
   bool fresh = 3;
-  // Switch immediately if recommended. This can interrupt the remote connection.
+  // Switch immediately if recommended (may interrupt the remote connection).
+  // Default: false.
   bool apply = 4;
   // Bypass signal hysteresis and cooldown gates when evaluating a stronger BSSID.
+  // Default: false.
   bool force = 5;
-  // Optional override for minimum dBm gain before recommending a roam.
-  uint32 min_delta_dbm = 6 [(c.type) = "u8"];
+  // Minimum dBm gain required before recommending a roam.
+  // Default: 0 (uses configured policy hysteresis).
+  uint32 min_delta_dbm = 6 [(c.type) = "u8", (mesh.api.unit) = "dBm"];
 }
 
-message NetBssidCheckResponse {
+// Evaluation result for AP BSSID candidates.
+message BssidCheckResult {
   // Evaluated SSID.
+  // Default: empty.
   string ssid = 1;
   // Currently associated BSSID, if any.
-  string current_bssid = 2;
+  // Default: empty.
+  string current_bssid = 2 [(mesh.api.format) = "mac"];
   // Current BSSID signal strength in dBm.
-  int32 current_rssi_dbm = 3;
+  // Default: 0.
+  int32 current_rssi_dbm = 3 [(mesh.api.unit) = "dBm"];
   // Strongest observed BSSID matching `ssid`.
-  string best_bssid = 4;
+  // Default: empty.
+  string best_bssid = 4 [(mesh.api.format) = "mac"];
   // Strongest observed BSSID signal strength in dBm.
-  int32 best_rssi_dbm = 5;
+  // Default: 0.
+  int32 best_rssi_dbm = 5 [(mesh.api.unit) = "dBm"];
   // Strongest observed BSSID frequency in MHz.
-  uint32 best_freq_mhz = 6;
+  // Default: 0.
+  uint32 best_freq_mhz = 6 [(mesh.api.unit) = "MHz"];
   // Number of deduplicated BSSIDs observed for `ssid`.
+  // Default: 0.
   uint32 candidate_count = 7;
   // True when switching to `best_bssid` satisfies policy or `force`.
+  // Default: false.
   bool should_switch = 8;
   // True when `apply=true` switched the STA to `best_bssid`.
+  // Default: false.
   bool switched = 9;
   // Evaluation outcome (`already_best`, `switched`, `roam_recommended`, `below_threshold`, `cooldown`, `no_candidates`, `pinned`).
+  // Default: empty.
   string reason = 10;
   // Deduplicated BSSID scan rows sorted strongest first.
+  // Default: empty.
   repeated BssidCandidate candidates = 11;
 }
 
-message NetBssidSwitchRequest {
+// Request to switch STA association to a specific BSSID or update BSSID pinning.
+message BssidSwitch {
   // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
   // Target BSSID (`aa:bb:cc:dd:ee:ff`); optional when `clear_pin=true`.
-  string bssid = 2;
-  // Optional SSID if switching profiles or reconnecting.
+  // Default: empty.
+  string bssid = 2 [(mesh.api.format) = "mac"];
+  // Optional SSID when switching profiles or reconnecting.
+  // Default: active STA SSID.
   string ssid = 3;
   // Pin this BSSID in wpa_supplicant and pause automatic BSSID roaming.
+  // Default: false.
   bool pin = 4;
   // Clear any prior BSSID pin and re-enable automatic roaming.
+  // Default: false.
   bool clear_pin = 5;
 }
 
-message NetBssidSwitchResponse {
+// Result of a BSSID switch or pin update.
+message BssidSwitchResult {
   // True when the switch or pin update succeeded.
+  // Default: false.
   bool ok = 1;
   // BSSID before the switch.
-  string previous_bssid = 2;
+  // Default: empty.
+  string previous_bssid = 2 [(mesh.api.format) = "mac"];
   // Active BSSID after the switch.
-  string bssid = 3;
+  // Default: empty.
+  string bssid = 3 [(mesh.api.format) = "mac"];
   // Active frequency in MHz after the switch.
-  uint32 freq_mhz = 4;
-  // Active channel after the switch.
+  // Default: 0.
+  uint32 freq_mhz = 4 [(mesh.api.unit) = "MHz"];
+  // Active Wi-Fi channel after the switch.
+  // Default: 0.
   uint32 channel = 5 [(c.type) = "u8"];
   // Signal strength in dBm after the switch.
-  int32 rssi_dbm = 6;
+  // Default: 0.
+  int32 rssi_dbm = 6 [(mesh.api.unit) = "dBm"];
   // Power-save state re-verified after the switch.
+  // Default: false.
   bool power_save = 7;
 }
 
-message NetReconcileRequest {
+// Request to reapply configured host networking policy.
+message NetReconcile {
   // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
-  // Fall back to DMesh quasi-open AP + ESP-NOW when no configured SSID is visible (default true).
+  // Fall back to DMesh quasi-open AP and ESP-NOW when no configured SSID is visible.
+  // Default: true.
   bool allow_fallback = 2;
-  // Optional configured SSID to prefer on this reconciliation pass.
+  // Optional configured SSID to prefer during this reconciliation pass.
+  // Default: empty.
   string prefer_ssid = 3;
   // Clear any prior `transport.set` manual override so automatic reconciliation resumes.
+  // Default: false.
   bool clear_override = 4;
 }
 
-message NetReconcileResponse {
+// Resulting link and address state after reconciliation.
+message NetReconcileResult {
   // Resulting transport mode (`sta`, `fallback_ap`, `nan_open_ap`, `nan_wpa2_ap`).
+  // Default: empty.
   string state = 1;
   // Resulting SSID.
+  // Default: empty.
   string ssid = 2;
   // Associated BSSID when in STA mode.
-  string bssid = 3;
+  // Default: empty.
+  string bssid = 3 [(mesh.api.format) = "mac"];
   // Operating Wi-Fi channel.
+  // Default: 0.
   uint32 channel = 4 [(c.type) = "u8"];
   // Active stable IPv6 link-local address.
+  // Default: empty.
   string link_local_v6 = 5;
   // Active static IPv4 CIDR, if configured.
+  // Default: empty.
   string ipv4 = 6;
-  // True when DMesh quasi-open AP + ESP-NOW fallback is active.
+  // True when DMesh quasi-open AP and ESP-NOW fallback is active.
+  // Default: false.
   bool fallback_active = 7;
 }
 
-message NetPowerSaveRequest {
+// Request to toggle 802.11 power-save mode on an owned interface.
+message NetPowerSave {
   // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
-  // Desired power-save state (`false` disables power saving).
+  // Desired power-save state (false disables power saving).
+  // Default: false.
   bool enabled = 2;
 }
 
-message NetPowerSaveResponse {
+// Resulting 802.11 power-save state.
+message NetPowerSaveResult {
   // Target interface name.
+  // Default: empty.
   string iface = 1;
   // Resulting kernel power-save state.
+  // Default: false.
   bool enabled = 2;
 }
 
-message NetConfigureIpRequest {
+// Request to configure IPv6 link-local, static IPv4/IPv6, gateway, or optional DHCP.
+message NetIpConfig {
   // Optional owned interface name.
+  // Default: primary owned WLAN interface.
   string iface = 1;
-  // Explicit link-local IPv6 (`fe80::...`) or scheme (`eui64`, `device_id`, `host_index`).
+  // Explicit link-local IPv6 (`fe80::...`) or derivation scheme (`eui64`, `device_id`, `host_index`).
+  // Default: empty (unchanged).
   string link_local_v6 = 2;
   // Static IPv4 address or CIDR (`a.b.c.d/prefix`).
+  // Default: empty.
   string ipv4 = 3;
   // Derive static IPv4 from system hostname (`host<N>`).
+  // Default: false.
   bool auto_ipv4 = 4;
   // IPv4 default gateway address.
+  // Default: empty.
   string gateway_v4 = 5;
   // Static global or ULA IPv6 address or CIDR.
+  // Default: empty.
   string ipv6 = 6;
   // IPv6 default gateway address.
+  // Default: empty.
   string gateway_v6 = 7;
-  // Optionally run non-blocking DHCP client (`udhcpc`); failures never block IPv6 LL.
+  // Launch non-blocking DHCP client (`udhcpc`); failures never block IPv6 link-local.
+  // Default: false.
   bool dhcp = 8;
 }
 
-message NetConfigureIpResponse {
+// Resulting IP configuration applied to the interface.
+message NetIpConfigResult {
   // Target interface name.
+  // Default: empty.
   string iface = 1;
   // Active stable IPv6 link-local address.
+  // Default: empty.
   string link_local_v6 = 2;
   // Active static IPv4 CIDR, if configured.
+  // Default: empty.
   string ipv4 = 3;
   // Configured IPv4 gateway, if any.
+  // Default: empty.
   string gateway_v4 = 4;
   // True if an optional DHCP client pass was launched.
+  // Default: false.
   bool dhcp_started = 5;
 }
 
-// Host network management, BSSID signal checks, roaming, IPv6 link-local stability,
-// static IPv4/IPv6 addressing, and Wi-Fi power-save control on `lmesh`.
+// Request to list nearby Wi-Fi access points (Linux and Android).
+message WifiScanQuery {
+  // Request a fresh scan; Linux may scan on an empty cache unless `last_results` is true.
+  // Default: false.
+  bool fresh = 30;
+  // Return cached results only without triggering a scan (overrides `fresh` on Linux).
+  // Default: false.
+  bool last_results = 31;
+  // Optional owned interface name.
+  // Default: primary owned WLAN interface.
+  string iface = 40;
+  // Optional SSID filter on supporting platforms (ignored by Linux lmesh).
+  // Default: empty.
+  string ssid = 41;
+  // Optional channel filter on supporting platforms (ignored by Linux lmesh).
+  // Default: 0.
+  uint32 channel = 42 [(c.type) = "u8"];
+  // Request passive scanning on supporting platforms (ignored by Linux lmesh).
+  // Default: false.
+  bool passive = 43;
+}
+
+// One access point observed during a Wi-Fi scan.
+message WifiScanEntry {
+  // Raw SSID bytes (up to 32 bytes; may be empty or non-UTF-8).
+  // Default: empty.
+  bytes ssid = 1;
+  // Six-byte access point BSSID.
+  // Default: empty.
+  bytes bssid = 2 [(mesh.api.format) = "mac"];
+  // Operating Wi-Fi channel.
+  // Default: 0.
+  uint32 channel = 3 [(c.type) = "u8"];
+  // Received signal strength in dBm.
+  // Default: 0.
+  int32 signal_dbm = 4 [(c.type) = "i8", (mesh.api.unit) = "dBm"];
+}
+
+// Nearby Wi-Fi access point scan results.
+message WifiScanResults {
+  // Retained observations ordered strongest RSSI first.
+  // Default: empty.
+  repeated WifiScanEntry entries = 1;
+  // Total AP count before truncation.
+  // Default: 0.
+  uint32 total_aps = 2 [(c.type) = "u16"];
+  // Number of visible DMesh Direct access points.
+  // Default: 0.
+  uint32 direct_dmesh_aps = 3 [(c.type) = "u16"];
+  // Age of the newest observation in milliseconds (0 for an empty cache).
+  // Default: 0.
+  uint32 age_ms = 4 [(mesh.api.unit) = "ms"];
+  // True when a fresh scan was triggered.
+  // Default: false.
+  bool fresh = 5;
+  // Configured STA authentication mode enum.
+  // Default: 0.
+  uint32 configured_sta_auth_mode = 6 [(c.type) = "u8"];
+  // Configured STA SSID bytes.
+  // Default: empty.
+  bytes configured_sta_ssid = 7;
+  // Optional asynchronous trigger outcome on Android (`accepted`, `rejected`).
+  // Default: empty.
+  string status = 8;
+}
+
+// Framework-observed local host interface snapshot pushed by platform adapters
+// (for example Android `ConnectivityManager`) to the mesh runtime.
+message LocalNetworksSnapshot {
+  // Observed Wi-Fi station IPv6 link-local address, if available.
+  // Default: empty.
+  string sta_link_local_v6 = 1;
+  // Observed local AP / P2P GO IPv6 link-local address, if available.
+  // Default: empty.
+  string ap_link_local_v6 = 2;
+  // Observed active Wi-Fi SSID (advisory metadata only, never identity).
+  // Default: empty.
+  string sta_ssid = 3;
+  // Active local interface addresses observed by the platform network stack.
+  // Default: empty.
+  repeated string addresses = 4;
+}
+
+// Acknowledgement for an internal local-network snapshot push.
+message LocalNetworksAck {
+  // Operation outcome (`ok`, `accepted`, `rejected`).
+  // Default: empty.
+  string status = 1;
+  // Number of local networks recorded.
+  // Default: 0.
+  uint32 count = 2;
+}
+
+// Host Wi-Fi and networking management, BSSID roaming, IP addressing, and scan
+// shared across Linux `lmesh` and Android.
 service Net {
   option (mesh.api.component_id) = 225;
-  // Read the selected host's Wi-Fi link, signal, addresses and roaming state without scanning or changing the connection.
-  rpc Status(NetStatusRequest) returns (NetStatusResponse) {
+
+  // Read Wi-Fi link, signal, addresses, and roaming state without scanning or altering the link.
+  rpc Status(NetQuery) returns (NetStatus) {
     option (mesh.api.id) = 1;
   }
-  // Compare access points for an SSID. Scans by default; only switches if apply is true.
-  rpc BssidCheck(NetBssidCheckRequest) returns (NetBssidCheckResponse) {
+
+  // Evaluate access point candidates for an SSID; scans by default and switches only when `apply=true`.
+  rpc BssidCheck(BssidCheck) returns (BssidCheckResult) {
     option (mesh.api.id) = 2;
   }
-  // Switch to a BSSID or clear the current pin. Switching can interrupt remote access.
-  rpc BssidSwitch(NetBssidSwitchRequest) returns (NetBssidSwitchResponse) {
+
+  // Switch STA association to a specific BSSID or clear an active pin (may interrupt remote access).
+  rpc BssidSwitch(BssidSwitch) returns (BssidSwitchResult) {
     option (mesh.api.id) = 3;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Reapply network policy, including AP fallback and addressing. This can interrupt remote access.
-  rpc Reconcile(NetReconcileRequest) returns (NetReconcileResponse) {
+
+  // Reapply host network policy including AP fallback and addressing (may interrupt remote access).
+  rpc Reconcile(NetReconcile) returns (NetReconcileResult) {
     option (mesh.api.id) = 4;
+    option (google.api.method_visibility).restriction = "ADVANCED";
   }
-  // Set or clear 802.11 power-save mode on the owned interface
-  rpc PowerSave(NetPowerSaveRequest) returns (NetPowerSaveResponse) {
+
+  // Enable or disable 802.11 power-save mode on the owned Wi-Fi interface.
+  rpc PowerSave(NetPowerSave) returns (NetPowerSaveResult) {
     option (mesh.api.id) = 5;
     option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
   }
-  // Configure stable IPv6 link-local, static IPv4/IPv6, gateway, or optional DHCP
-  rpc ConfigureIp(NetConfigureIpRequest) returns (NetConfigureIpResponse) {
+
+  // Configure stable IPv6 link-local, static IPv4/IPv6, default gateway, or optional DHCP.
+  rpc ConfigureIp(NetIpConfig) returns (NetIpConfigResult) {
     option (mesh.api.id) = 6;
     option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+  }
+
+  // Scan or list nearby Wi-Fi access points. Set `last_results=true` to read cache without scanning.
+  rpc WifiScan(WifiScanQuery) returns (WifiScanResults) {
+    option (mesh.api.id) = 7;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Push a platform-observed local network address snapshot into the mesh runtime.
+  rpc LocalNetworksUpdate(LocalNetworksSnapshot) returns (LocalNetworksAck) {
+    option (mesh.api.id) = 8;
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
   }
 }

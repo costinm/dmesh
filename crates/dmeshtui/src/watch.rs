@@ -146,7 +146,7 @@ impl Panel {
             KeyCode::PageUp => self.offset += 8,
             KeyCode::PageDown => self.offset = self.offset.saturating_sub(8),
             KeyCode::End => self.offset = 0,
-            KeyCode::Char('n') => self.command("get telemetry.now", client)?,
+            KeyCode::Char('n') => self.command("get radio_telemetry.now", client)?,
             KeyCode::Char('x') => self.command("stop all", client)?,
             _ => {}
         }
@@ -362,7 +362,7 @@ mod tests {
                 "custom.subscribe",
                 "trace.subscribe",
                 "net.bssid_switch",
-                "telemetry.now",
+                "radio_telemetry.now",
             ]
             .map(tool),
         );
@@ -371,7 +371,7 @@ mod tests {
             panel
                 .matches()
                 .iter()
-                .any(|c| !c.live && c.query == "telemetry.now")
+                .any(|c| !c.live && c.query == "radio_telemetry.now")
         );
         assert!(
             !panel

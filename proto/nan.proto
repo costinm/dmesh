@@ -2,37 +2,542 @@ syntax = "proto3";
 
 package mesh.nan;
 
+import "buf/validate/validate.proto";
+import "c.proto";
+import "google/api/field_behavior.proto";
 import "google/api/visibility.proto";
+import "google/protobuf/struct.proto";
 import "mesh/api/annotations.proto";
 
-message NanWakeupRequest {
-  // Target radio MAC address.
-  string to = 1 [(mesh.api.format) = "mac"];
+// Compact radio timing summary or live NAN/NOW observation.
+// Kind 0 carries fields 2..5; observation kinds 1..4 carry fields 6..11.
+// Observation records are opaque and untrusted; passive emission does not extend
+// activity grace and drops events rather than buffering when outputs are busy.
+message Report {
+  // 0 DW0 summary, 1 PUB, 2 SUB, 3 Follow-up, 4 NOW Service Info.
+  uint32 kind = 1;
+  // Last three bytes of cluster ID; empty if absent.
+  bytes cluster = 2 [(mesh.api.format) = "hex"];
+  // Wake/capture-open to first NAN/NOW RX (saturated to 65535 ms); omitted if none.
+  uint32 first_rx_ms = 3 [(mesh.api.unit) = "ms"];
+  // Wake/capture-open to first observed clock sync update; omitted if none.
+  uint32 sync_ms = 4 [(mesh.api.unit) = "ms"];
+  // Local NOW anchor or selected NOW clock parent is active.
+  bool now_cluster = 5;
+  // Source radio MAC (6 bytes).
+  bytes peer = 6 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Opaque service information payload.
+  bytes record = 7;
+  // Signed received signal strength.
+  int32 rssi = 8 [
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // Six-byte NAN service ID; omitted for NOW.
+  bytes service = 9 [(mesh.api.format) = "hex"];
+  // NAN service instance; 0 for NOW.
+  uint32 instance = 10;
+  // True for NOW Service Info observations.
+  bool via_now = 11;
 }
 
-message NanPairWakeupRequest {
-  // Target radio MAC address from discovery.
-  string to = 1;
+// Host power-management state and RTOS counters.
+message PowerInfo {
+  // 0 idle, 1 sleeping, 2 resuming, 3 awake between cycles.
+  uint32 state = 1 [(c.type) = "u8"];
+  // Power management frequency scaling configured.
+  uint32 pm_configured = 2 [(c.type) = "u8"];
+  // Automatic light sleep when idle.
+  uint32 auto_light_sleep = 3 [(c.type) = "u8"];
+  // Tickless idle compiled in.
+  uint32 tickless_idle = 4 [(c.type) = "u8"];
+  // Current CPU frequency.
+  uint32 cpu_mhz = 5 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // Configured minimum CPU frequency.
+  uint32 min_mhz = 6 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // Configured maximum CPU frequency.
+  uint32 max_mhz = 7 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "MHz"
+  ];
+  // RTOS tick rate.
+  uint32 tick_hz = 8 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "Hz"
+  ];
+  // Remaining sleep cycles for the active request.
+  uint32 cycles_left = 9 [(c.type) = "u16"];
+  // Last wakeup cause (0 none, 4 timer, 7 GPIO, 8 UART).
+  uint32 wake_cause = 10 [(c.type) = "u8"];
+  // Promiscuous receive active.
+  uint32 promiscuous = 11 [(c.type) = "u8"];
+  // Total light sleeps attempted.
+  uint32 sleep_attempts = 12;
+  // Sleeps completed without error.
+  uint32 sleep_entries = 13;
+  // Sleeps skipped due to a power-management lock.
+  uint32 sleep_skipped = 14;
+  // Last sleep requested duration.
+  uint32 last_requested_us = 15 [(mesh.api.unit) = "us"];
+  // Last sleep actual duration.
+  uint32 last_duration_us = 16 [(mesh.api.unit) = "us"];
+  // Last wake-to-radio-ready duration.
+  uint32 last_resume_us = 17 [(mesh.api.unit) = "us"];
+  // Active RTOS tasks.
+  uint32 tasks = 18;
+  // RTOS tick count since boot.
+  uint32 ticks = 19;
+  // Internal heap free bytes.
+  uint32 heap_free = 20 [(mesh.api.unit) = "B"];
+  // Minimum internal heap free bytes since boot.
+  uint32 heap_min = 21 [(mesh.api.unit) = "B"];
+  // Largest contiguous internal heap block.
+  uint32 heap_largest = 22 [(mesh.api.unit) = "B"];
+  // Frames dropped by early receive filter.
+  uint32 filter_dropped = 23;
+  // Promiscuous frames delivered.
+  uint32 promisc_frames = 24;
+  // Last sleep mode: 0 physical, 1 soft (USB console attached).
+  uint32 soft_sleep = 25 [(c.type) = "u8"];
+  // Five-second serial/directed-packet activity grace is active.
+  uint32 active_window = 26 [(c.type) = "u8"];
+  // Open runtime TCP sockets plus the default UDP listener.
+  uint32 ip_sockets = 27 [(c.type) = "u8"];
+}
+
+// Timed light-sleep cycle parameters.
+message PowerSleep {
+  // Duration of each sleep cycle (>= 10 ms).
+  uint32 duration_ms = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "ms"
+  ];
+  // Number of sleep cycles (0 means 1).
+  uint32 cycles = 2 [(c.type) = "u16"];
+  // Awake interval between cycles (0 uses 50 ms).
+  uint32 awake_ms = 3 [
+    (c.type) = "u16",
+    (mesh.api.unit) = "ms"
+  ];
+}
+
+message NanStatus {
+  // Current local radio source MAC (6 bytes).
+  bytes mac = 1 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Selected cluster ID, or six zero bytes.
+  bytes cluster = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "hex"
+  ];
+  // True when this device is a NOW anchor.
+  bool master = 3;
+  // Cluster reference TSF.
+  uint32 tsf_us = 4 [(mesh.api.unit) = "us"];
+  // Local reference timestamp.
+  uint32 received_us = 5 [(mesh.api.unit) = "us"];
+  // NOW sync observations (diagnostics only).
+  uint32 sync_rx = 6;
+  // Matching NAN service frames (diagnostics only).
+  uint32 sdf_rx = 7;
+  // NAN beacons observed (diagnostics only).
+  uint32 beacons = 8;
+  // Accepted sync submissions, not delivery.
+  uint32 sync_tx = 9;
+  // Accepted publications, not delivery.
+  uint32 sdf_tx = 10;
+  // Transmission refusals.
+  uint32 tx_errors = 11;
+  // Last native/module error code.
+  int32 last_error = 12;
+  // Actual promiscuous capture state.
+  bool capturing = 13;
+  // Retired peer inventory; always empty. Use `discovery.nodes` for fresh data.
+  repeated google.protobuf.Value peers = 14 [deprecated = true];
+  // Selected-master beacons observed.
+  uint32 selected_beacons = 15;
+  // Largest selected-master beacon gap.
+  uint32 max_beacon_gap_us = 16 [(mesh.api.unit) = "us"];
+  // Selected clock transmitter or local source MAC.
+  bytes clock_master = 17 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Clock source: 0 none, 1 local, 2 NAN, 3 NOW.
+  uint32 clock_source = 18;
+  // Selected advertised beacon interval.
+  uint32 beacon_interval_tu = 19 [(mesh.api.unit) = "TU"];
+  // Optional diagnostic metrics enabled.
+  bool diagnostics = 20;
+  // Retired verification flag; always false. Consumers verify supplied signatures.
+  bool signed_announce = 21 [deprecated = true];
+  // Cached local publication length in bytes.
+  uint32 announce_bytes = 22 [(mesh.api.unit) = "B"];
+  // Retired identity inventory; always empty.
+  repeated google.protobuf.Value identities = 23 [deprecated = true];
+  // Coordinated sleep policy enabled.
+  bool sleepy = 24;
+  // Native sleep queued.
+  bool sleep_pending = 25;
+  // Measured or conservative radio restart margin.
+  uint32 resume_lead_us = 26 [(mesh.api.unit) = "us"];
+  // Open native TCP/default UDP socket count.
+  uint32 ip_sockets = 27;
+}
+
+message NanTracking {
+  // Diagnostics enabled.
+  bool enabled = 1;
+  // Total capture window openings.
+  uint32 opens = 2;
+  // Windows missing the selected beacon.
+  uint32 missed = 3;
+  // Beacons recovered during miss-wait extension.
+  uint32 recovered = 4;
+  // Extensions that expired without seeing the selected beacon.
+  uint32 timed_out = 5;
+  // Configured miss-wait extension.
+  uint32 miss_wait_ms = 6 [(mesh.api.unit) = "ms"];
+  // Optional bounded capture samples.
+  repeated google.protobuf.Value samples = 7;
+  // Optional diagnostic storage allocated.
+  uint32 bytes = 8 [(mesh.api.unit) = "B"];
+  // Configured capture lead before DW.
+  uint32 lead_ms = 9 [(mesh.api.unit) = "ms"];
+  // Last selected NAN capability attribute.
+  bytes device_capability = 10;
+  // Last selected availability attribute.
+  bytes availability = 11;
+  // Attribute capture buffer bound reached.
+  bool attributes_truncated = 12;
+  // Attribute transmitter MAC.
+  bytes attribute_source = 13 [(mesh.api.format) = "mac"];
+  // Attribute observation TSF.
+  uint32 attribute_tsf_us = 14 [(mesh.api.unit) = "us"];
+  // Optional response correlation ID.
+  uint32 last_response_id = 15;
+  // Optional response source MAC.
+  bytes last_response_peer = 16 [(mesh.api.format) = "mac"];
+  // Optional response transport (true = NOW).
+  bool last_response_now = 17;
+}
+
+message NanAnnounce {
+  // Current cached local encoded publication.
+  bytes record = 1;
+}
+
+message NanDiscoverTicket {
+  // Queued Subscribe request correlation ID.
+  uint32 request_id = 1;
+}
+
+message NanSend {
+  // Six-byte peer MAC.
+  bytes peer = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Opaque application record (at most 231 bytes for NAN Follow-up).
+  bytes payload = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 231
+  ];
+  // NAN peer service instance (0 uses default 1).
+  uint32 instance = 3;
+  // Send as NSY1 NOW instead of NAN Follow-up.
+  bool now = 4;
+}
+
+message NanSleepyPolicy {
+  // Enable or leave coordinated sleepy policy.
+  bool enabled = 1 [(google.api.field_behavior) = REQUIRED];
+  // Emit sleep-boundary diagnostics.
+  bool trace = 2;
+  // Wake cadence in 512-TU discovery windows when enabling: 1 (512 TU),
+  // 8 (DW0/DW8, 4096 TU), or 16 (8192 TU); 0 uses the saved default.
+  uint32 cadence = 3 [(mesh.api.unit) = "DW"];
+  // Ignore the shared activity grace for this explicit sleep request.
+  // USB and active-work vetoes still apply.
+  bool immediate = 4;
+}
+
+message NanPost {
+  // Opaque bounded content (NAN maximum 255 bytes).
+  bytes payload = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 255
+  ];
+  // False: NAN PUB; true: NAN SUB (unused for NOW).
+  bool subscribe = 2;
+  // True sends content as NSY1 Service Info instead of NAN.
+  bool now = 3;
+}
+
+message NanPostResult {
+  // Queuing status (0 = queued).
+  int32 status = 1;
+}
+
+message NanWake {
+  // Remote unicast MAC (6 bytes).
+  bytes target = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Target role: 1 STA (default), 6 NAN/AP.
+  uint32 kind = 2;
+  // False for NAN Follow-up; true for NSY1 NOW.
+  bool now = 3;
+}
+
+message NanWakeTicket {
+  // Admitted wake transaction ID.
+  uint32 transaction_id = 1;
+}
+
+message NanAwakeHold {
+  // Hold duration in milliseconds (0..300000); 0 queries without changing the deadline.
+  uint32 duration_ms = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.unit) = "ms"
+  ];
+}
+
+message NanAwakeStatus {
+  // Remaining shared temporary awake hold.
+  uint32 remaining_ms = 1 [(mesh.api.unit) = "ms"];
+}
+
+message NanAnnounceWrite {
+  // Opaque publication (0..255 bytes); empty clears the cache.
+  bytes record = 1 [(buf.validate.field).bytes.max_len = 255];
+}
+
+message NanTune {
+  // Modem power save: 0 derive from radio state, 1 force `none`, 2 request `min`
+  // for plain STA, 255 retain current value. ESP-NOW always forces `none`.
+  uint32 power = 1;
+}
+
+// Local module datagram scheduling request (`Solicit`, method 17).
+message NanSolicit {
+  // Non-empty opaque payload (1..231 bytes).
+  bytes payload = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 231
+  ];
+  // Optional 6-byte peer MAC for unicast Follow-up (absent = broadcast Subscribe).
+  bytes peer_mac = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Peer service instance for unicast.
+  uint32 instance = 3;
+  // Optional initial submission jitter delay (0..64 ms).
+  uint32 delay_ms = 4 [(mesh.api.unit) = "ms"];
+}
+
+// Local module datagram subscription request (`Subscribe`, method 18).
+message NanSubscribe {
+  // Subscribe (true) or unsubscribe and free schedules (false).
+  bool enabled = 1 [(google.api.field_behavior) = REQUIRED];
+  // Negative callback method ID on the subscribing module (required when enabled).
+  int32 callback_method = 2;
+}
+
+// Local module datagram callback payload delivered to the registered subscriber.
+message NanDatagramReceived {
+  // Transmitter radio MAC (6 bytes).
+  bytes peer_mac = 1 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // NAN service instance (0 for NOW).
+  uint32 instance = 2;
+  // True when received over NOW rather than NAN.
+  bool now = 3;
+  // Receive Wi-Fi channel.
+  uint32 channel = 4;
+  // Signed receive RSSI.
+  int32 rssi = 5 [
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // Device monotonic receive timestamp.
+  uint32 received_us = 6 [(mesh.api.unit) = "us"];
+  // Opaque received datagram payload.
+  bytes payload = 7;
+}
+
+message NanDatagramStats {
+  // A local module consumer is registered.
+  bool enabled = 1;
+  // Pending transmission schedules (at most 4).
+  uint32 pending = 2;
+  // Schedules whose immediate, ordinary-DW, and DW0/DW8 copies were queued.
+  uint32 completed = 3;
+  // Schedules that expired before queuing all copies.
+  uint32 expired = 4;
+  // Last scheduling/admission or packet submission error.
+  int32 last_error = 5;
+  // Copies accepted by the link (not remote delivery proof).
+  uint32 submitted = 6;
+  // Copies dropped on terminal refusal or expiry.
+  uint32 refused = 7;
+  // Retry refusals retaining the same lease.
+  uint32 busy = 8;
 }
 
 message Empty {}
 
+// NAN/NOW synchronization, discovery, power policy, and coordinated sleep.
+// Maintains cluster synchronization across 512-TU discovery windows, manages
+// sleepy cadence (default after 16 s uptime and 5 s idle grace; USB attachment
+// vetoes physical sleep by default), owns `transport.set` policy, and coordinates
+// opportunistic STA association without leaving an associated AP's channel.
+// Retired method IDs: 7 (`watch`; replaced by `discovery.nodes`).
 service Nan {
-  option (mesh.api.component_id) = 6;
-  // Direct a NAN wake request to one observed device
-  rpc Wakeup(NanWakeupRequest) returns (Empty) {
-    option (mesh.api.id) = 11;
-    option (google.api.method_visibility).restriction = "INTERNAL";
-    option (mesh.api.tag) = "dmesh-device";
+  option (mesh.api.component_id) = 46;
+  option (mesh.api.version) = 1;
+
+  // Read local synchronization and sleep policy status.
+  rpc Status(Empty) returns (NanStatus) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
   }
-  // Invite only an unpaired device into a time-limited pairing window
-  // An observer sends this targeted NAN request before pairing over any bearer.
-  // The device accepts it only while `sec:key` is empty; a paired device ignores
-  // it. The observer response means the wake was queued, not that the device
-  // entered pairing mode or that pairing completed.
-  rpc PairWakeup(NanPairWakeupRequest) returns (Empty) {
+
+  // Read optional capture window diagnostics.
+  rpc Tracking(Empty) returns (NanTracking) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read the cached local discovery publication.
+  rpc Announce(Empty) returns (NanAnnounce) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Queue an active NAN Subscribe transmission intent.
+  // Does not collect an inventory or prove peer response; observe replies via
+  // `discovery.nodes`.
+  rpc Discover(Empty) returns (NanDiscoverTicket) {
+    option (mesh.api.id) = 4;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Queue a directed application record over NAN Follow-up or NSY1 NOW.
+  // Empty result means queued (up to 4 control slots; NAN Follow-up <= 231 B).
+  rpc Send(NanSend) returns (Empty) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Arm or leave coordinated sleepy cadence between discovery windows.
+  // Light-sleeps between 16-TU NAN/NOW windows repeating every `cadence * 512 TU`.
+  // Directed activity temporarily restores active roles for a 5 s grace period.
+  rpc Sleepy(NanSleepyPolicy) returns (Empty) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Queue arbitrary NAN SUB/PUB or NSY1 NOW Service Info content.
+  rpc Post(NanPost) returns (NanPostResult) {
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Trigger targeted wake activation of a sleeping peer through this device.
+  // Runs one bounded 20 s transaction; observe peer results via `discovery.nodes`.
+  rpc Wake(NanWake) returns (NanWakeTicket) {
+    option (mesh.api.id) = 9;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Extend or query the shared temporary awake hold (never shortens an existing hold).
+  rpc Awake(NanAwakeHold) returns (NanAwakeStatus) {
+    option (mesh.api.id) = 10;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Replace or clear the cached local discovery publication without restarting sync.
+  // Opaque bytes (0..255 B); validation and signing belong to the supplier.
+  rpc SetAnnounce(NanAnnounceWrite) returns (Empty) {
+    option (mesh.api.id) = 11;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Query current radio timing snapshot or stream live timing/discovery reports.
+  // On a stream transport, emits the current snapshot followed by live `Report`
+  // messages until closed; slow readers drop observations (no backlog).
+  rpc Report(Empty) returns (stream Report) {
     option (mesh.api.id) = 12;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
-    option (mesh.api.tag) = "dmesh-device";
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read power-management state and RTOS counters.
+  rpc Powerinfo(Empty) returns (PowerInfo) {
+    option (mesh.api.id) = 13;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Run one or more timed light-sleep cycles (non-blocking).
+  // Returns immediately while cycles execute on the host worker; fails with
+  // invalid_argument for duration < 10 ms or unavailable if a request is active.
+  rpc Powersleep(PowerSleep) returns (Empty) {
+    option (mesh.api.id) = 14;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Print active power-management locks to the device log.
+  rpc DumpLocks(Empty) returns (Empty) {
+    option (mesh.api.id) = 15;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Apply volatile radio fine tuning owned by NAN policy (survives sleep/resume).
+  rpc Tune(NanTune) returns (Empty) {
+    option (mesh.api.id) = 16;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Schedule a bounded multi-window module datagram (local module callers only).
+  // Submits immediately over NOW, in the next NAN DW, and in DW0/DW8 (expires
+  // after ~8.9 s; up to 4 concurrent schedules).
+  rpc Solicit(NanSolicit) returns (Empty) {
+    option (mesh.api.id) = 17;
+    option (google.api.method_visibility) = {
+      restriction: "LOCAL"
+    };
+    option (mesh.api.access) = ACCESS_SYSTEM;
+  }
+
+  // Subscribe or unsubscribe as the sole local module datagram consumer.
+  rpc Subscribe(NanSubscribe) returns (Empty) {
+    option (mesh.api.id) = 18;
+    option (google.api.method_visibility) = {
+      restriction: "LOCAL"
+    };
+    option (mesh.api.access) = ACCESS_SYSTEM;
+  }
+
+  // Read aggregate module datagram scheduling counters.
+  rpc Datagrams(Empty) returns (NanDatagramStats) {
+    option (mesh.api.id) = 19;
+    option (mesh.api.access) = ACCESS_USER;
   }
 }

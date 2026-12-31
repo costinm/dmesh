@@ -1,0 +1,148 @@
+syntax = "proto3";
+
+package mesh.test;
+
+import "google/api/visibility.proto";
+import "mesh/api/annotations.proto";
+
+message TestEchoInput {
+  // Text to echo back and emit as an event.
+  string value = 1;
+}
+
+message TestEchoOutput {
+  // Echoed text.
+  string value = 1;
+}
+
+message CodecBenchSpec {
+  // Iterations per measurement (default 500, max 50000).
+  uint32 iters = 1;
+}
+
+message CodecBenchResult {
+  // Encoded CBOR map size (16-field status payload).
+  uint32 cbor_bytes = 1 [(mesh.api.unit) = "B"];
+  // Total CBOR encode time.
+  uint32 cbor_enc_us = 2 [(mesh.api.unit) = "us"];
+  // Total CBOR full walk time.
+  uint32 cbor_dec_us = 3 [(mesh.api.unit) = "us"];
+  // Total CBOR tag-15 lookup time.
+  uint32 cbor_get_us = 4 [(mesh.api.unit) = "us"];
+  // Encoded FVal2 `TAGGED` size.
+  uint32 wire_bytes = 5 [(mesh.api.unit) = "B"];
+  // Total FVal2 encode time.
+  uint32 wire_enc_us = 6 [(mesh.api.unit) = "us"];
+  // Total FVal2 full walk time.
+  uint32 wire_dec_us = 7 [(mesh.api.unit) = "us"];
+  // Total FVal2 `find_tag(15)` lookup time.
+  uint32 wire_get_us = 8 [(mesh.api.unit) = "us"];
+  // Built FVal4 flat buffer size.
+  uint32 flat_bytes = 9 [(mesh.api.unit) = "B"];
+  // Total FVal2 -> FVal4 build time.
+  uint32 flat_build_us = 10 [(mesh.api.unit) = "us"];
+  // Total FVal4 `TAGGED` O(log N) tag-15 lookup time.
+  uint32 flat_get_us = 11 [(mesh.api.unit) = "us"];
+  // Total FVal4 dense `LIST` O(1) tag-15 lookup time.
+  uint32 flat_tuple_get_us = 12 [(mesh.api.unit) = "us"];
+  // Actual iteration count executed.
+  uint32 iters = 13;
+}
+
+message TestInfo {
+  // Handler calls so far.
+  uint32 calls = 1;
+  // Active mode: 0 selftest, 1 serve, 2 alarm, 3 gpio, 4 async, 5 NOW, 6 monitor.
+  uint32 mode = 2;
+  // NOW mode: requested payload size.
+  uint32 size = 3 [(mesh.api.unit) = "B"];
+  // NOW mode: submitted initiator packets.
+  uint32 sent = 4;
+  // NOW mode: sender retained/freed a BUSY lease.
+  uint32 busy = 5;
+  // NOW mode: failed sends or completions.
+  uint32 tx_errors = 6;
+  // NOW mode: received pings with verified length and payload.
+  uint32 valid_ping = 7;
+  // NOW mode: received pongs with verified length and payload.
+  uint32 valid_pong = 8;
+  // NOW mode: submitted full-size echo responses.
+  uint32 echo = 9;
+  // NOW mode: matching test packets with truncation or corruption.
+  uint32 invalid_payload = 10;
+  // NOW mode: smallest verified received payload.
+  uint32 min_rx = 11 [(mesh.api.unit) = "B"];
+  // NOW mode: largest verified received payload.
+  uint32 max_rx = 12 [(mesh.api.unit) = "B"];
+  // NOW mode: completed initiator submissions (not receive proof).
+  uint32 tx_done = 13;
+  // NOW mode: opened link address.
+  uint32 link = 14;
+  // NOW mode: peer MAC token learned from a verified radio packet.
+  uint32 peer = 15;
+  // NOW mode: configured destination MAC token (0 = broadcast).
+  uint32 destination = 16;
+}
+
+message Empty {}
+
+// Device test and benchmark service (echo, codec benchmark, NOW radio test,
+// stream probe server, and runtime packet/heap leak test hooks).
+service Test {
+  option (mesh.api.component_id) = 2;
+  option (mesh.api.version) = 1;
+
+  // Echo text back and emit it as an event.
+  rpc Echo(TestEchoInput) returns (TestEchoOutput) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Read handler call counters and NOW link measurement statistics.
+  rpc Info(Empty) returns (TestInfo) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Run an on-device CBOR vs. FVal2 (`wire`) and FVal4 (`flat`) codec benchmark.
+  rpc CodecBench(CodecBenchSpec) returns (CodecBenchResult) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Return the incoming pool packet to its sender zero-copy with first byte mutated (method 21 reply).
+  rpc PktEcho(Empty) returns (Empty) {
+    option (mesh.api.id) = 20;
+    option (google.api.method_visibility) = {
+      restriction: "DEBUG"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Retain the incoming pool packet past return to test runtime packet-leak accounting.
+  rpc PktKeep(Empty) returns (Empty) {
+    option (mesh.api.id) = 22;
+    option (google.api.method_visibility) = {
+      restriction: "DEBUG"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Release a packet retained by `PktKeep`.
+  rpc PktDrop(Empty) returns (Empty) {
+    option (mesh.api.id) = 23;
+    option (google.api.method_visibility) = {
+      restriction: "DEBUG"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Intentionally leak a managed heap allocation to test runtime cleanup/leak detection.
+  rpc MemLeak(Empty) returns (Empty) {
+    option (mesh.api.id) = 24;
+    option (google.api.method_visibility) = {
+      restriction: "DEBUG"
+    };
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

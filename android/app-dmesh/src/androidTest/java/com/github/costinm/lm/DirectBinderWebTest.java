@@ -21,7 +21,7 @@ import com.github.costinm.dmesh.DirectBinder;
 import com.github.costinm.dmesh.MeshStream;
 import com.github.costinm.dmesh.MeshStreamHandlers;
 import com.github.costinm.dmesh.lm.MessageStreamGateway;
-import com.github.costinm.dmesh.CborMessageCodec;
+import com.github.costinm.dmesh.Fval4Codec;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -49,8 +49,8 @@ public final class DirectBinderWebTest {
         request.id = "handler-test";
         request.data.putByteArray("bytes", new byte[] { 1, 2, 3 });
 
-        MeshStream fromRecord = CborMessageCodec.decode(
-                handlers.handleRecord("app.echo", CborMessageCodec.encode(request)));
+        MeshStream fromRecord = Fval4Codec.decode(
+                handlers.handleRecord("app.echo", Fval4Codec.encode(request)));
         assertEquals(request.id, fromRecord.replyTo);
         assertEquals(3, fromRecord.data.getByteArray("bytes").length);
 
@@ -94,8 +94,8 @@ public final class DirectBinderWebTest {
             // Expected: arbitrary Binder values cannot enter a typed Bundle.
         }
 
-        byte[] cbor = CborMessageCodec.encode(request);
-        MeshStream decoded = CborMessageCodec.decode(cbor);
+        byte[] cbor = Fval4Codec.encode(request);
+        MeshStream decoded = Fval4Codec.decode(cbor);
         assertEquals(request.id, decoded.id);
         assertEquals(7, decoded.data.getInt("typed-test-value"));
         assertEquals(3, decoded.data.getByteArray("bytes").length);

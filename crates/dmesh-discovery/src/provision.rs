@@ -2,7 +2,7 @@
 //! A public NAN invitation opens a short window but never carries credentials.
 
 use fval::wire::{Decoder, Encoder};
-use frpc::envelope::{self as tagged, Name, Record};
+use frpc::envelope::{self as tagged, Record};
 
 pub const COMPONENT: u64 = 210;
 pub const INSTALL: u64 = 1;
@@ -21,8 +21,6 @@ pub fn encode_install(id: u64, install: Install<'_>, out: &mut [u8]) -> Option<u
     }
     let mut e = Encoder::from_slice(out);
     e.begin_tagged().ok()?;
-    e.uint(1).ok()?;
-    e.uint(COMPONENT).ok()?;
     e.uint(2).ok()?;
     e.uint(INSTALL).ok()?;
     e.uint(3).ok()?;
@@ -36,13 +34,17 @@ pub fn encode_install(id: u64, install: Install<'_>, out: &mut [u8]) -> Option<u
     e.uint(3).ok()?;
     e.bytes(install.secret).ok()?;
     e.end().ok()?;
+    e.uint(13).ok()?;
+    e.uint(COMPONENT).ok()?;
     e.end().ok()?;
     Some(e.len())
 }
 
 pub fn decode_install(record: Record<'_>) -> Option<Install<'_>> {
-    if record.component != Some(Name::Tag(COMPONENT))
-        || record.method != Some(Name::Tag(INSTALL))
+    if record.component.is_some()
+        || record.cid != Some(COMPONENT as u32)
+        || record.method != Some(INSTALL as u32)
+        || record.event.is_some()
         || record.id.is_none()
         || record.to.is_some()
         || record.params.is_some()
@@ -86,12 +88,14 @@ fn valid_install(value: Install<'_>) -> bool {
 }
 
 pub fn encode_unpair(id: u64, out: &mut [u8]) -> Option<usize> {
-    tagged::encode_numeric_empty_request(COMPONENT, UNPAIR, id, out)
+    tagged::encode_numeric_empty_request(COMPONENT as u32, UNPAIR as u32, id, out)
 }
 
 pub fn is_unpair(record: Record<'_>) -> bool {
-    record.component == Some(Name::Tag(COMPONENT))
-        && record.method == Some(Name::Tag(UNPAIR))
+    record.component.is_none()
+        && record.cid == Some(COMPONENT as u32)
+        && record.method == Some(UNPAIR as u32)
+        && record.event.is_none()
         && record.id.is_some()
         && record.fields.is_none()
         && record.params.is_none()

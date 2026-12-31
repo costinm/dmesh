@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package mesh.mux;
+
+import "mesh/api/annotations.proto";
+
+message MuxStatus {
+  // Active `quic-mux` associations.
+  uint32 associations = 1;
+  // Active multiplexed streams across all associations.
+  uint32 streams = 2;
+  // Connected TCP bearer sockets (port 5229).
+  uint32 tcp_sockets = 3;
+  // Frames admitted from serial and TCP bearers.
+  uint32 received_frames = 4;
+  // Frames submitted to serial and TCP bearers.
+  uint32 sent_frames = 5;
+  // Outbound small frames coalesced into pending TCP packets.
+  uint32 coalesced_packets = 6;
+  // Local framing or stream errors observed.
+  uint32 errors = 7;
+  // Most recent error code (0 if none).
+  int32 last_error = 8;
+}
+
+message Empty {}
+
+// Standalone `quic-mux` stream multiplexer endpoint bonding TCP (port 5229,
+// preferred) and PPP serial (port 245 / 0xf5, failover) into one owner association.
+service Mux {
+  option (mesh.api.component_id) = 52;
+  option (mesh.api.version) = 1;
+
+  // Read endpoint association, stream, bearer, and error counters.
+  rpc Status(Empty) returns (MuxStatus) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Close active streams and TCP sockets and clear all multiplexer association state.
+  rpc Reset(Empty) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

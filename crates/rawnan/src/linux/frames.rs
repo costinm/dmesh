@@ -740,19 +740,9 @@ pub fn send_open_ap_mgmt_response(
 }
 
 /// Return stations that should use legacy (non-HT) association parameters.
-///
-/// The AP advertises HT20 globally, but a manually managed nl80211 AP can
-/// still have a particular station/driver with unreliable aggregation or
-/// Block-ACK behavior. Keep the normal HT20 path as the default and allow a
-/// targeted workaround without lowering the rate for every station.
-/// `LMESH_WIFI_AP_NO_HT_STATIONS` is a comma-separated list of MAC addresses.
+/// Standard HT20 is used for all stations by default.
 pub fn ap_no_ht_stations() -> HashSet<[u8; 6]> {
-    std::env::var("LMESH_WIFI_AP_NO_HT_STATIONS")
-        .ok()
-        .into_iter()
-        .flat_map(|value| value.split(',').map(str::to_string).collect::<Vec<_>>())
-        .filter_map(|value| parse_mac(Some(value.trim())))
-        .collect()
+    HashSet::new()
 }
 
 /// Encode and send one bearer-neutral QUIC datagram as an ESP-NOW-like
@@ -890,14 +880,9 @@ fn send_raw_action_datagram_inner(
     Ok(())
 }
 
-/// Address-1 used for a host-originated NOW QUIC packet. QUIC is directed
-/// unicast; the receive alias is reserved for the separate discovery probe
-/// and remains available only as an explicit diagnostic override.
+/// Address-1 used for a host-originated NOW QUIC packet (directed unicast).
 pub fn raw_action_response_address(peer: [u8; 6]) -> [u8; 6] {
-    raw_action_response_address_with_alias_override(
-        peer,
-        std::env::var("DMESH_RAW_ACTION_RESPONSE_A1").as_deref() == Ok("receive_alias"),
-    )
+    raw_action_response_address_with_alias_override(peer, false)
 }
 
 pub fn raw_action_response_address_with_alias_override(
@@ -912,19 +897,11 @@ pub fn raw_action_response_address_with_alias_override(
 }
 
 pub fn raw_action_burst_gap_ms() -> u64 {
-    std::env::var("DMESH_RAW_ACTION_BURST_GAP_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(2)
-        .min(100)
+    2
 }
 
 pub fn raw_action_response_repetitions() -> usize {
-    std::env::var("DMESH_RAW_ACTION_RESPONSE_REPETITIONS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(RAW_ACTION_RESPONSE_REPETITIONS)
-        .clamp(1, 8)
+    RAW_ACTION_RESPONSE_REPETITIONS
 }
 
 pub fn raw_wifi_destination(value: Option<&str>, variant: &str) -> [u8; 6] {

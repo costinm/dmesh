@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package mesh.quic2;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "mesh/api/annotations.proto";
+
+message Quic2Status {
+  // Active `quic-mux` associations (1 when active).
+  uint32 associations = 1;
+  // Active multiplexed streams.
+  uint32 streams = 2;
+  // Connected TCP bearer sockets (port 5231).
+  uint32 tcp_sockets = 3;
+  // Packets admitted across UDP, PPP serial, and TCP.
+  uint32 received_packets = 4;
+  // Packets submitted across UDP, PPP serial, and TCP.
+  uint32 sent_packets = 5;
+  // Unacknowledged TX packets currently retained in the SACK ledger.
+  uint32 retained_tx = 6;
+  // Local framing or stream errors observed.
+  uint32 errors = 7;
+  // Most recent error code (0 if none).
+  int32 last_error = 8;
+}
+
+message Quic2Config {
+  // Enable or disable AEAD encryption on the Wi-Fi/UDP/NOW link (default true).
+  optional bool encrypt = 1;
+  // 32-byte device secret (empty clears it).
+  bytes node_secret = 2 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes.max_len = 32,
+    (mesh.api.format) = "secret"
+  ];
+  // 32-byte shared API key (empty clears it).
+  bytes api_key = 3 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes.max_len = 32,
+    (mesh.api.format) = "secret"
+  ];
+  // Enable or disable encryption on the PPP serial link (default false).
+  optional bool serial_encrypt = 4;
+  // Enable or disable encryption on TCP bearer links (default false).
+  optional bool tcp_encrypt = 5;
+  // AEAD cipher selector: 0 AES-128-GCM (default), 1 AES-128-CCM.
+  uint32 cipher = 6;
+}
+
+message Quic2ConfigState {
+  // Current Wi-Fi/UDP/NOW encryption setting.
+  bool encrypt = 1;
+  // Whether association AEAD keys or `node_secret` are configured.
+  bool keys_active = 2;
+  // Current PPP serial encryption setting.
+  bool serial_encrypt = 3;
+  // Current TCP bearer encryption setting.
+  bool tcp_encrypt = 4;
+  // Active AEAD cipher: 0 AES-128-GCM, 1 AES-128-CCM.
+  uint32 cipher = 5;
+}
+
+message Empty {}
+
+// Combined `quic-link` + `quic-mux` multi-link endpoint multiplexing concurrent
+// streams across bonded TCP (port 5231), UDP (port 243), and PPP serial (port 243)
+// bearers with cross-link SACK retransmission and optional per-bearer AEAD.
+service Quic2 {
+  option (mesh.api.component_id) = 55;
+  option (mesh.api.version) = 1;
+
+  // Read endpoint association, stream, bearer, SACK, and error counters.
+  rpc Status(Empty) returns (Quic2Status) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Close active streams and TCP sockets and reset all endpoint state.
+  rpc Reset(Empty) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Configure per-bearer encryption, AEAD cipher, and keys.
+  // Omitted fields preserve their current values.
+  rpc Config(Quic2Config) returns (Quic2ConfigState) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}

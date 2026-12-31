@@ -84,6 +84,18 @@ public final class UsbDmesh {
         bridge.onUsbClose(status());
     }
 
+    public java.util.Map<Object, Object> statusMap() {
+        java.util.LinkedHashMap<Object, Object> out = new java.util.LinkedHashMap<>();
+        out.put("available", manager != null);
+        out.put("started", started);
+        out.put("connected", connection != null);
+        out.put("state", state == null ? "" : state);
+        out.put("error", lastError == null ? "" : lastError);
+        out.put("device", deviceInfo == null ? "" : deviceInfo);
+        out.put("bearer", "usb");
+        return out;
+    }
+
     public String status() {
         JSONObject out = new JSONObject();
         try {
@@ -97,6 +109,29 @@ public final class UsbDmesh {
         } catch (Exception ignored) {
         }
         return out.toString();
+    }
+
+    public java.util.Map<Object, Object> devicesMap() {
+        java.util.LinkedHashMap<Object, Object> out = new java.util.LinkedHashMap<>();
+        java.util.ArrayList<Object> items = new java.util.ArrayList<>();
+        if (manager != null) {
+            for (UsbDevice device : manager.getDeviceList().values()) {
+                java.util.LinkedHashMap<Object, Object> item = new java.util.LinkedHashMap<>();
+                item.put("name", device.getDeviceName() == null ? "" : device.getDeviceName());
+                item.put("vendor_id", device.getVendorId());
+                item.put("product_id", device.getProductId());
+                item.put("device_class", device.getDeviceClass());
+                item.put("interface_count", device.getInterfaceCount());
+                item.put("permission", manager.hasPermission(device));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    if (device.getManufacturerName() != null) item.put("manufacturer", device.getManufacturerName());
+                    if (device.getProductName() != null) item.put("product", device.getProductName());
+                }
+                items.add(item);
+            }
+        }
+        out.put("devices", items);
+        return out;
     }
 
     public String devices() {

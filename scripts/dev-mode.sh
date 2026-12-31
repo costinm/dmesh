@@ -16,7 +16,7 @@ cd "$REPO"
 
 cfg="$REPO/.cargo/config.toml"
 hook_src="$REPO/scripts/pre-commit.sh"
-UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|mesh-cel|fval|frpc|fval-schema|fval-convert|fval-gen|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
+UPSTREAM_CRATES='^(ssh-mesh|mesh|mesh-api|mesh-cel|fval|frpc|fval-convert|fval-gen|micro-cel|quic-base|quic-link|quic-mux|quic-relay|quic-tools)$'
 
 resolve_fval() {
     local dir="${DMESH_FVAL_DIR:-${FVAL_DIR:-}}"
@@ -153,7 +153,6 @@ quic-tools = { path = "$dir/crates/quic-tools" }
 [patch."$fval_url"]
 fval = { path = "$fval_dir/crates/fval" }
 frpc = { path = "$fval_dir/crates/frpc" }
-fval-schema = { path = "$fval_dir/crates/fval-schema" }
 fval-convert = { path = "$fval_dir/crates/fval-convert" }
 micro-cel = { path = "$fval_dir/crates/cel" }
 # END LOCAL DEV OVERRIDE

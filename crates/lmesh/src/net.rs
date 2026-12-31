@@ -528,8 +528,14 @@ fn write_resolv_conf_best_effort(servers: &[IpAddr]) {
     }
     let path = std::env::var_os("LMESH_RESOLV_CONF")
         .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("RESOLV_CONF").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
+        .or_else(|| {
+            lmesh_wifi::load_network_config(None)
+                .ok()
+                .flatten()
+                .and_then(|creds| creds.policy().resolv_conf.clone())
+                .map(PathBuf::from)
+        })
         .unwrap_or_else(|| PathBuf::from("/run/mesh/lmesh/resolv.conf"));
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

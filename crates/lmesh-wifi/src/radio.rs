@@ -44,7 +44,6 @@ const DMESH_P2P_SSID: &str = "DIRECT-dmesh";
 const DMESH_P2P_PASSPHRASE: &str = "untrusted-open-mode";
 const DMESH_P2P_FREQUENCY_MHZ: u32 = 2437;
 const DEFAULT_RAW_WIFI_LISTEN_SECS: u64 = 60;
-const DEFAULT_LMESH_CONFIG_FILE: &str = "/home/admin/etc/lmesh/lmesh.toml";
 // Raw monitor traffic is high volume (especially with an APSTA ESP peer), so
 // a short global ring could evict the semantic NAN event before a diagnostic
 // client reads it. Keep enough history for one discovery/benchmark interval.
@@ -69,11 +68,8 @@ const DISCOVERY_EVENT_MIN_INTERVAL_MS: u128 = 15 * 60 * 1_000;
 /// This keeps a provisioned persistent change log from becoming an unbounded
 /// startup read after months of topology churn.
 const MAX_DISCOVERY_LOG_RESTORE_BYTES: u64 = 64 * 1_024;
-/// The supervised service owns this writable run directory. Operators that
-/// need reboot-persistent topology evidence set `LMESH_DISCOVERY_LOG` (or the
-/// older `LMESH_WIFI_DISCOVERY_LOG`) to a provisioned durable path; do not
-/// silently depend on `/var/log` being writable by the service account.
-const DEFAULT_DISCOVERY_CHANGE_LOG: &str = "/run/mesh/lmesh-wifi/discovery.jsonl";
+/// Bounded restart-recovery discovery change log under the `lmesh` runtime dir.
+const DEFAULT_DISCOVERY_CHANGE_LOG: &str = "/run/mesh/lmesh/discovery.jsonl";
 
 
 
@@ -350,12 +346,7 @@ struct DiscoveredBss {
 
 impl DiscoveredDeviceRegistry {
     fn from_environment(default_change_log: impl Into<PathBuf>) -> Self {
-        Self::with_change_log(
-            std::env::var_os("LMESH_DISCOVERY_LOG")
-                .or_else(|| std::env::var_os("LMESH_WIFI_DISCOVERY_LOG"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_change_log.into()),
-        )
+        Self::with_change_log(default_change_log.into())
     }
 
     fn with_change_log(change_log: PathBuf) -> Self {
@@ -1080,28 +1071,13 @@ impl RadioService {
         true
     }
 
-    /// Apply the startup TX-rate policy to every interface owned by this
-    /// service.  The default is the driver's standard/automatic policy so
-    /// Android-compatible NAN management and discovery are not forced to a
-    /// DMesh-specific rate.  Targeted frames can opt into 12/24/54 Mbps.
+    /// Keep the driver's standard/automatic TX-rate policy on owned interfaces
+    /// so Android-compatible NAN management and discovery are never forced to
+    /// an override rate.
     pub(crate) fn apply_startup_rate_profile(&self, interfaces: &[String]) -> Vec<Value> {
-        let profile =
-            std::env::var("LMESH_WIFI_RATE_PROFILE").unwrap_or_else(|_| "auto".to_owned());
-        let disable_b = std::env::var("LMESH_WIFI_DISABLE_80211B")
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-            .unwrap_or(false);
-        // Automatic/default rate selection is already the driver's startup
-        // state.  Do not issue a SET_TX_BITRATE_MASK while an interface is
-        // still down: mt7921u reports ENETDOWN for that request and the
-        // failed pre-AP netlink operation can leave the following AP
-        // transition stuck.  An explicit 802.11b policy still needs the
-        // request even when the rate profile is automatic.
-        let normalized_profile = profile.trim().to_ascii_lowercase();
+        let profile = "auto".to_owned();
+        let disable_b = false;
+        let normalized_profile = profile.clone();
         if matches!(normalized_profile.as_str(), "auto" | "default" | "reset") && !disable_b {
             return interfaces
                 .iter()
@@ -4178,23 +4154,6 @@ fn decode_firmware_hex(value: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-#[derive(Debug, Deserialize)]
-struct LmeshToml {
-    #[serde(default)]
-    radios: Vec<RadioConfig>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RadioConfig {
-    id: Option<String>,
-    kind: String,
-    medium: Option<String>,
-    path: Option<String>,
-    network: Option<String>,
-    baud: Option<u32>,
-    enabled: Option<bool>,
-}
-
 fn load_radio_adapters() -> Vec<RadioAdapter> {
     let mut radios = vec![
         RadioAdapter {
@@ -4226,7 +4185,7 @@ fn load_radio_adapters() -> Vec<RadioAdapter> {
         },
     ];
 
-    if let Some(config) = read_lmesh_config() {
+    if let Some(config) = crate::config::LmeshConfig::load_best_effort() {
         for radio in config.radios {
             // A dmesh-cli process owns an explicitly selected physical UART
             // for the duration of a device session. lmesh/lmesh-wifi must
@@ -4258,21 +4217,6 @@ fn load_radio_adapters() -> Vec<RadioAdapter> {
     }
 
     radios
-}
-
-fn read_lmesh_config() -> Option<LmeshToml> {
-    let path = lmesh_config_path();
-    if !path.exists() {
-        return None;
-    }
-    let data = std::fs::read_to_string(path).ok()?;
-    toml::from_str(&data).ok()
-}
-
-fn lmesh_config_path() -> PathBuf {
-    std::env::var_os("LMESH_CONFIG_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_LMESH_CONFIG_FILE))
 }
 
 fn default_medium_for_kind(kind: &str) -> &'static str {
@@ -4702,7 +4646,7 @@ fn push_radio_event(history: &Arc<Mutex<VecDeque<RadioEvent>>>, event: RadioEven
 
 fn wifi_iface(value: Option<String>) -> String {
     value
-        .or_else(|| std::env::var("LMESH_WIFI_IFACE").ok())
+        .or_else(|| crate::InterfaceSet::from_environment().names().first().cloned())
         .unwrap_or_else(|| DEFAULT_WIFI_IFACE.to_string())
 }
 

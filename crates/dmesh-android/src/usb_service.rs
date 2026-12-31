@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const SERVICE_NAME: &str = "usb";
-pub const COMPONENT_ID: u32 = 204;
+pub const COMPONENT_ID: u32 = 211;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct UsbOpenRequest {
@@ -22,7 +22,7 @@ struct UsbOpenRequest {
 
 impl TaggedFields for UsbOpenRequest {
     const FIELDS: &'static [(&'static str, u32)] =
-        &[("vendor_id", 1), ("product_id", 2), ("auto", 3)];
+        &[("vendor_id", 3), ("product_id", 4), ("auto", 5)];
 }
 
 #[async_trait]
@@ -69,26 +69,28 @@ impl UsbService {
     async fn execute(&self, record: &TaggedRecord) -> anyhow::Result<Value> {
         let is_usb = matches!(
             &record.component,
-            NameOrTag::Name(name) if name == SERVICE_NAME
+            NameOrTag::Name(name) if name == SERVICE_NAME || name == "uart"
         ) || record.component == NameOrTag::Tag(COMPONENT_ID);
         if !is_usb {
             bail!("unsupported usb service component {:?}", record.component);
         }
         match &record.method {
-            NameOrTag::Name(m) if m == "status" || m == "usb.status" => self.backend.status().await,
-            NameOrTag::Tag(1) => self.backend.status().await,
-            NameOrTag::Name(m) if m == "devices" || m == "usb.devices" => {
+            NameOrTag::Name(m) if m == "devices" || m == "usb.devices" || m == "list" || m == "uart.list" => {
                 self.backend.devices().await
             }
-            NameOrTag::Tag(2) => self.backend.devices().await,
-            NameOrTag::Name(m) if m == "open" || m == "usb.open" => self.open_with(record).await,
-            NameOrTag::Tag(3) => self.open_with(record).await,
-            NameOrTag::Name(m) if m == "close" || m == "usb.close" => self.backend.close().await,
-            NameOrTag::Tag(4) => self.backend.close().await,
-            NameOrTag::Name(m) if m == "discover" || m == "usb.discover" => {
-                self.backend.discover().await
+            NameOrTag::Tag(1) => self.backend.devices().await,
+            NameOrTag::Name(m) if m == "status" || m == "usb.status" || m == "uart.status" => {
+                self.backend.status().await
             }
-            NameOrTag::Tag(5) => self.backend.discover().await,
+            NameOrTag::Tag(2) => self.backend.status().await,
+            NameOrTag::Name(m) if m == "open" || m == "usb.open" || m == "uart.open" => {
+                self.open_with(record).await
+            }
+            NameOrTag::Tag(3) => self.open_with(record).await,
+            NameOrTag::Name(m) if m == "close" || m == "usb.close" || m == "uart.close" => {
+                self.backend.close().await
+            }
+            NameOrTag::Tag(4) => self.backend.close().await,
             other => bail!("unsupported usb service method {other:?}"),
         }
     }
@@ -164,12 +166,12 @@ mod tests {
         let service = UsbService::new(Arc::new(MockBackend));
         let response = service
             .handle_record(TaggedRecord {
-                component: NameOrTag::Tag(204),
+                component: NameOrTag::Tag(211),
                 method: NameOrTag::Tag(3),
                 id: Some(json!(8)),
                 env: [
-                    (NameOrTag::Tag(1), json!(0x303a)),
-                    (NameOrTag::Tag(2), json!(0x1001)),
+                    (NameOrTag::Tag(3), json!(0x303a)),
+                    (NameOrTag::Tag(4), json!(0x1001)),
                 ]
                 .into_iter()
                 .collect(),

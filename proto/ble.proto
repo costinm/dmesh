@@ -1,129 +1,342 @@
+// Shared Bluetooth LE companion link and discovery definitions across ESP32, Android, and Linux hosts.
 syntax = "proto3";
 
 package mesh.ble;
 
+import "buf/validate/validate.proto";
 import "c.proto";
 import "google/api/visibility.proto";
 import "mesh/api/annotations.proto";
 
-message BleScanRequest {
-  // Scan duration in milliseconds.
-  uint32 duration_ms = 2;
+// Parameters for starting the BLE companion service.
+message BleStart {
+  // Advertise the operational service UUID when true or the pairing service UUID when false.
+  // Default: false.
+  bool paired = 1;
 }
 
-message BleStatusResponse {
+// Parameters for a passive BLE advertisement scan.
+message BleScan {
+  // Scan duration in milliseconds. Clamped to 1000..30000 ms on constrained devices.
+  // Default: 10000 ms when 0 or omitted.
+  uint32 duration_ms = 2 [(mesh.api.unit) = "ms"];
+}
+
+// Parameters for reading cached BLE scan results.
+message BleScanQuery {
+  // Maximum number of scan entries to return (1..64 on Android; ignored on ESP where up to 16 packed records are returned).
+  // Default: 0 (platform default).
+  uint32 limit = 1;
+}
+
+// One structured BLE scan observation returned by Android or Linux hosts.
+message BleScanEntry {
+  // Advertiser MAC address (`aa:bb:cc:dd:ee:ff`).
+  // Default: empty.
+  string address = 1 [(mesh.api.format) = "mac"];
+  // Advertiser address type (0 public, 1 random).
+  // Default: 0.
+  uint32 addr_type = 2 [(c.type) = "u8"];
+  // Observed signal strength in dBm.
+  // Default: 0.
+  int32 rssi = 3 [(mesh.api.unit) = "dBm"];
+  // Whether the advertisement matched a DMesh service UUID.
+  // Default: false.
+  bool dmesh_service = 4;
+  // Optional advertised device name.
+  // Default: empty.
+  string name = 5;
+  // Observation age in milliseconds on host adapters.
+  // Default: 0.
+  uint32 age_ms = 6 [(mesh.api.unit) = "ms"];
+}
+
+// Cached distinct BLE advertisements from recent scans.
+message BleScanResults {
+  // Packed 9-byte records from ESP32 devices: address (6), address type (1),
+  // signed RSSI (1), flags (1; bit 0 = DMesh service). Up to 16 entries (144 bytes).
+  // Default: empty.
+  bytes results = 1 [
+    (buf.validate.field).bytes.max_len = 144,
+    (mesh.api.format) = "hex"
+  ];
+  // Structured scan entries returned by Android and Linux host adapters.
+  // Default: empty.
+  repeated BleScanEntry entries = 2;
+}
+
+// Current BLE stack, L2CAP CoC bearer, scan, bond, and power-mode state.
+// Platforms omit fields they do not observe.
+message BleStatus {
   // Whether the BLE controller and host stack are ready.
+  // Default: false.
   bool ready = 1;
   // Whether BLE advertising is active.
+  // Default: false.
   bool advertising = 2;
-  // Whether a BLE GAP connection is active.
+  // Whether a GAP connection is active.
+  // Default: false.
   bool connected = 3;
-  // Whether a BLE L2CAP CoC channel is connected.
+  // Whether an LE L2CAP CoC channel is open.
+  // Default: false.
   bool coc_connected = 4;
-  // Current BLE adapter lifecycle generation.
+  // Monotonic counter incremented on each GAP connection.
+  // Default: 0.
   uint32 generation = 5;
-  // Active GAP connection handle.
+  // Active GAP connection handle (0xffff when disconnected on ESP32).
+  // Default: 0.
   uint32 handle = 6 [(c.type) = "u16"];
-  // Total CoC SDUs received.
+  // Total L2CAP CoC SDUs received.
+  // Default: 0.
   uint32 coc_rx = 7;
-  // Total CoC SDUs rejected.
+  // Total L2CAP CoC SDUs rejected.
+  // Default: 0.
   uint32 coc_rx_rejected = 8;
   // Whether an active BLE scan is running.
+  // Default: false.
   bool scanning = 9;
   // Total BLE scan reports observed.
+  // Default: 0.
   uint32 scan_reports = 10;
   // Scan reports matching the DMesh service filter.
+  // Default: 0.
   uint32 scan_matches = 11;
-  // Address of the last matched scan result.
-  string last_scan_addr = 12 [(mesh.api.format) = "mac"];
-  // Address type of the last matched scan result.
+  // Most recently matched advertiser address (6 bytes).
+  // Default: empty.
+  bytes last_scan_addr = 12 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Address type of the last matched advertiser (0 public, 1 random).
+  // Default: 0.
   uint32 last_scan_addr_type = 13 [(c.type) = "u8"];
   // Signal strength in dBm of the last matched scan result.
-  int32 last_scan_rssi = 14;
-  // Whether the peer is bonded.
+  // Default: 0.
+  int32 last_scan_rssi = 14 [(mesh.api.unit) = "dBm"];
+  // Whether a peer bond exists.
+  // Default: false.
   bool bonded = 15;
-  // Whether a CoC transmit is currently pending.
+  // Whether a CoC transmit SDU is currently queued.
+  // Default: false.
   bool coc_tx_pending = 16;
-  // Local BLE device address.
-  string local_addr = 17 [(mesh.api.format) = "hex"];
-  // Local BLE address type.
+  // Local BLE address (6 bytes).
+  // Default: empty.
+  bytes local_addr = 17 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Local BLE address type (0 public, 1 random).
+  // Default: 0.
   uint32 local_addr_type = 18 [(c.type) = "u8"];
   // Packets enqueued on BLE ingress.
+  // Default: 0.
   uint32 ingress_enqueued = 19;
   // Packets accepted from BLE ingress.
+  // Default: 0.
   uint32 ingress_accepted = 20;
   // Packets rejected on BLE ingress.
+  // Default: 0.
   uint32 ingress_rejected = 21;
   // BLE egress transmit attempts.
+  // Default: 0.
   uint32 egress_attempts = 22;
-  // BLE egress packets sent.
+  // BLE egress packets accepted by the stack queue.
+  // Default: 0.
   uint32 egress_sent = 23;
   // BLE egress transmit errors.
+  // Default: 0.
   uint32 egress_send_errors = 24;
-  // BLE egress sends blocked while disconnected.
+  // BLE egress sends refused while disconnected.
+  // Default: 0.
   uint32 egress_blocked_disconnected = 25;
-  // BLE egress sends blocked while another transmit is pending.
+  // BLE egress sends refused while another transmit is pending.
+  // Default: 0.
   uint32 egress_blocked_pending = 26;
+  // Whether the active GAP connection is encrypted.
+  // Default: false.
+  bool encrypted = 27;
+  // Sleep/wake policy mode (ESP32): 1 always, 2 rendezvous.
+  // Default: 0.
+  uint32 mode = 28 [(c.type) = "u8"];
+  // Whether BLE auto-starts at boot (ESP32).
+  // Default: false.
+  bool boot_enabled = 29;
+  // Whether BLE is suspended across a light-sleep window (ESP32).
+  // Default: false.
+  bool suspended = 30;
+  // Compact platform adapter summary string (Android).
+  // Default: empty.
+  string snapshot = 31;
+  // Compact bearer link state summary string (Android/Linux).
+  // Default: empty.
+  string bearer = 32;
 }
 
-message BleConnectRequest {
-  // Peer BLE address bytes encoded as hex.
-  bytes addr = 2 [(mesh.api.format) = "hex"];
-  // Peer BLE address type.
+// Parameters for connecting as central and opening an L2CAP CoC channel.
+message BleConnect {
+  // Peer BLE address (6 bytes). Preferred on ESP32 and binary callers.
+  // Default: empty.
+  bytes addr = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Peer BLE address type (0 public, 1 random).
+  // Default: 0.
   uint32 addr_type = 3 [(c.type) = "u8"];
-  // L2CAP CoC Protocol/Service Multiplexer (PSM).
+  // L2CAP CoC Protocol/Service Multiplexer in 0x0080..0x00ff.
+  // Default: 128 (0x0080) when 0 or omitted.
   uint32 psm = 4 [(c.type) = "u16"];
+  // Peer BLE address as text (`AA:BB:CC:DD:EE:FF`). Accepted on Android and Linux hosts.
+  // Default: empty.
+  string address = 5 [(mesh.api.format) = "mac"];
 }
 
-message BleCocSendRequest {
-  // Complete CoC SDU payload encoded as hex; no bearer-local length prefix.
-  bytes data = 2 [(mesh.api.format) = "hex"];
+// Parameters for opening a CoC server without advertising (ESP32).
+message BleListen {
+  // L2CAP CoC PSM in 0x0080..0x00ff.
+  // Default: 128 (0x0080) when 0 or omitted.
+  uint32 psm = 2 [(c.type) = "u16"];
+}
+
+// Sleep/wake mode and boot auto-start policy update (ESP32).
+message BleMode {
+  // Wake/sleep policy: 0 unchanged, 1 always, 2 rendezvous.
+  // Default: 0.
+  uint32 mode = 1 [(c.type) = "u8"];
+  // Boot auto-start policy: 0 unchanged, 1 disable, 2 enable.
+  // Default: 0.
+  uint32 boot = 2 [(c.type) = "u8"];
+}
+
+// Generic status acknowledgement for BLE control operations.
+message BleResult {
+  // Operation outcome (`accepted`, `rejected`, `unsupported`, or `ok`).
+  // Default: empty.
+  string status = 1;
+  // Operation name (for example `ble.scan`, `ble.connect`).
+  // Default: empty.
+  string operation = 2;
+  // Optional error or rejection detail.
+  // Default: empty.
+  string error = 3;
 }
 
 message Empty {}
 
+// Internal Bluetooth LE companion radio and L2CAP CoC link service.
+// Shared across ESP32, Android, and Linux hosts; platforms implement the subset
+// supported by their BLE stack.
 service Ble {
   option (mesh.api.component_id) = 104;
-  // Start the BLE companion radio
-  rpc Start(Empty) returns (Empty) {
+  option (mesh.api.version) = 1;
+
+  // Start the BLE companion service and CoC listener.
+  rpc Start(BleStart) returns (Empty) {
     option (mesh.api.id) = 80;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Stop the BLE companion radio
+
+  // Stop the BLE companion service and terminate any active connection.
   rpc Stop(Empty) returns (Empty) {
     option (mesh.api.id) = 81;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Start a time-limited BLE scan
-  rpc Scan(BleScanRequest) returns (Empty) {
+
+  // Start a passive BLE advertisement scan.
+  rpc Scan(BleScan) returns (BleResult) {
     option (mesh.api.id) = 82;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Read BLE adapter and link state
-  rpc Status(Empty) returns (BleStatusResponse) {
+
+  // Read current BLE adapter, scan, and CoC bearer state.
+  rpc Status(Empty) returns (BleStatus) {
     option (mesh.api.id) = 83;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_USER;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Stop an active BLE scan
-  rpc ScanStop(Empty) returns (Empty) {
+
+  // Stop an active BLE advertisement scan.
+  rpc ScanStop(Empty) returns (BleResult) {
     option (mesh.api.id) = 84;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Connect to a selected BLE peer
-  rpc Connect(BleConnectRequest) returns (Empty) {
+
+  // Connect to a selected BLE peer and open an L2CAP CoC channel.
+  rpc Connect(BleConnect) returns (BleResult) {
     option (mesh.api.id) = 85;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
   }
-  // Send one payload as one BLE L2CAP CoC SDU
-  rpc CocSend(BleCocSendRequest) returns (Empty) {
-    option (mesh.api.id) = 86;
-    option (google.api.method_visibility).restriction = "INTERNAL,ADVANCED";
+
+  // Open the BLE L2CAP CoC server without advertising (ESP32).
+  rpc Listen(BleListen) returns (Empty) {
+    option (mesh.api.id) = 87;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
     option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Erase all stored BLE peer bonds.
+  rpc BondsClear(Empty) returns (Empty) {
+    option (mesh.api.id) = 88;
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Configure BLE sleep/wake policy and boot auto-start (ESP32).
+  rpc Mode(BleMode) returns (Empty) {
+    option (mesh.api.id) = 89;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Read cached distinct advertisements from recent BLE scans.
+  rpc ScanResults(BleScanQuery) returns (BleScanResults) {
+    option (mesh.api.id) = 90;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_USER;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Prepare BLE state for light sleep (ESP32).
+  rpc Suspend(Empty) returns (Empty) {
+    option (mesh.api.id) = 91;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Re-arm BLE advertising or scanning after light sleep (ESP32).
+  rpc Resume(Empty) returns (Empty) {
+    option (mesh.api.id) = 92;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
+    option (mesh.api.tag) = "dmesh-device";
+  }
+
+  // Disconnect the active BLE CoC/GAP link (Android/Linux).
+  rpc Disconnect(Empty) returns (BleResult) {
+    option (mesh.api.id) = 93;
+    option (google.api.method_visibility).restriction = "PRIVATE,INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Clear cached BLE scan results (Android/Linux).
+  rpc ScanClear(Empty) returns (BleResult) {
+    option (mesh.api.id) = 94;
+    option (google.api.method_visibility).restriction = "INTERNAL";
+    option (mesh.api.access) = ACCESS_ADMIN;
   }
 }

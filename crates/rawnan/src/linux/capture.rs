@@ -1595,7 +1595,14 @@ mod tests {
         );
         // A discovery payload starts with valid fval TAGGED/MAP.
         assert_eq!(
-            classify_now_payload(&[fval::wire::op::TAGGED, 0x01, 0x02, fval::wire::op::BREAK]),
+            classify_now_payload(&[
+                fval::wire::op::TAGGED,
+                0x02,
+                0x02,
+                13,
+                6,
+                fval::wire::op::BREAK
+            ]),
             NowClass::Discovery
         );
         assert_eq!(classify_now_payload(&[]), NowClass::Discovery);

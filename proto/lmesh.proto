@@ -1,0 +1,196 @@
+// Configuration for the Linux `lmesh` interop daemon and its local frame store.
+// Authorable as TOML (selected via `LMESH_CONFIG_FILE`; auto-discovered at `$HOME/etc/lmesh.toml`,
+// falling back to `/home/admin/etc/lmesh/lmesh.toml` if present).
+// Precedence: activated FD > env > config file > proto default.
+syntax = "proto3";
+
+package mesh.lmesh;
+
+import "c.proto";
+import "mesh/api/annotations.proto";
+
+// One additional radio adapter declared under `[[radios]]` in `lmesh.toml`.
+message RadioAdapterConfig {
+  // Stable local adapter identifier.
+  // Default: derived from `path`, else `kind`.
+  // Example: "ble-hci0".
+  string id = 1;
+  // Adapter kind (`host-mcast`, `host-ble`, `host-nan`, `android-ble`, `android-nan`, `remote-uds`).
+  // Default: empty (required).
+  // Example: "host-nan".
+  string kind = 2;
+  // Radio medium name (`mcast`, `ble`, `nan`, `remote`).
+  // Default: derived from `kind`.
+  // Example: "nan".
+  string medium = 3;
+  // Adapter device path or descriptor (for example `hci0`, `rawnan:wlan0`, or UDS path).
+  // Default: empty.
+  // Example: "rawnan:wlan0".
+  string path = 4;
+  // Optional network label associated with this adapter.
+  // Default: empty.
+  // Example: "costin".
+  string network = 5;
+  // Optional serial baud rate when applicable.
+  // Default: 0.
+  // Example: 115200.
+  uint32 baud = 6 [(mesh.api.unit) = "baud"];
+  // Whether this adapter is active.
+  // Default: true.
+  // Example: true.
+  bool enabled = 7;
+}
+
+// Retention bounds for the local SQLite frame store (`dmesh-store`).
+message StoreConfig {
+  // Maximum age of stored frames in hours before expiration cleanup.
+  // Default: 24.
+  // Example: 24.
+  uint64 max_age_hours = 1 [(mesh.api.unit) = "h"];
+  // Maximum number of stored frames retained in SQLite.
+  // Default: 10000.
+  // Example: 10000.
+  uint64 max_messages = 2;
+}
+
+// Runtime configuration for the Linux `lmesh` host mesh daemon (`lmesh.toml`).
+// Unset paths are auto-derived from `AppPaths::for_app("lmesh")` (`MESH_HOME` / `MESH_APP_HOME` / `MESH_RUN_BASE`).
+message LmeshConfig {
+  // Owned Wi-Fi interface allow-list. Comma-separated in env; `"none"` or `"off"` disables Wi-Fi radio ownership.
+  // Default: auto-discovered — if neither `interfaces` nor `net.toml` is present, Wi-Fi radio stays disabled
+  // (a bare invocation never claims a host adapter); if `interfaces` is explicitly empty (`""`) or `net.toml`
+  // is present without `iface`, auto-selects the lowest-index `/sys/class/net/wlanN` interface.
+  // Env: LMESH_INTERFACES.
+  // Example: ["wlan0"].
+  repeated string interfaces = 1;
+
+  // Path to the host infrastructure Wi-Fi and IP policy TOML (`mesh.net.InfraStaConfig`).
+  // Default: auto-discovered in order `$HOME/net.toml`, `$HOME/infra-sta.toml`, `$HOME/etc/infra-sta.toml`,
+  // `/home/net/net.toml`, `/home/admin/etc/lmesh/infra-sta.toml`, `/z/c/initos/etc/lmesh/{net,infra-sta}.toml`.
+  // Env: LMESH_NET_CONFIG.
+  // Example: "/home/net/net.toml".
+  string net_config = 2;
+
+  // Path to the peer authorization policy TOML (`mesh.auth.AuthConfig`).
+  // Default: auto-discovered from `$HOME/etc/auth.toml`, else `AuthConfig::load_for_app("lmesh")`.
+  // Env: LMESH_AUTH_FILE.
+  // Example: "/home/net/etc/auth.toml".
+  // Stability: internal.
+  string auth_file = 3;
+
+  // Path to the legacy key-value settings file backing `settings.{get,set,list}`.
+  // Default: auto-derived `<app_home>/etc/settings.conf` (`$HOME/etc/settings.conf`).
+  // Env: DMESH_SETTINGS_FILE.
+  // Stability: internal.
+  string settings_file = 4;
+
+  // Directory containing mode-0600 paired companion device TOML records (`mesh.companion.DeviceRecord`).
+  // Default: auto-derived `<app_home>/etc/paired` (`$HOME/etc/paired`).
+  // Env: DMESH_PAIRED_DEVICES_DIR.
+  // Example: "/home/net/etc/paired".
+  string paired_devices_dir = 5;
+
+  // Directory containing non-companion discovered/known device TOML records (`mesh.companion.DeviceRecord`).
+  // Default: auto-derived `<app_home>/etc/nodes` (`$HOME/etc/nodes`).
+  // Env: DMESH_NODES_DIR.
+  // Example: "/home/net/etc/nodes".
+  string nodes_dir = 6;
+
+  // Optional shared directory where verified discovery snapshots are mirrored as JSON files.
+  // Default: empty (disabled).
+  // Env: LMESH_DISCOVERY_DIR.
+  // Example: "/run/mesh/lmesh/discovery".
+  string discovery_dir = 7;
+
+  // Optional administrative domain advertised in signed discovery announcements (`NAME.DOMAIN`).
+  // Default: empty.
+  // Env: DMESH_DISCOVERY_DOMAIN.
+  // Example: "h.webinf.info".
+  string discovery_domain = 8;
+
+  // Optional explicit 6-byte local DMesh device ID (12 hex digits or colon-separated MAC).
+  // Default: auto-derived from the first 6 bytes of SHA-256(`HOSTNAME`).
+  // Env: LMESH_DEVICE_ID.
+  // Example: "02:11:22:33:44:55".
+  string device_id = 9 [(mesh.api.format) = "mac"];
+
+  // Control `SOCK_SEQPACKET` Unix socket path serving FVal4 RPCs.
+  // Default: auto-derived `<run_base>/lmesh/mesh.sock.fval` (`/run/mesh/lmesh/mesh.sock.fval` as root).
+  // Env: LMESH_CONTROL_SOCKET.
+  // Stability: internal.
+  string control_socket = 10;
+
+  // Local `quic-mux` Unix stream socket path (`""`, `"0"`, `"none"`, or `"off"` disables).
+  // Default: auto-derived `<run_base>/lmesh/mesh.mux.sock` (`/run/mesh/lmesh/mesh.mux.sock` as root).
+  // Env: LMESH_MUX_UDS.
+  // Stability: internal.
+  string mux_socket = 11;
+
+  // Runtime directory for `wpa_supplicant` control sockets and PID files.
+  // Default: auto-derived `<control_socket parent>/wpa` (`/run/mesh/lmesh/wpa`).
+  // Env: LMESH_WPA_RUNTIME_DIR.
+  // Stability: internal.
+  string wpa_runtime_dir = 12;
+
+  // Default AP backend when no STA profile overrides it (`wpa2-ap`, `open`, `p2p`).
+  // Default: "wpa2-ap" (overridden by `InfraStaConfig.fallback_ap_backend` when `net.toml` sets one).
+  // Env: LMESH_AP_BACKEND.
+  // Example: "wpa2-ap".
+  string ap_backend = 14;
+
+  // Default operating Wi-Fi channel for AP/NAN startup (1..13).
+  // Default: 6 (2437 MHz NAN social channel).
+  // Env: LMESH_AP_CHANNEL.
+  // Example: 6.
+  uint32 ap_channel = 15 [(c.type) = "u8"];
+
+  // Periodic local UDP multicast / NAN presence refresh interval in seconds.
+  // Default: 300.
+  // Env: LMESH_ANNOUNCE_INTERVAL_SECS.
+  // Example: 300.
+  uint64 announce_interval_secs = 16 [(mesh.api.unit) = "s"];
+
+  // Advisory LAN label-to-interface mapping (env format: `label=if1,if2;label2=if3`).
+  // Default: empty (all non-loopback IPv6 link-local interfaces observed automatically).
+  // Env: LMESH_UDP6_NETWORKS.
+  // Example: {"costin": "wlan1,br-lan"}.
+  map<string, string> udp6_networks = 17;
+
+  // Optional BLE MAC address to connect as an L2CAP CoC companion bearer at startup.
+  // Default: empty (disabled).
+  // Env: LMESH_BLE_COC.
+  // Example: "AA:BB:CC:DD:EE:FF".
+  string ble_coc_address = 18 [(mesh.api.format) = "mac"];
+
+  // BLE L2CAP CoC PSM for startup companion connection (hex or decimal in env).
+  // Default: 128 (0x0080).
+  // Env: LMESH_BLE_COC_PSM.
+  // Example: 128.
+  uint32 ble_coc_psm = 19 [(c.type) = "u16"];
+
+  // Optional physical serial device path attached to `lmesh` at startup.
+  // Default: empty (disabled).
+  // Env: LMESH_UART.
+  // Example: "/dev/ttyUSB0".
+  string uart_port = 20;
+
+  // Physical baud rate for the startup `uart_port` attachment.
+  // Default: 115200.
+  // Env: LMESH_UART_BAUD.
+  // Example: 921600.
+  uint32 uart_baud = 21 [(mesh.api.unit) = "baud"];
+
+  // Optional `mesh-uart` control socket path used when observing or pairing UART peers.
+  // Default: auto-discovered via `resolve_service_socket("mesh-uart")` (`/run/mesh/mesh-uart/mesh.sock.fval`).
+  // Env: LMESH_UART_SOCKET.
+  // Stability: internal.
+  string uart_socket = 22;
+
+  // Additional radio adapters declared in `lmesh.toml`.
+  // Default: empty (built-in `host-mcast`, `host-ble`, and `host-nan` adapters are always present).
+  repeated RadioAdapterConfig radios = 31;
+
+  // Local SQLite frame retention policy.
+  // Default: 24 hours, 10000 messages.
+  StoreConfig store = 32;
+}

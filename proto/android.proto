@@ -1,0 +1,76 @@
+// Deprecated Android-only local diagnostics views.
+// Hardware-backed signing lives in `/ws/rust/ssh-mesh/proto/auth.proto` (`mesh.auth.Signer`);
+// local network interface snapshots live in `net.proto` (`Net.LocalNetworksUpdate`);
+// transport control reuses `transport.set` and `nan.wakeup`.
+syntax = "proto3";
+
+package mesh.android;
+
+import "google/api/visibility.proto";
+import "google/protobuf/struct.proto";
+import "mesh/api/annotations.proto";
+
+// Parameters for reading bounded local Android radio/transport event history.
+message RadioHistoryQuery {
+  // Maximum number of events and followups to return (1..256).
+  // Default: 64.
+  uint64 limit = 1;
+  // Minimum event timestamp in milliseconds since epoch (0 returns all retained).
+  // Default: 0.
+  uint64 since_ms = 2 [(mesh.api.unit) = "ms"];
+  // Optional comma-separated event key prefix filter (for example `nan,ble`).
+  // Default: empty (all keys).
+  string keys = 3;
+}
+
+// Retained Android radio event, NAN followup, and BLE scan history.
+message RadioHistory {
+  // Retained radio and framework lifecycle event maps.
+  // Default: empty.
+  repeated google.protobuf.Value events = 1;
+  // Retained directed NAN followup observations.
+  // Default: empty.
+  repeated google.protobuf.Value followups = 2;
+  // Retained BLE scan cache summary.
+  // Default: empty.
+  google.protobuf.Value ble_scan_results = 3;
+  // Total returned item count.
+  // Default: 0.
+  uint64 count = 4;
+}
+
+// Compact human-readable status summary for the Android foreground status view.
+message StatusText {
+  // Multi-line status text rendered by Rust for Android UI display.
+  // Default: empty.
+  string status_text = 1;
+}
+
+message Empty {}
+
+// Deprecated Android radio diagnostics history.
+// Prefer `trace` for events, `discovery.nodes` for peer observations,
+// and `ble.scan_results` for raw BLE scan entries.
+service Radio {
+  option (mesh.api.component_id) = 202;
+
+  // Read retained Android NAN/BLE framework events and followups.
+  rpc History(RadioHistoryQuery) returns (RadioHistory) {
+    option deprecated = true;
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL,DEBUG";
+  }
+}
+
+// Deprecated Android UI status text renderer.
+// Prefer structured `net.status`, `discovery.nodes`, and `telemetry.device`.
+service Status {
+  option (mesh.api.component_id) = 203;
+
+  // Return compact text status for the Android foreground status shell.
+  rpc Text(Empty) returns (StatusText) {
+    option deprecated = true;
+    option (mesh.api.id) = 1;
+    option (google.api.method_visibility).restriction = "INTERNAL,DEBUG";
+  }
+}

@@ -50,8 +50,8 @@ required for BLE and USB serial companions.
 `/home/net` with `AmbientCapabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW"]` and
 `CapabilityBoundingSet = ["CAP_SETPCAP", "CAP_NET_ADMIN", "CAP_NET_RAW"]`:
 
-- **Configuration sources (no rootfs `/etc` dependencies)**: `LMESH_NET_CONFIG` /
-  `LMESH_INFRA_STA_FILE`, `$HOME/net.toml`, `$HOME/infra-sta.toml`,
+- **Configuration sources (no rootfs `/etc` dependencies)**: `LMESH_NET_CONFIG`,
+  `$HOME/net.toml`, `$HOME/infra-sta.toml`,
   `$HOME/etc/infra-sta.toml`, `/home/admin/etc/lmesh/infra-sta.toml`, and
   `/z/c/initos/etc/lmesh/infra-sta.toml`, plus fallback STA profile import from
   `LMESH_WPA_CONF`, `$HOME/wpa_supplicant-<iface>.conf`, `$HOME/wpa_supplicant.conf`,

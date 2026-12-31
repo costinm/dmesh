@@ -10,27 +10,28 @@ use std::time::Duration;
 
 use fval::wire::{Decoder, Encoder, SliceSink, op};
 use frpc::envelope::{
-    Name, PrefixDecode, Record, decode, decode_envelope_prefix, decode_prefix,
+    PrefixDecode, Record, decode, decode_envelope_prefix, decode_prefix,
     encode_error_header, encode_numeric_error, encode_numeric_response,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const DIAGNOSTIC_COMPONENT: u64 = 9;
-pub const DIAGNOSTIC_STATUS_METHOD: u64 = 1;
-pub const DIAGNOSTIC_SERVICES_METHOD: u64 = 2;
-
-pub const TELEMETRY_COMPONENT: u64 = 7;
+pub const RADIO_TELEMETRY_COMPONENT: u64 = 7;
 pub const NAN_STATUS_METHOD: u64 = 1;
 pub const NOW_METRICS_METHOD: u64 = 2;
 pub const NAN_METRICS_METHOD: u64 = 3;
 pub const UDP6_METRICS_METHOD: u64 = 4;
 pub const WIFI_LINK_METRICS_METHOD: u64 = 5;
-pub const QUIC_METRICS_METHOD: u64 = 7;
-pub const QUIC_ASSOCIATIONS_METHOD: u64 = 8;
-pub const BEARERS_METHOD: u64 = 9;
-pub const MEMORY_METHOD: u64 = 10;
-pub const DEVICE_METHOD: u64 = 13;
+
+pub const TELEMETRY_COMPONENT: u64 = mesh::generated_api_ids::COMPONENT_TELEMETRY as u64;
+pub const DEVICE_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_DEVICE as u64;
+pub const MEMORY_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_MEMORY as u64;
+pub const BATTERY_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_BATTERY as u64;
+pub const POWER_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_POWER as u64;
+pub const QUIC_METRICS_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_QUIC as u64;
+pub const QUIC_ASSOCIATIONS_METHOD: u64 =
+    mesh::generated_api_ids::METHOD_TELEMETRY_QUIC_ASSOCIATIONS as u64;
+pub const BEARERS_METHOD: u64 = mesh::generated_api_ids::METHOD_TELEMETRY_BEARERS as u64;
 
 pub const NET_COMPONENT: u64 = 225;
 pub const NET_STATUS_METHOD: u64 = 1;
@@ -39,6 +40,7 @@ pub const NET_BSSID_SWITCH_METHOD: u64 = 3;
 pub const NET_RECONCILE_METHOD: u64 = 4;
 pub const NET_POWER_SAVE_METHOD: u64 = 5;
 pub const NET_CONFIGURE_IP_METHOD: u64 = 6;
+pub const NET_WIFI_SCAN_METHOD: u64 = 7;
 
 /// Fixed capacity of registrable methods per registry instance.
 pub const REGISTRY_CAPACITY: usize = 128;
@@ -133,13 +135,12 @@ impl Method {
 
 pub mod methods {
     use super::{
-        BEARERS_METHOD, DEVICE_METHOD, DIAGNOSTIC_COMPONENT, DIAGNOSTIC_SERVICES_METHOD,
-        DIAGNOSTIC_STATUS_METHOD, MEMORY_METHOD, Method, NAN_METRICS_METHOD, NAN_STATUS_METHOD,
-        NOW_METRICS_METHOD, QUIC_ASSOCIATIONS_METHOD, QUIC_METRICS_METHOD, TELEMETRY_COMPONENT,
-        UDP6_METRICS_METHOD, WIFI_LINK_METRICS_METHOD,
+        BEARERS_METHOD, DEVICE_METHOD, MEMORY_METHOD, Method, NAN_METRICS_METHOD,
+        NAN_STATUS_METHOD, NET_COMPONENT, NET_WIFI_SCAN_METHOD, NOW_METRICS_METHOD,
+        QUIC_ASSOCIATIONS_METHOD, QUIC_METRICS_METHOD, RADIO_TELEMETRY_COMPONENT,
+        TELEMETRY_COMPONENT, UDP6_METRICS_METHOD, WIFI_LINK_METRICS_METHOD,
     };
     use dmesh_discovery::{announce, control};
-    use dmesh_rawnan::raw_wifi;
 
     pub const SETTINGS_GET: Method = Method::new(
         control::CONTROL_COMPONENT,
@@ -169,35 +170,11 @@ pub mod methods {
     pub const COMPANION_PAIR: Method = Method::new(209, "companion", 1, "pair");
     pub const COMPANION_UNPAIR: Method = Method::new(209, "companion", 2, "unpair");
 
-    pub const RADIO_TX: Method = Method::new(
-        raw_wifi::RAW_WIFI_COMPONENT,
-        "radio",
-        raw_wifi::RAW_WIFI_METHOD_TX,
-        "tx",
-    );
-    pub const RADIO_CONTROL: Method = Method::new(
-        raw_wifi::RAW_WIFI_COMPONENT,
-        "radio",
-        raw_wifi::RAW_WIFI_METHOD_CONTROL,
-        "control",
-    );
-    pub const RADIO_SNAPSHOT: Method = Method::new(
-        raw_wifi::RAW_WIFI_COMPONENT,
-        "radio",
-        raw_wifi::RAW_WIFI_METHOD_SNAPSHOT,
-        "snapshot",
-    );
-    pub const RADIO_RESET_COUNTERS: Method = Method::new(
-        raw_wifi::RAW_WIFI_COMPONENT,
-        "radio",
-        raw_wifi::RAW_WIFI_METHOD_RESET_COUNTERS,
-        "reset_counters",
-    );
     pub const WIFI_SCAN: Method = Method::new(
-        raw_wifi::RAW_WIFI_COMPONENT,
-        "wifi",
-        raw_wifi::RAW_WIFI_METHOD_SCAN,
-        "scan",
+        NET_COMPONENT,
+        "net",
+        NET_WIFI_SCAN_METHOD,
+        "wifi_scan",
     );
 
     pub const DISCOVERY_NODES: Method = Method::new(
@@ -225,26 +202,25 @@ pub mod methods {
         "pair_wakeup",
     );
 
+    const fn radio_telemetry(method: u64, name: &'static str) -> Method {
+        Method::new(RADIO_TELEMETRY_COMPONENT, "radio_telemetry", method, name)
+    }
+    pub const TELEMETRY_NAN_STATUS: Method = radio_telemetry(NAN_STATUS_METHOD, "nan_status");
+    pub const TELEMETRY_NOW_METRICS: Method = radio_telemetry(NOW_METRICS_METHOD, "now");
+    pub const TELEMETRY_NAN_METRICS: Method = radio_telemetry(NAN_METRICS_METHOD, "nan");
+    pub const TELEMETRY_UDP6_METRICS: Method = radio_telemetry(UDP6_METRICS_METHOD, "udp6");
+    pub const TELEMETRY_WIFI_LINK_METRICS: Method =
+        radio_telemetry(WIFI_LINK_METRICS_METHOD, "wifi_link");
+
     const fn telemetry(method: u64, name: &'static str) -> Method {
         Method::new(TELEMETRY_COMPONENT, "telemetry", method, name)
     }
-    pub const TELEMETRY_NAN_STATUS: Method = telemetry(NAN_STATUS_METHOD, "nan_status");
-    pub const TELEMETRY_NOW_METRICS: Method = telemetry(NOW_METRICS_METHOD, "now");
-    pub const TELEMETRY_NAN_METRICS: Method = telemetry(NAN_METRICS_METHOD, "nan");
-    pub const TELEMETRY_UDP6_METRICS: Method = telemetry(UDP6_METRICS_METHOD, "udp6");
-    pub const TELEMETRY_WIFI_LINK_METRICS: Method = telemetry(WIFI_LINK_METRICS_METHOD, "wifi_link");
     pub const TELEMETRY_QUIC_METRICS: Method = telemetry(QUIC_METRICS_METHOD, "quic");
     pub const TELEMETRY_QUIC_ASSOCIATIONS: Method =
         telemetry(QUIC_ASSOCIATIONS_METHOD, "quic_associations");
     pub const TELEMETRY_BEARERS: Method = telemetry(BEARERS_METHOD, "bearers");
     pub const TELEMETRY_MEMORY: Method = telemetry(MEMORY_METHOD, "memory");
     pub const TELEMETRY_DEVICE: Method = telemetry(DEVICE_METHOD, "device");
-
-    const fn diagnostic(method: u64, name: &'static str) -> Method {
-        Method::new(DIAGNOSTIC_COMPONENT, "", method, name)
-    }
-    pub const STATUS: Method = diagnostic(DIAGNOSTIC_STATUS_METHOD, "status");
-    pub const SERVICES: Method = diagnostic(DIAGNOSTIC_SERVICES_METHOD, "services");
 
     pub const PROBE_START: Method = Method::new(
         quic_tools::PROBE_COMPONENT,
@@ -309,16 +285,10 @@ impl<H: Handler> Handler for Authorized<H> {
             return self.0.call(call);
         }
         let reply = (|| {
-            let (Name::Tag(component), Name::Tag(method)) =
-                (call.record.component?, call.record.method?)
-            else {
-                return None;
-            };
+            let (_component, _method) = numeric_names(&call.record)?;
             let outcome = error_outcome(
                 &call.record,
                 call.context.delivery,
-                component,
-                method,
                 b"unauthorized: authentication required",
             )?;
             match outcome {
@@ -457,9 +427,7 @@ impl Registry {
     ) -> Option<StreamOutcome> {
         context.timeout_ms = record.timeout.or(context.timeout_ms);
         let delivery = context.delivery;
-        let (Name::Tag(component), Name::Tag(method)) = (record.component?, record.method?) else {
-            return None;
-        };
+        let (component, method) = numeric_names(&record)?;
         if let Some(handler) = self.lookup(component, method) {
             let call = Call {
                 record,
@@ -471,7 +439,7 @@ impl Registry {
                 return Some(outcome);
             }
         }
-        error_outcome(&record, delivery, component, method, b"unsupported or invalid stream request")
+        error_outcome(&record, delivery, b"unsupported or invalid stream request")
     }
 
     pub async fn dispatch(&self, data: &[u8], _fin: bool, context: CallContext) -> Option<Vec<u8>> {
@@ -481,16 +449,9 @@ impl Registry {
         match outcome {
             StreamOutcome::Header(header) => Some(header),
             StreamOutcome::Nodes { .. } | StreamOutcome::Probe { .. } => {
-                let (Name::Tag(component), Name::Tag(method)) =
-                    (record.component?, record.method?)
-                else {
-                    return None;
-                };
                 match error_outcome(
                     &record,
                     delivery,
-                    component,
-                    method,
                     b"method requires a stream body",
                 )? {
                     StreamOutcome::Header(header) => Some(header),
@@ -504,15 +465,13 @@ impl Registry {
 fn error_outcome(
     record: &Record<'_>,
     delivery: Delivery,
-    component: u64,
-    method: u64,
     message: &[u8],
 ) -> Option<StreamOutcome> {
     if record.to.is_some() || delivery != Delivery::Stream {
         return None;
     }
     let mut response = [0u8; 96];
-    let used = encode_numeric_error(component, method, record.id?, message, &mut response)?;
+    let used = encode_numeric_error(record.id?, message, &mut response)?;
     Some(StreamOutcome::Header(response[..used].to_vec()))
 }
 
@@ -582,6 +541,36 @@ impl RegistryStreamHandler {
             match decode_envelope_prefix(&buffer) {
                 PrefixDecode::Complete { body_offset, .. } => break body_offset,
                 PrefixDecode::Invalid => {
+                    // Text-named envelopes (e.g. `mesh.initialize`) can be rewritten to
+                    // numeric IDs below once one complete Part 1 container has been read.
+                    let is_container = matches!(
+                        buffer.first().copied(),
+                        Some(op::TAGGED | op::MAP)
+                    );
+                    if is_container {
+                        let mut dec = Decoder::new(&buffer);
+                        match dec.skip() {
+                            Ok(()) if dec.position() <= frpc::envelope::MAX_ENVELOPE_BYTES => {
+                                break dec.position();
+                            }
+                            Err(fval::Error::NeedMore)
+                                if buffer.len() < frpc::envelope::MAX_ENVELOPE_BYTES =>
+                            {
+                                let count = stream.read(&mut chunk).await?;
+                                if count == 0 {
+                                    return write_error_and_shutdown(
+                                        stream,
+                                        None,
+                                        b"request ended inside its header",
+                                    )
+                                    .await;
+                                }
+                                buffer.extend_from_slice(&chunk[..count]);
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     return write_error_and_shutdown(stream, None, b"invalid request header").await;
                 }
                 PrefixDecode::Incomplete => {
@@ -743,8 +732,6 @@ where
         if rejected {
             let mut err = [0u8; 96];
             if let Some(len) = encode_numeric_error(
-                quic_tools::PROBE_COMPONENT,
-                quic_tools::PROBE_HANDLER,
                 id,
                 b"invalid probe upload",
                 &mut err,
@@ -787,22 +774,22 @@ pub trait TaggedCbor: Sized {
 }
 
 pub fn response_with_result(
-    component: u64,
-    method: u64,
+    _component: u64,
+    _method: u64,
     id: u64,
     result: &[u8],
 ) -> Option<Vec<u8>> {
     let mut out = vec![0u8; result.len() + 48];
-    let used = encode_numeric_response(component, method, id, result, &mut out)?;
+    let used = encode_numeric_response(id, result, &mut out)?;
     out.truncate(used);
     Some(out)
 }
 
 fn numeric_names(record: &Record<'_>) -> Option<(u64, u64)> {
-    match (record.component?, record.method?) {
-        (Name::Tag(component), Name::Tag(method)) => Some((component, method)),
-        _ => None,
+    if record.component.is_some() || record.event.is_some() {
+        return None;
     }
+    Some((u64::from(record.cid?), u64::from(record.method?)))
 }
 
 /// Typed registry handler decoding request tags and encoding correlated response tags.
@@ -845,7 +832,7 @@ where
                 Ok(value) => response_with_result(component, method, id, &value.encode_cbor()),
                 Err(message) => {
                     let mut out = vec![0u8; message.len() + 48];
-                    encode_numeric_error(component, method, id, message.as_bytes(), &mut out).map(
+                    encode_numeric_error(id, message.as_bytes(), &mut out).map(
                         |used| {
                             out.truncate(used);
                             out

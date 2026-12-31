@@ -246,7 +246,7 @@ async fn pair_on(
     )
     .ok_or("name, root key, or secret is not valid for provision.install")?;
     let response = transport.exchange(&wire[..used]).await?;
-    let record = tagged::decode(&response).ok_or("invalid provision.install response")?;
+    let record = tagged::decode_any(&response).ok_or("invalid provision.install response")?;
     if record.id != Some(id) {
         return Err("provision.install response id mismatch".to_owned());
     }
@@ -278,7 +278,7 @@ async fn unpair_on(
     let mut wire = [0u8; 64];
     let used = provision::encode_unpair(id, &mut wire).ok_or("encode provision.unpair")?;
     let response = transport.exchange(&wire[..used]).await?;
-    let record = tagged::decode(&response).ok_or("invalid provision.unpair response")?;
+    let record = tagged::decode_any(&response).ok_or("invalid provision.unpair response")?;
     if record.id != Some(id) || record.error.is_some() || record.result != Some(&[fval::wire::op::TRUE][..]) {
         return Err(
             "device refused provision.unpair (only a wired link may reset a device)".to_owned(),
@@ -654,8 +654,6 @@ mod tests {
                     return Err("simulated lost install reply".into());
                 }
                 tagged::encode_numeric_response(
-                    provision::COMPONENT,
-                    provision::INSTALL,
                     id,
                     if self.accept {
                         &[fval::wire::op::TRUE]
@@ -672,8 +670,6 @@ mod tests {
                     return Err("simulated lost reset reply".into());
                 }
                 tagged::encode_numeric_response(
-                    provision::COMPONENT,
-                    provision::UNPAIR,
                     id,
                     if self.accept {
                         &[fval::wire::op::TRUE]

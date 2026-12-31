@@ -140,13 +140,9 @@ impl Picker {
                 }
             }
         }
-        let shared = path("DMESH_DISCOVERY_DIR");
         let files = path("SSH_MESH_FILES_DIR").unwrap_or_else(|| base.join("files"));
-        let mesh = path("SSH_MESH_DISCOVERY_DIR")
-            .or(shared.clone())
-            .unwrap_or_else(|| files.join("discovery"));
+        let mesh = files.join("discovery");
         let local = path("LMESH_DISCOVERY_DIR")
-            .or(shared)
             .unwrap_or_else(|| "/run/mesh/lmesh/discovery".into());
         inventory.read(&mesh, true, false);
         if local != mesh {

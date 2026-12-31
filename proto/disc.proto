@@ -1,0 +1,339 @@
+syntax = "proto3";
+
+package mesh.disc;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/struct.proto";
+import "mesh/api/annotations.proto";
+
+// One egress destination of an opaque QUIC relay route.
+message RelayHop {
+  // Egress link name (e.g. `udp`, `espnow`, `ble`, `serial`).
+  string transport = 1 [(google.api.field_behavior) = REQUIRED];
+  // Link token, 6-byte MAC, or compact 22-byte UDP address
+  // (IPv6 / IPv4-mapped IPv6 + 2-byte port + 4-byte scope, network byte order).
+  google.protobuf.Value dest = 2 [(google.api.field_behavior) = REQUIRED];
+  // DCID understood by the next hop.
+  bytes rewritten_dcid = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // Relative weighted round-robin scheduling weight (0 disables alternative).
+  uint32 weight = 4;
+}
+
+// Active opaque relay forwarding binding.
+message RelayRoute {
+  // Allocated incoming DCID.
+  bytes dcid = 1 [(mesh.api.format) = "hex"];
+  // Active next-hop destinations (up to 4).
+  repeated RelayHop hops = 2 [(buf.validate.field).repeated.max_items = 4];
+  // True when terminating an outer circuit (hops form its reverse path).
+  bool endpoint = 3;
+  // Configured inactivity timeout (0 disables expiry).
+  uint32 idle_ms = 4 [(mesh.api.unit) = "ms"];
+  // Last activity timestamp in device monotonic microseconds.
+  uint32 last_used_us = 5 [(mesh.api.unit) = "us"];
+  // Elapsed time since last activity at read time.
+  uint32 idle_age_ms = 6 [(mesh.api.unit) = "ms"];
+}
+
+// Unauthenticated experimental active-discovery route candidate.
+message RouteCandidate {
+  // Target station MAC (6 bytes).
+  bytes target = 1 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Immediate radio peer that supplied the reply (6 bytes).
+  bytes next_hop = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Reply path hop count (1..8).
+  uint32 hops = 3;
+  // Candidate lifetime remaining.
+  uint32 remaining_ms = 4 [(mesh.api.unit) = "ms"];
+  // Receive Wi-Fi channel.
+  uint32 channel = 5;
+  // Signed receive signal strength.
+  int32 rssi = 6 [
+    (mesh.api.unit) = "dBm",
+    (mesh.api.label) = "RSSI"
+  ];
+  // True when the reply arrived over NOW rather than NAN.
+  bool now = 7;
+  // Origin discovery request sequence.
+  uint32 request_id = 8;
+  // Origin per-activation routing session ID.
+  uint32 session = 9;
+}
+
+message DiscAnnounceQuery {
+  // False reads cached record without signing; true regenerates and signs first.
+  bool refresh = 1;
+}
+
+message DiscAnnounce {
+  // Cached signed discovery envelope.
+  bytes record = 1;
+}
+
+message DiscPublish {
+  // False uses cached record; true regenerates and signs before publishing.
+  bool refresh = 1;
+}
+
+message RelayCreate {
+  // Egress link name (e.g. `udp`, `espnow`, `ble`).
+  string transport = 2 [(google.api.field_behavior) = REQUIRED];
+  // Link token, 6-byte MAC, or compact 22-byte UDP address.
+  google.protobuf.Value dest = 3 [(google.api.field_behavior) = REQUIRED];
+  // DCID understood by the next hop.
+  bytes rewritten_dcid = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // Scheduling weight (1..65535; 0 uses default 1).
+  uint32 weight = 5;
+  // True terminates an outer circuit; `dest` is its reverse path.
+  bool endpoint = 6;
+  // Inactivity timeout (default 60000 ms; 0 disables expiry).
+  uint32 idle_ms = 7 [(mesh.api.unit) = "ms"];
+  // True (default) reuses an identical live single-hop binding with matching
+  // endpoint/timeout policy; false always allocates an independent route.
+  bool reuse = 8;
+}
+
+message RelayCreateResult {
+  // Allocated or reused incoming DCID.
+  bytes dcid = 1 [(mesh.api.format) = "hex"];
+  // Current destinations (initially one).
+  repeated RelayHop hops = 2;
+  // Whether this binding terminates an outer circuit.
+  bool endpoint = 3;
+  // Configured inactivity timeout.
+  uint32 idle_ms = 4 [(mesh.api.unit) = "ms"];
+  // Last activity timestamp in device monotonic microseconds.
+  uint32 last_used_us = 5 [(mesh.api.unit) = "us"];
+  // Elapsed time since last activity at read time.
+  uint32 idle_age_ms = 6 [(mesh.api.unit) = "ms"];
+  // True when an identical live forwarding was reused.
+  bool reused = 7;
+}
+
+message RelayAddHop {
+  // Existing incoming DCID.
+  bytes dcid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // Egress link name.
+  string transport = 2 [(google.api.field_behavior) = REQUIRED];
+  // Link token, 6-byte MAC, or compact 22-byte UDP address.
+  google.protobuf.Value dest = 3 [(google.api.field_behavior) = REQUIRED];
+  // Next-hop DCID.
+  bytes rewritten_dcid = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // Relative weight (0..65535; 0 disables this alternative, default 1).
+  uint32 weight = 5;
+}
+
+message RelayRef {
+  // Incoming DCID.
+  bytes dcid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+}
+
+message RelayListQuery {
+  // Sorted pagination cursor (default 0).
+  uint32 index = 1;
+}
+
+message RelayList {
+  // Up to two active routes; empty ends enumeration.
+  repeated RelayRoute routes = 1 [(buf.validate.field).repeated.max_items = 2];
+  // Cursor for the next page; restart enumeration after edits or expiry.
+  uint32 next = 2;
+}
+
+message RelayRemove {
+  // Incoming DCID.
+  bytes dcid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+}
+
+message RelayRemoveHop {
+  // Incoming DCID.
+  bytes dcid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // Egress link name.
+  string transport = 2 [(google.api.field_behavior) = REQUIRED];
+  // Link token, 6-byte MAC, or compact 22-byte UDP address.
+  google.protobuf.Value dest = 3 [(google.api.field_behavior) = REQUIRED];
+  // Next-hop DCID.
+  bytes rewritten_dcid = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+}
+
+message RelayIdlePolicy {
+  // Incoming DCID.
+  bytes dcid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (mesh.api.format) = "hex"
+  ];
+  // New inactivity timeout; 0 disables expiry.
+  uint32 idle_ms = 7 [(mesh.api.unit) = "ms"];
+}
+
+message RouteDiscover {
+  // Target station MAC (6 bytes, distinct from local MAC).
+  bytes target = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Hop limit (1..8; 0 uses default 4).
+  uint32 hop_limit = 2;
+}
+
+message RouteDiscoverTicket {
+  // Origin request sequence correlated with `RouteCandidate` entries.
+  uint32 request_id = 1;
+  // Random per-routing-activation session ID.
+  uint32 session = 2;
+  // Origin receive hold and reply lifetime (`4000 + 18000 * hop_limit`).
+  uint32 timeout_ms = 3 [(mesh.api.unit) = "ms"];
+}
+
+message RouteCandidates {
+  // Unexpired route candidates (at most 8).
+  repeated RouteCandidate routes = 1 [(buf.validate.field).repeated.max_items = 8];
+}
+
+message RoutingPolicy {
+  // Omit to query; true subscribes to NAN datagrams; false cancels and frees state.
+  optional bool enabled = 1;
+}
+
+message RoutingStatus {
+  // Participation acknowledged by NAN.
+  bool enabled = 1;
+  // Local station MAC used as node identifier.
+  bytes mac = 2 [
+    (buf.validate.field).bytes.len = 6,
+    (mesh.api.format) = "mac"
+  ];
+  // Distinct received requests admitted for 4 s holds.
+  uint32 accepted = 3;
+  // Request/reply duplicates suppressed across bearers.
+  uint32 duplicates = 4;
+  // Ingress or downstream admission failures.
+  uint32 dropped = 5;
+  // Most recent local/downstream error code.
+  int32 last_error = 6;
+  // Unexpired candidate count.
+  uint32 routes = 7;
+  // Unexpired request count.
+  uint32 requests = 8;
+}
+
+message Empty {}
+
+// Discovery identity publication, opaque QUIC relay table administration,
+// and experimental active route discovery.
+service Disc {
+  option (mesh.api.component_id) = 47;
+  option (mesh.api.version) = 1;
+
+  // Read the cached signed local discovery record.
+  // Ordinary reads never sign; refresh failure retains the previous cache.
+  rpc Announce(DiscAnnounceQuery) returns (DiscAnnounce) {
+    option (mesh.api.id) = 1;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Publish the cached local discovery record into NAN (`nan.set_announce`).
+  // One transaction at a time (2 s deadline; concurrent calls fail busy).
+  // Succeeds only after NAN acknowledges installation.
+  rpc Publish(DiscPublish) returns (Empty) {
+    option (mesh.api.id) = 2;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Allocate an opaque relay forwarding route with one initial destination.
+  // Returns a fresh DCID never recycled within a runtime lifetime. Routes expire
+  // after `idle_ms` without matching traffic; reads do not refresh activity.
+  rpc RelayCreate(RelayCreate) returns (RelayCreateResult) {
+    option (mesh.api.id) = 3;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Add a next hop (up to 4) or update the weight of an existing `(transport, dest, rewritten_dcid)` hop.
+  // At least one hop weight must remain positive; preserves DCID, timeout, and last use.
+  rpc RelayAdd(RelayAddHop) returns (RelayRoute) {
+    option (mesh.api.id) = 4;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read an active relay forwarding route without refreshing its idle timer.
+  rpc RelayGet(RelayRef) returns (RelayRoute) {
+    option (mesh.api.id) = 5;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Paginate through active relay forwarding routes (up to 2 per page).
+  rpc RelayList(RelayListQuery) returns (RelayList) {
+    option (mesh.api.id) = 6;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Close and remove an active relay forwarding route.
+  rpc RelayRemove(RelayRemove) returns (Empty) {
+    option (mesh.api.id) = 7;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Remove one next hop from a relay route; closes the route if no enabled hops remain.
+  rpc RelayRemoveHop(RelayRemoveHop) returns (Empty) {
+    option (mesh.api.id) = 8;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Update the inactivity timeout of a relay route without refreshing last use.
+  rpc RelaySetIdle(RelayIdlePolicy) returns (RelayRoute) {
+    option (mesh.api.id) = 9;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Initiate experimental active multi-hop route discovery over NAN/NOW.
+  // Requires `Routing` enabled on participants. Returns after NAN admits the
+  // solicitation (rate-limited to one local attempt per minute); poll `Routes`.
+  rpc Discover(RouteDiscover) returns (RouteDiscoverTicket) {
+    option (mesh.api.id) = 10;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+
+  // Read unexpired experimental route candidates without refreshing lifetimes.
+  rpc Routes(Empty) returns (RouteCandidates) {
+    option (mesh.api.id) = 11;
+    option (mesh.api.access) = ACCESS_USER;
+  }
+
+  // Enable, disable, or query experimental active route-discovery participation.
+  rpc Routing(RoutingPolicy) returns (RoutingStatus) {
+    option (mesh.api.id) = 12;
+    option (mesh.api.access) = ACCESS_ADMIN;
+  }
+}
